@@ -56,8 +56,19 @@ fn command(bar: HWND, id: usize) -> bool {
     unsafe { PostMessageW(Some(bar), WM_COMMAND, WPARAM(id), LPARAM(0)).is_ok() }
 }
 /// Hide all windows, or bring back those that were hidden. Explorer keeps track of them.
-pub fn toggle_desktop() -> bool {
-    explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
+pub fn toggle_desktop(from_fullscreen: bool) -> bool {
+    let Some(bar) = explorer_bars().first().copied() else { return false };
+    // The button is deliberately non-activating. Pass the click's foreground
+    // permission to Explorer itself so it can lift the desktop over the game.
+    if from_fullscreen {
+        let pid = crate::wins::pid(bar);
+        if pid != 0 {
+            unsafe {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
+    }
+    command(bar, SHOW_DESKTOP)
 }
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {
@@ -417,7 +428,7 @@ mod tests {
             };
             settle();
             for minimized in [true, false] {
-                assert!(toggle_desktop());
+                assert!(toggle_desktop(false));
                 settle();
                 assert_eq!(IsIconic(h).as_bool(), minimized);
             }

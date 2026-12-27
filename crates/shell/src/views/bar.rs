@@ -71,7 +71,7 @@ pub fn pill_height(st: &State) -> f32 {
 }
 /// Measured and compressed widths use the same rules for layout and painting.
 /// Compacting one pill never changes the height of the Windows work area.
-fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width) -> (f32, f32) {
+pub(crate) fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width) -> (f32, f32) {
     let raw = natural(st, sh, ctx, i).0;
     if raw == 0.0 || i == Island::Apps {
         return (raw, raw);
@@ -123,7 +123,12 @@ pub fn draw(ui: &mut Ui, i: Island) {
     }
     let a = ui.p.area();
     let sh = ui.p.shared();
-    let tight = a.w + 1.5 < widths(st, sh, ctx, i, &plan).0;
+    let (preferred, minimum) = widths(st, sh, ctx, i, &plan);
+    // An oversized panel can leave room for only the Show Desktop member.
+    if i == Island::ShowDesktop && a.w + 1.5 < minimum {
+        return draw_item(ui, i);
+    }
+    let tight = a.w + 1.5 < preferred;
     let mut left = 0.0;
     for (index, &widget) in group.iter().enumerate() {
         let (w, small) = member(st, sh, ctx, widget, plan.width(widget));

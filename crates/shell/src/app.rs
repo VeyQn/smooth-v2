@@ -64,6 +64,8 @@ pub enum Tick {
     /// What is being dragged hangs straight again.
     Level,
     Reveal,
+    FullscreenEdge,
+    DesktopCheck,
     /// Is the window on the pointer still wanted there?
     Haul,
     /// Icons of what is being started hop again.
@@ -166,6 +168,21 @@ struct Passing {
     before: isize,
     /// The windows that were open then.
     known: Vec<isize>,
+}
+
+/// One explicit Show Desktop request. A queued Explorer command can leave a
+/// fullscreen game covering the desktop on Windows 10. Never toggle twice.
+struct DesktopCheck {
+    window: isize,
+    pid: u32,
+    monitor: isize,
+    front: isize,
+    started: Instant,
+}
+impl DesktopCheck {
+    fn still_blocking(&self, now: Instant, source: Option<isize>, pid: u32, front: isize, desktop_has_focus: bool) -> bool {
+        now.duration_since(self.started) < Duration::from_secs(1) && source == Some(self.window) && self.pid == pid && (front == self.front || desktop_has_focus)
+    }
 }
 
 pub struct Services {
@@ -276,6 +293,7 @@ pub struct App {
     // A mode or settings change may leave a game offset by the previous strip.
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
+    desktop_check: Option<DesktopCheck>,
     /// Preserve a covered output across a brief mode switch or display rebuild.
     changing_displays: HashMap<String, Instant>,
     snip: SnipHold,
@@ -401,7 +419,7 @@ impl App {
             agents_at: None,
             hover: None,
             pointer: None,
-            last: (0, 0),
+            last: (-1, -1),
             switch_cursor: None,
             key_used: false,
             turned: 0,
@@ -422,6 +440,7 @@ impl App {
             alignment: Default::default(),
             previous_strips: Default::default(),
             game_display: None,
+            desktop_check: None,
             changing_displays: Default::default(),
             snip: SnipHold::default(),
             reached: vec![],
@@ -829,6 +848,8 @@ impl App {
                     self.close(false);
                 }
             }
+            Tick::FullscreenEdge => self.poll_fullscreen_edge(),
+            Tick::DesktopCheck => self.check_desktop(),
             Tick::Reveal if self.snip.active() => (),
             Tick::Reveal => {
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
@@ -1008,6 +1029,14 @@ impl App {
         if self.snip.begin(h) {
             self.sketch = None;
             self.cancel(Tick::Reveal);
+            self.cancel(Tick::FullscreenEdge);
+            for s in &mut self.screens {
+                s.hide_bubble();
+                if !s.reveal.open() {
+                    s.reveal.clear();
+                    s.sync_reveal(&self.st, self.motion);
+                }
+            }
             self.after(Tick::Snipping, 90);
             if lower_snipping_toolbar(self.st.cfg.bar.edge, self.run.trial) {
                 os::snipping::lower_toolbar(h, self.screens.iter().map(|s| s.m.clone()).collect());
@@ -1838,6 +1867,59 @@ impl App {
         }
     }
 
+    pub fn show_desktop(&mut self) {
+        let front = wins::foreground();
+        // A click on the other display can also be intended to clear the game.
+        // Record only the actual fullscreen owner, never a background hint.
+        let target = self
+            .screens
+            .iter()
+            .find(|s| s.reveal.open())
+            .and_then(|s| Some((s.m.id, s.reveal.source()?)))
+            .or_else(|| self.screens.iter().find(|s| s.reveal.source() == Some(front)).map(|s| (s.m.id, front)))
+            .or_else(|| wins::fullscreen(front).map(|monitor| (monitor, front)));
+        let pending = self.desktop_check.take().is_some();
+        self.cancel(Tick::DesktopCheck);
+        let candidate = target.and_then(|(monitor, window)| {
+            let pid = wins::pid(util::hwnd(window));
+            (!wins::is_shell(pid)).then(|| DesktopCheck { monitor, window, pid, front, started: Instant::now() })
+        });
+        self.close(false);
+        let win10_game = !self.win11 && candidate.is_some();
+        let sent = !self.run.hands_off && taskbar::toggle_desktop(win10_game);
+        // Leave native Windows 11 toggling alone. If Explorer is unavailable,
+        // the same narrowly scoped fallback also works on a private desktop.
+        if !pending && (!sent || win10_game) && candidate.is_some() {
+            self.desktop_check = candidate;
+            self.after(Tick::DesktopCheck, 400);
+        } else if !sent && !pending {
+            self.say(tr("Show desktop"), tr("That did not work"));
+        }
+    }
+
+    fn check_desktop(&mut self) {
+        let Some(check) = self.desktop_check.take() else { return };
+        if !self.visible || self.snip.active() || self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) {
+            return;
+        }
+        // Refresh z-order first. Win+D may lift the desktop above the game
+        // instead of minimizing it. Don't touch a window already behind it.
+        self.windows();
+        self.look_around();
+        let h = check.window;
+        let source = if let Some(s) = self.screen(check.monitor) {
+            s.reveal.source()
+        } else {
+            // The game can be on an output that has no Desktop Bar.
+            util::monitors().iter().find(|m| m.id == check.monitor && !self.lister.behind_desktop(h, m) && wins::fullscreen(h) == Some(m.id)).map(|_| h)
+        };
+        let front = wins::foreground();
+        if !self.snip.active() && !wins::minimized(h) && check.still_blocking(Instant::now(), source, wins::pid(util::hwnd(h)), front, wins::topmost(h) && wins::desktop_surface(front)) {
+            wins::minimize(h);
+            self.after(Tick::Windows, 120);
+        }
+    }
+
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         if self.screens.is_empty() {
@@ -1874,7 +1956,7 @@ impl App {
             wins::known_game(h, cached, &self.st.cfg.games.exes)
         };
         self.reached.clear();
-        for s in &self.screens {
+        for s in &mut self.screens {
             let id = s.m.id;
             let reaches = |w: &wins::Win| !w.minimized && !self.lister.behind_desktop(w.hwnd, &s.m) && wins::reaches(w.hwnd, id, s.area(&self.st));
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
@@ -1883,6 +1965,9 @@ impl App {
             let strip = if reserve { edge_offset(self.st.cfg.bar.edge, s.strip_height()) } else { 0 };
             let previous = self.previous_strips.get(&s.m.name).map_or(0, |p| p.0);
             let p = self.lister.presentation(front, &s.m, [strip, previous], is_game);
+            // Use the actual covering window on both versions of Windows.
+            // The Win11 work-area cache can also hold a background game.
+            s.reveal.follow(p.map(|p| p.hwnd));
             // Alt+Tab may promote a normal app before the updated window
             // list arrives. Never register a strip for a single frame in
             // between: Explorer would move the game underneath that app.
@@ -1915,6 +2000,13 @@ impl App {
         }
         let front_is_game = game_display.is_some();
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
+        if front_is_shell_overlay {
+            // Keep the native Start menu usable across an exclusive game's
+            // focus handoff. A forced coverage hold isn't a reveal target.
+            if let Some(s) = self.screens.iter_mut().find(|s| Some(s.m.id) == self.game_display) {
+                s.reveal.follow(None);
+            }
+        }
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         // A native Start overlay can minimize an exclusive game. Retain only
         // that screen, even if a different display is showing fullscreen video.
@@ -1958,7 +2050,10 @@ impl App {
         // A passive preview or settings sheet can otherwise keep the entire
         // row (and its input window) alive over a newly fullscreen game.
         if self.shown.panel.as_ref().is_some_and(|p| {
-            self.covered.contains(&p.monitor) && (self.soft || matches!(p.what, What::Shot) || matches!(p.what, What::Settings(_)) && foreground_display == Some(p.monitor) && foreground == front)
+            self.covered.contains(&p.monitor)
+                && ((self.soft && !self.screen(p.monitor).is_some_and(|s| s.reveal.open()))
+                    || matches!(p.what, What::Shot)
+                    || matches!(p.what, What::Settings(_)) && foreground_display == Some(p.monitor) && foreground == front)
         }) {
             self.close(false);
         }
@@ -1975,6 +2070,34 @@ impl App {
             self.at(Tick::Look, due);
         }
     }
+    /// No mouse hook, edge window or task enumeration. Sample just the
+    /// cursor while a fullscreen window actually covers a display.
+    fn poll_fullscreen_edge(&mut self) {
+        if !self.visible || self.snip.active() || !self.st.cfg.games.reveal_button {
+            return;
+        }
+        let pointer = if self.run.hands_off { Some((self.pointer(), false)) } else { win::fullscreen_pointer() };
+        let busy = !matches!(self.grab, crate::input::Grab::None) || self.shown.cargo.is_some() || self.taking.is_some() || self.in_tray_menu();
+        let mut changed = false;
+        let mut watching = false;
+        let now = Instant::now();
+        for s in &mut self.screens {
+            if !s.reveal.watching() {
+                continue;
+            }
+            watching = true;
+            let panel = [&self.shown.panel, &self.shown.menu, &self.shown.picker].into_iter().flatten().any(|p| p.monitor == s.m.id);
+            let pos = pointer.filter(|(_, down)| !down || s.reveal.button().is_some() || s.reveal.open()).map(|(p, _)| p);
+            changed |= s.reveal.poll(now, &s.m, self.st.cfg.bar.edge, pos, busy || panel, || crate::reveal::width(&self.gfx));
+        }
+        if changed {
+            self.aside();
+        }
+        if watching {
+            self.after(Tick::FullscreenEdge, crate::reveal::POLL_MS);
+        }
+    }
+
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         if self.snip.active() {
@@ -1984,6 +2107,11 @@ impl App {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id);
+            if full && self.visible && self.st.cfg.games.reveal_button && self.screens[n].reveal.watching() {
+                self.after(Tick::FullscreenEdge, crate::reveal::POLL_MS);
+            } else {
+                self.screens[n].reveal.clear();
+            }
             self.screens[n].keep_off(&self.st, full);
             let forced = full || self.st.cfg.bar.hide == Hide::Always;
             let immediate = forced || self.screens[n].bar.is_empty();
@@ -2007,7 +2135,7 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
-                revealed: self.revealed == Some(id),
+                revealed: self.revealed == Some(id) || (s.reveal.open() && panel != Some(true)),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: !full && (pointed || shot || self.news()),
@@ -2017,7 +2145,9 @@ impl App {
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
-            self.screens[n].vanish(side.suspend_input(full));
+            let allow_bubble = full && self.visible && self.game_display == Some(id) && !self.quiet();
+            self.screens[n].check_bubble(&self.st, allow_bubble);
+            self.screens[n].sync_reveal(&self.st, self.motion);
             if pointed && !full {
                 self.after(Tick::Look, 400);
             }
@@ -2441,7 +2571,7 @@ impl App {
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
-            if let Some(d) = desktop_bar_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
+            if let Some(d) = desktop_bar_core::codes::find(&self.said.0) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
@@ -2449,6 +2579,14 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
+            // Only newly accepted sender notifications belong over a game.
+            // Keep codes, clipboard previews and local status out of this path.
+            if let Some(screen) = self.screens.iter_mut().find(|s| Some(s.m.id) == self.game_display && s.reveal.watching() && s.side == Side::Gone) {
+                if self.visible && !self.snip.active() && !self.st.cfg.alerts.muted.contains(&n.aumid) && crate::game_note::safe_preview(&self.said.0) {
+                    let _ = screen.game_note(&self.st, &n, self.motion);
+                }
+                return;
+            }
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
@@ -2971,6 +3109,20 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_click_only_retries_the_same_blocking_game_once() {
+        let started = Instant::now();
+        let check = DesktopCheck { monitor: 2, window: 80, pid: 5, front: 80, started };
+        let t = started + Duration::from_millis(400);
+        assert!(check.still_blocking(t, Some(80), 5, 80, false));
+        assert!(check.still_blocking(t, Some(80), 5, 1, true));
+        assert!(!check.still_blocking(t, None, 5, 1, true)); // Successful Show Desktop.
+        assert!(!check.still_blocking(t, Some(81), 5, 80, false)); // Another fullscreen app.
+        assert!(!check.still_blocking(t, Some(80), 5, 81, false)); // User switched tasks.
+        assert!(!check.still_blocking(t, Some(80), 6, 80, false)); // Reused handle.
+        assert!(!check.still_blocking(t + Duration::from_secs(1), Some(80), 5, 80, false));
+    }
     #[test]
     fn a_second_heavy_panel_gets_one_delayed_recheck_without_reclaiming_small_sets() {
         let start = Instant::now();

@@ -518,6 +518,10 @@ pub fn is_shell(pid: u32) -> bool {
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut p)) };
     pid == 0 || pid == p
 }
+/// Explorer can put the desktop in front without minimizing a fullscreen client.
+pub fn desktop_surface(h: isize) -> bool {
+    h != 0 && matches!(class(hwnd(h)).as_str(), "Progman" | "WorkerW") && is_shell(pid(hwnd(h)))
+}
 /// End a program, but never the desktop.
 pub fn end_task(pid: u32) -> bool {
     !is_shell(pid) && end(pid)

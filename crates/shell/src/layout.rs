@@ -45,6 +45,30 @@ pub fn band(st: &State) -> Band {
     Band::new(st.cfg.general.size)
 }
 
+/// A joined button travels with its glass. Protect the whole group, even
+/// when the user put Show Desktop in the middle of it on just one display.
+fn desktop_group(plan: &Plan) -> Option<Island> {
+    let at = plan.order.iter().position(|&i| i == Island::ShowDesktop)?;
+    plan.order[..=at].iter().rev().copied().find(|&i| !plan.joined(i))
+}
+
+/// Keep tray switches under the pointer as pins change. Limit that shift
+/// before it can push Show Desktop past either edge of the monitor.
+pub fn anchor_tray(st: &State, ctx: Ctx, places: &mut Vec<(Island, Rect)>, old_x: f32) {
+    let Some((_, status)) = places.iter().find(|p| p.0 == Island::Status) else { return };
+    let desktop = desktop_group(&st.cfg.bar.plan(st.display_key(ctx.monitor)));
+    let mut dx = old_x - status.x;
+    for &(i, r) in places.iter() {
+        if i == Island::Status || i == Island::ShowDesktop || Some(i) == desktop {
+            dx = dx.clamp((MARGIN - r.x).min(0.0), (ctx.w - MARGIN - r.right()).max(0.0));
+        }
+    }
+    places.retain_mut(|(_, r)| {
+        r.x += dx;
+        r.x >= MARGIN - 0.001 && r.right() <= ctx.w - MARGIN + 0.001
+    });
+}
+
 /// Pin the outer lanes to their own edges. The middle sits on the
 /// monitor centre unless a longer side actually needs that space.
 fn arrange(items: &[Item<Island>], plan: &Plan, screen: f32, gap: f32) -> Vec<Placed<Island>> {
@@ -67,6 +91,7 @@ fn arrange(items: &[Item<Island>], plan: &Plan, screen: f32, gap: f32) -> Vec<Pl
 
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
+    let desktop = desktop_group(&plan);
     let order = &plan.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(order.len() / 2);
     let mut gap = plan.gap as f32;
@@ -115,7 +140,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         if space + 0.001 >= minimum && ctx.apps >= n.min(4) {
             break;
         }
-        let discard = items.iter().filter(|p| !p.kind.fixed() && grown.is_none_or(|(i, _)| i != p.kind)).max_by_key(|p| far(p.kind)).map(|p| p.kind);
+        let discard = items.iter().filter(|p| Some(p.kind) != desktop && !p.kind.fixed() && grown.is_none_or(|(i, _)| i != p.kind)).max_by_key(|p| far(p.kind)).map(|p| p.kind);
         let Some(out) = discard.filter(|_| items.len() > 1) else {
             break;
         };
@@ -130,17 +155,32 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             p.w = s.0.min(budget);
         }
     }
-    // When a panel grows beyond the available width, give up neighbours
-    // temporarily, never the panel itself. Keep even very narrow monitors valid.
+    // A growing panel may temporarily displace neighbours. Keep the active
+    // panel and the user's Show Desktop button, regardless of lane or preset.
     if grown.is_none() && total(&items, gap) > budget + 0.001 {
         gap = 0.0;
     }
+    let owner = grown.map_or(Island::Apps, |(i, _)| i);
     while total(&items, gap) > budget + 0.001 && items.len() > 1 {
-        let owner = grown.map_or(Island::Apps, |(i, _)| i);
-        let Some(drop) = items.iter().filter(|p| p.kind != owner).max_by_key(|p| (!p.kind.fixed(), p.kind != Island::Pill, far(p.kind))).map(|p| p.kind) else {
+        let Some(drop) = items.iter().filter(|p| p.kind != owner && Some(p.kind) != desktop).max_by_key(|p| (!p.kind.fixed(), p.kind != Island::Pill, far(p.kind))).map(|p| p.kind) else {
             break;
         };
         items.retain(|p| p.kind != drop);
+    }
+    if total(&items, gap) > budget + 0.001 {
+        // Only the panel (or dock) and the protected group can remain.
+        // On a narrow display, leave the button itself in the same lane.
+        // The joined neighbours return automatically when the panel closes.
+        if let Some(pin) = items.iter_mut().find(|p| Some(p.kind) == desktop) {
+            pin.kind = Island::ShowDesktop;
+            pin.w = bar::member(st, sh, *ctx, pin.kind, plan.width(pin.kind)).0.min(budget);
+            let room = budget - pin.w - gap;
+            if room < 1.0 || (grown.is_none() && room < minimum) {
+                items.retain(|p| p.kind == Island::ShowDesktop);
+            } else if let Some(panel) = items.iter_mut().find(|p| p.kind == owner) {
+                panel.w = panel.w.min(room);
+            }
+        }
     }
     if let [one] = &mut items[..] {
         one.w = one.w.min(budget);
@@ -409,10 +449,13 @@ mod tests {
         assert_eq!((i, r.w, r.h), (Island::ShowDesktop, bar::H, bar::H));
         assert!((ctx.w - MARGIN - 1.0..=ctx.w - MARGIN).contains(&r.right()));
         assert_eq!(after, before, "the others do not make room for it");
-        // It gives way to a panel that needs its place.
-        for (w, stays) in [(300.0, true), (1500.0, false)] {
+        // Even a panel as wide as this monitor must leave the button in reach.
+        for w in [300.0, 1500.0, 1700.0] {
             let v = islands(&st, &sh, &mut ctx, Some((Island::Pill, (w, 500.0))));
-            assert_eq!(v.iter().any(|(i, _)| *i == Island::ShowDesktop), stays);
+            assert_eq!(v.last(), Some(&(Island::ShowDesktop, r)));
+            let panel = v.iter().find(|p| p.0 == Island::Pill).unwrap().1;
+            assert!(panel.right() + GAP <= r.x + 0.001);
+            assert_eq!(panel.w, w.min(ctx.w - 2.0 * MARGIN - GAP - bar::H));
         }
         // Anywhere else, and without room to stand apart, it is one of the row.
         st.cfg.bar.order.rotate_right(1);
@@ -422,6 +465,73 @@ mod tests {
         let w = before.last().unwrap().1.right() - before[0].1.x + 2.0 * MARGIN + GAP + bar::H;
         let v = islands(&st, &sh, &mut screen(w, 864.0).0, None);
         assert_eq!(v[v.len() - 2].1.right() + GAP, v[v.len() - 1].1.x);
+    }
+    #[test]
+    fn desktop_stays_enabled_per_display_with_a_long_dock_and_grouped_widgets() {
+        use desktop_bar_core::arrange::Width;
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(540.0, 900.0);
+        st.displays = vec![(0, "primary".into()), (1, "game".into())];
+        st.tasks = (0..80).map(|i| desktop_bar_core::tasks::Task { id: format!("App {i}"), windows: vec![i], pinned: true }).collect();
+        assert!(!islands(&st, &sh, &mut ctx, None).iter().any(|p| p.0 == ShowDesktop));
+        ctx.monitor = 1;
+        for zone in [Zone::Left, Zone::Center, Zone::Right] {
+            for collapse in [false, true] {
+                let mut plan = st.cfg.bar.plan("");
+                plan.collapse = collapse;
+                for (index, i) in [Downloads, ShowDesktop, Bin].into_iter().enumerate() {
+                    plan.place(i, zone, index);
+                    plan.set_joined(i, index != 0);
+                }
+                plan.set_width(ShowDesktop, Width::Large);
+                st.cfg.bar.save_plan("game", plan.clone());
+                assert_eq!(desktop_group(&plan), Some(Downloads));
+                for size in [Size::Normal, Size::Veyqn] {
+                    st.cfg.general.size = size;
+                    let button = band(&st).button + 16.0;
+                    for w in [320.0, 540.0, 768.0, 1366.0, 1920.0] {
+                        ctx.w = w;
+                        for grown in [None, Some((Pill, (800.0, 500.0))), Some((Status, (380.0, 500.0)))] {
+                            let v = islands(&st, &sh, &mut ctx, grown);
+                            assert!(v.windows(2).all(|p| p[0].1.right() <= p[1].1.x + 0.001), "{v:?}");
+                            assert!(v.iter().all(|p| p.1.x >= MARGIN - 0.001 && p.1.right() <= w - MARGIN + 0.001));
+                            let pin = v.iter().find(|p| matches!(p.0, Downloads | ShowDesktop)).unwrap();
+                            assert_eq!(pin.1.w, if pin.0 == ShowDesktop { button } else { button + 2.0 * band(&st).button });
+                            if zone == Zone::Left {
+                                assert_eq!(pin.1.x, MARGIN);
+                            }
+                            if let Some((owner, _)) = grown {
+                                assert!(v.iter().any(|p| p.0 == owner));
+                            } else {
+                                let apps = v.iter().find(|p| p.0 == Apps).unwrap();
+                                assert_eq!(apps.1.w, bar::size(&st, &sh, ctx, Apps).0);
+                            }
+                        }
+                    }
+                }
+                assert_eq!(st.cfg.bar.plan("game"), plan);
+            }
+        }
+        ctx.monitor = 0;
+        assert!(!islands(&st, &sh, &mut ctx, None).iter().any(|p| p.0 == ShowDesktop));
+    }
+
+    #[test]
+    fn changing_tray_pins_cannot_push_show_desktop_off_the_screen() {
+        let (ctx, mut st) = screen(900.0, 600.0);
+        for side in [Zone::Left, Zone::Right] {
+            let mut plan = st.cfg.bar.plan("");
+            plan.place(Island::Downloads, side, 0);
+            plan.place(Island::ShowDesktop, side, 1);
+            plan.set_joined(Island::ShowDesktop, true);
+            st.cfg.bar.save_plan("", plan);
+            let x = if side == Zone::Right { ctx.w - MARGIN - 80.0 } else { MARGIN };
+            let mut places = vec![(Island::Status, rect(300.0, 8.0, 380.0, 480.0)), (Island::Downloads, rect(x, 8.0, 80.0, 40.0))];
+            anchor_tray(&st, ctx, &mut places, if side == Zone::Right { 360.0 } else { 240.0 });
+            assert_eq!(places.len(), 2);
+            assert_eq!(places[1].1.x, x);
+        }
     }
     #[test]
     fn a_full_bar_gives_up_widgets_before_apps() {

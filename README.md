@@ -65,6 +65,14 @@ Drag the circle along the bar to move it. To hide it, turn off **Edit layout**, 
 
 ### Fullscreen apps
 
+On Windows 10 and 11, move a visible pointer to the very top of a fullscreen display and pause for about a third of a second. If your bar is at the bottom, use the bottom edge. Click **Show bar** to use the bar over the game or video. Move back into the app to dismiss it. A quick pass won't open the bar. Turn this off in **Settings → General → Fullscreen reveal button**.
+
+The button needs a visible pointer and a game that lets Windows show overlays. Games that hide the pointer or use exclusive fullscreen may require switching to a windowed or borderless mode.
+
+With **Show in the pill** enabled, an incoming notification in a recognized fullscreen game appears by itself at the top center, including when the bar uses the bottom edge. It fades after your usual notification duration and never intercepts a click. Desktop Bar respects its Do Not Disturb mode, active focus timers and muted senders. It skips recognized verification codes. Other notifications can contain personal text, so turn on Do Not Disturb when streaming or sharing a screen.
+
+When enabled in **Edit layout**, **Show desktop** keeps its place even with long app lists. On Windows 10, if the same fullscreen game still covers the desktop after a click, Desktop Bar asks that game to minimize once. Use its app icon or Alt+Tab to return.
+
 Desktop Bar releases the screen edge for fullscreen games and videos, including borderless games that open below the top bar. The bar returns when you switch back to a normal window. On Windows 11, switching away from a borderless fullscreen game leaves the game at the monitor origin behind the new window. Other displays keep their own bars. You can open Settings on the free display while a game is running. A game dialog or a change of focus on another screen leaves the fullscreen display clear. Regular maximized windows still respect **Keep space for the bar**.
 
 With that setting enabled and auto-hide off, Desktop Bar checks the reserved space before launching an app. Windows uses that space to position maximized windows. If a new maximized window with a standard frame still uses the previous full monitor area, the bar adjusts its top edge once. Apps that draw their own splash screens or set their own initial bounds can still overlap the bar briefly.

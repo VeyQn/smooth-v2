@@ -122,8 +122,19 @@ impl App {
                     }
                 }
             }
-            Ev::Press(h, b, x, y) => self.press(h, b, x, y),
-            Ev::Release(h, b, x, y) => self.release(h, b, x, y),
+            Ev::Press(h, b, x, y) | Ev::Release(h, b, x, y) => {
+                let down = matches!(e, Ev::Press(..));
+                // A prompt click must never activate the icon that replaces it.
+                if let Some(s) = self.screens.iter_mut().find(|s| s.input == h && s.reveal.button().is_some()) {
+                    if b == Button::Left && s.click_reveal(x, y, down, self.motion) {
+                        self.aside();
+                    }
+                } else if down {
+                    self.press(h, b, x, y);
+                } else {
+                    self.release(h, b, x, y);
+                }
+            }
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
@@ -348,7 +359,7 @@ impl App {
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
-        let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
+        let calling = self.screens.iter().any(|s| (self.revealed == Some(s.m.id) || s.reveal.open()) && self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
         let windows = match &spot {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),

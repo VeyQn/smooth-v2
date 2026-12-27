@@ -26,12 +26,6 @@ pub struct At {
 }
 
 impl App {
-    pub fn show_desktop(&mut self) {
-        self.close(false);
-        if !taskbar::toggle_desktop() {
-            self.say(tr("Show desktop"), tr("That did not work"));
-        }
-    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {

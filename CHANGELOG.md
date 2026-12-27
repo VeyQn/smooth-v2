@@ -1,5 +1,14 @@
 # Changes
 
+## 0.10.4
+
+Modified on 2026-12-27 from version 0.10.3.
+
+- Pause at the configured screen edge in fullscreen and click Show bar. Move away to dismiss it. Disable the button in Settings → General.
+- Show incoming notifications in a single click-through bubble at the top center of a fullscreen game. The bubble fades without revealing the rest of the bar.
+- Keep Show desktop available when the row is crowded, including grouped widgets and tray changes.
+- Check Windows 10 Show desktop requests after a fullscreen click and minimize the same game if it still blocks the desktop. Skip the check if another app has taken focus.
+
 ## 0.10.3
 
 Modified on 2026-12-27 from version 0.10.2.

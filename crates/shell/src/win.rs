@@ -408,6 +408,19 @@ pub fn capture(h: Option<isize>) {
         }
     }
 }
+/// A clipped but visible pointer can still reach the edge of a monitor.
+/// Ignore relative-look games, touch suppression and inaccessible desktops.
+pub fn fullscreen_pointer() -> Option<((i32, i32), bool)> {
+    unsafe {
+        let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        GetCursorInfo(&mut info).ok()?;
+        if info.flags != CURSOR_SHOWING {
+            return None;
+        }
+        let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2].iter().any(|b| GetAsyncKeyState(b.0 as i32) < 0);
+        Some(((info.ptScreenPos.x, info.ptScreenPos.y), down))
+    }
+}
 pub fn cursor_confined() -> bool {
     unsafe {
         let mut r = RECT::default();

@@ -226,6 +226,9 @@ pub struct Overlay {
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
     pub auto_hide: AutoHide,
+    pub reveal: crate::reveal::Reveal,
+    reveal_layer: Option<Layer>,
+    bubble: Option<crate::game_note::Bubble>,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
     /// What was out of sight goes to its new place unseen.
@@ -304,6 +307,9 @@ impl Overlay {
             region: vec![],
             side: Side::Here,
             auto_hide: AutoHide::default(),
+            reveal: Default::default(),
+            reveal_layer: None,
+            bubble: None,
             alone: false,
             unseen: false,
             kept_off: false,
@@ -445,12 +451,8 @@ impl Overlay {
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
-            if let (Some(old), Some((_, new))) = (old, places.iter().find(|p| p.0 == Island::Status)) {
-                let dx = old.rect.x - new.x;
-                places.retain_mut(|(i, r)| {
-                    r.x += dx;
-                    *i == Island::Status || (r.x >= layout::MARGIN && r.right() <= self.ctx.w - layout::MARGIN)
-                });
+            if let Some(old) = old {
+                layout::anchor_tray(st, self.ctx, &mut places, old.rect.x);
             }
         }
         if self.alone {
@@ -868,10 +870,84 @@ impl Overlay {
         }
     }
 
+    /// The transparent visual host alone can be shown over the game.
+    /// Never wake the input window, reserve a strip or roll out the row.
+    pub fn game_note(&mut self, st: &State, n: &desktop_bar_platform::notify::Note, motion: Motion) -> Result<()> {
+        let Some(window) = self.reveal.source() else { return Ok(()) };
+        if !self.input_hidden || self.side != Side::Gone || !self.kept_off {
+            return Ok(());
+        }
+        let bubble = crate::game_note::Bubble::new(&self.gfx, st, self.ctx, self.scale, window, n, motion)?;
+        self.panels.Children()?.InsertAtTop(&bubble.layer.visual)?;
+        if let Some(old) = self.bubble.replace(bubble) {
+            let _ = self.panels.Children().and_then(|v| v.Remove(&old.layer.visual));
+        } else {
+            win::visible(self.show, true);
+            win::raise(self.show);
+        }
+        Ok(())
+    }
+    pub fn check_bubble(&mut self, st: &State, allowed: bool) {
+        if self.bubble.as_ref().is_some_and(|b| !allowed || !b.allowed(st, self.reveal.source()) || self.side != Side::Gone || self.reveal.button().is_some()) {
+            self.hide_bubble();
+        }
+    }
+    pub fn hide_bubble(&mut self) {
+        if let Some(old) = self.bubble.take() {
+            let _ = self.panels.Children().and_then(|v| v.Remove(&old.layer.visual));
+            if self.input_hidden {
+                win::visible(self.show, false);
+            }
+        }
+    }
+
+    pub fn click_reveal(&mut self, x: i32, y: i32, down: bool, motion: Motion) -> bool {
+        let open = self.reveal.click(x - self.m.x, y - self.m.y, down);
+        if let Some(layer) = &self.reveal_layer {
+            let _ = desktop_bar_compose::glass::scale(&layer.visual, None, if down { 0.94 } else { 1.0 }, motion.feedback(), Duration::ZERO);
+        }
+        open
+    }
+
+    /// Reuse the non-activating overlay with a single small input region.
+    /// All island carriers stay stowed until a complete click on the button.
+    pub fn sync_reveal(&mut self, st: &State, motion: Motion) {
+        if self.side != Side::Gone && !self.reveal.open() {
+            self.reveal.clear();
+        }
+        let button = self.reveal.button();
+        if self.reveal_layer.is_some() && (button.is_none() || self.reveal_layer.as_ref().is_some_and(Layer::stale)) {
+            if let Some(layer) = self.reveal_layer.take() {
+                let _ = self.panels.Children().and_then(|v| v.Remove(&layer.visual));
+            }
+            self.mask(st);
+        }
+        if let Some(r) = button.filter(|_| self.reveal_layer.is_none()) {
+            let layer = crate::reveal::make(&self.gfx, st.pal, st.cfg.bar.edge, r, self.m.scale, motion).and_then(|l| {
+                self.panels.Children()?.InsertAtTop(&l.visual)?;
+                Ok(l)
+            });
+            if let Ok(layer) = layer {
+                self.reveal_layer = Some(layer);
+                self.mask(st);
+                self.wake();
+            } else {
+                // No invisible input region if drawing failed.
+                self.reveal.clear();
+            }
+        }
+        self.vanish(self.side.suspend_input(self.kept_off) && self.reveal_layer.is_none());
+    }
+
     /// Take clicks exactly where there is glass.
     fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
+        if self.reveal_layer.is_some() {
+            if let Some(r) = self.reveal.button() {
+                v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+            }
+        }
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
@@ -1195,6 +1271,13 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
+        if let Some(b) = &self.bubble {
+            if now >= b.until {
+                self.hide_bubble();
+            } else {
+                soon(Some(b.until));
+            }
+        }
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }

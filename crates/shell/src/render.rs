@@ -48,6 +48,21 @@ pub fn run(args: &[String]) -> Result<()> {
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         st.cfg.general.size = size;
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "game-notification" {
+            let n = st.notes.first().ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            let ctx = preview_screen(size);
+            let r = crate::game_note::bounds(&gfx, n, (ctx.w * scale) as i32, scale);
+            let (w, h) = (r.w as u32, r.h as u32);
+            let bgra = gfx.offscreen(w, h, scale, |p| crate::game_note::draw(p, &st, ctx, n))?;
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", String::as_str)), &Pixels { w, h, bgra });
+        }
+        if name == "fullscreen-button" {
+            let edge = if has("bottom") { desktop_bar_core::config::Edge::Bottom } else { desktop_bar_core::config::Edge::Top };
+            let w = (crate::reveal::width(&gfx) * scale).ceil() as u32;
+            let h = (36.0 * scale).ceil() as u32;
+            let bgra = gfx.offscreen(w, h, scale, |p| crate::reveal::draw(p, st.pal, edge))?;
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", String::as_str)), &Pixels { w, h, bgra });
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && desktop_bar_core::i18n::find(a).is_none() && !a.contains('=')).collect();

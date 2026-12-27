@@ -281,6 +281,7 @@ pub struct Alerts {
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
+    pub reveal_button: bool,
     pub exes: Vec<String>,
 }
 
@@ -391,7 +392,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self { step_aside: true, reveal_button: true, exes: vec![] }
     }
 }
 impl Default for Ai {
@@ -537,6 +538,15 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         let repaired = Config::parse("[bar]\norder = ['status', 'pill', 'show-desktop']");
         assert_eq!(repaired.bar.order, [Status, Pill, Apps, Downloads, Bin, ShowDesktop]);
+    }
+
+    #[test]
+    fn fullscreen_reveal_defaults_on_and_can_be_disabled_independently() {
+        let cfg = Config::parse("[games]\nstep_aside=false");
+        assert!(cfg.games.reveal_button && !cfg.games.step_aside);
+        let off = Config::parse("[games]\nreveal_button=false");
+        assert!(!off.games.reveal_button && off.games.step_aside);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&off).unwrap()), off);
     }
 
     #[test]
