@@ -522,6 +522,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = 計算式を入力すると計算できます。「タイマー 10」と入力するとタイマーが始まります。
 Local JSON file = ローカルの JSON ファイル
 Automatic updates = 自動更新
+Check for updates = 更新を確認
+Checking for updates… = 更新を確認しています…
+Up to date = 最新の状態です
+Could not check for updates = 更新を確認できませんでした
+Update available = 更新があります
+Install on exit = 終了時にインストール
+Quit and reopen Desktop Bar to finish updating = 更新を完了するには、Desktop Bar を終了して再度開いてください
 Releases = リリース
 Source code = ソースコード
 Report an issue = 問題を報告

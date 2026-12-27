@@ -1,5 +1,12 @@
 # Changes
 
+## 0.9.5
+
+Modified on 2026-12-27 from version 0.9.4.
+
+- On Windows 10, handle a standalone Windows key tap in a foreground fullscreen app before opening Desktop Bar's Start panel. Keep shortcuts such as Win+E and Win+Shift+S available.
+- Add **Check for updates** to Settings → About and Settings → Privacy. Show progress, the result and when to restart. With automatic updates off, choose **Install on exit** to approve a verified download for this session only.
+
 ## 0.9.4
 
 Modified on 2026-12-27 from version 0.9.3.

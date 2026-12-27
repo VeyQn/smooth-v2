@@ -303,7 +303,6 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
-    pending_update: Option<crate::update::Package>,
     clipboard_epoch: u64,
 }
 
@@ -330,6 +329,9 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
+        if run.trial || run.hands_off {
+            st.updates.status = crate::update::Status::Disabled;
+        }
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
         let mut stash_error = false;
@@ -423,7 +425,6 @@ impl App {
             apps_again: vec![],
             pins_were: vec![],
             quit: false,
-            pending_update: None,
             clipboard_epoch: 0,
         };
         a.tidy();
@@ -775,8 +776,8 @@ impl App {
                 self.after(Tick::Rescan, 10_000);
             }
             Tick::Updates => {
-                if !self.run.trial && !self.run.hands_off && self.st.cfg.general.auto_update && self.pending_update.is_none() {
-                    crate::update::check(&self.link);
+                if !self.run.trial && !self.run.hands_off && self.st.cfg.general.auto_update && self.st.updates.ready().is_none() {
+                    self.check_updates();
                     self.after(Tick::Updates, 24 * 60 * 60_000);
                 }
             }
@@ -1272,10 +1273,9 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
-            Msg::Update(package) => {
-                if st.cfg.general.auto_update && !self.run.trial && !self.run.hands_off {
-                    self.pending_update = Some(package);
-                }
+            Msg::Update(id, result) => {
+                st.updates.finish(id, result, st.cfg.general.auto_update);
+                self.dirty |= topic::VIEW;
             }
             Msg::Limits(cfg, _, _) if *cfg != st.cfg.ai => (),
             Msg::Limits(_, accounts, found) => {
@@ -1496,12 +1496,16 @@ impl App {
             self.volume_shown();
         }
     }
+    pub fn check_updates(&mut self) {
+        self.st.updates.begin(|id| crate::update::check(&self.link, id));
+        self.dirty |= topic::VIEW;
+    }
+
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
-        keys::WIN_ONLY.store(win_only, Relaxed);
-        keys::WIN.store(on && g.win_key, Relaxed);
+        keys::take_win(!self.run.trial && g.win_key, self.game);
         let alt_tab = !self.run.trial && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
@@ -1812,6 +1816,7 @@ impl App {
                 game_display = Some(id);
             }
         }
+        keys::foreground_fullscreen(foreground_display.is_some() || game);
         self.game_display = game_display;
         if game != self.game {
             self.game = game;
@@ -2529,7 +2534,7 @@ impl App {
             }
         }
         if was.general.auto_update != now.general.auto_update {
-            self.pending_update = None;
+            self.st.updates.reset();
             self.cancel(Tick::Updates);
             if now.general.auto_update {
                 self.after(Tick::Updates, 60_000);
@@ -2662,9 +2667,9 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
-            if self.st.cfg.general.auto_update && !self.run.hands_off {
-                if let Some(package) = self.pending_update.take() {
-                    let _ = crate::update::install(&package);
+            if !self.run.hands_off {
+                if let Some(package) = self.st.updates.ready() {
+                    let _ = crate::update::install(package);
                 }
             }
         }

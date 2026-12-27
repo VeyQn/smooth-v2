@@ -112,6 +112,11 @@ run, even minimised, Windows takes no keys from other programs. That is tried ou
 that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only Win on its own and Alt+Tab
 are taken, everything else stays with Windows.
 
+When the foreground app is fullscreen on Windows 10, the hook sends the mask and the corresponding left or right Win
+release together before opening Start. It lets the physical release through if Windows rejects the batch. The hook
+remembers fullscreen status across focus changes during a tap. A fullscreen app on an inactive monitor does not
+change how the foreground desktop handles Win.
+
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
 somebody else's business: a program that sets the volume by itself, or the brightness, which has the same window.
@@ -239,12 +244,17 @@ value and restoration metadata in `claude-statusline.json`. The command writes o
 for the five-hour and seven-day usage windows to `claude.json`. Disconnect and uninstall restore the previous setting
 only if the command still belongs to Desktop Bar, preserving later edits.
 
-## Automatic updates
+## Updates
 
 The updater is the only built-in network client. It defaults to on, checks about a minute after launch and repeats daily.
 It requests the latest stable release of `k1ri2o/smooth-v2` through GitHub's HTTPS API. It only accepts a newer `vX.Y.Z`
 release and the asset named `desktop-bar.exe`. The download must match the exact byte count and SHA-256 digest in the
 release metadata. The executable's Windows product information must identify Desktop Bar and match the release version.
+Manual checks from About and Privacy use the same worker and do not change the automatic setting. One request runs
+at a time. A preference change discards the pending package and invalidates the request ID so late results cannot
+schedule an installation. When automatic updates are off, a verified download needs explicit approval for that exit.
+Trial and test sessions skip both kinds of checks.
+
 This trusts the publisher's GitHub account. The update installs on exit and runs on the next launch.
 
 The WinHTTP client in `platform/web.rs` disables cookies, automatic authentication and automatic redirects.

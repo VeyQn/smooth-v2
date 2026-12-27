@@ -1,7 +1,7 @@
 //! Check public releases of this fork in the background. Installation only
 //! happens on exit and never starts the downloaded binary.
 use crate::jobs::{Link, Msg};
-use desktop_bar_platform::{clipboard::local_path, util::thread, web};
+use desktop_bar_platform::{clipboard::local_path, web};
 use serde_json::Value;
 use std::fs;
 use std::io::{self, Write};
@@ -32,14 +32,14 @@ struct Release {
     version: Version,
 }
 
-fn release(json: &Value, current: Version) -> Option<Release> {
+fn release(json: &Value) -> Option<Release> {
     if json["draft"].as_bool()? || json["prerelease"].as_bool()? {
         return None;
     }
     let repo = web::REPOSITORY;
     let tag = json["tag_name"].as_str()?;
-    let newer = version(tag.strip_prefix('v')?)?;
-    if newer <= current || json["html_url"].as_str()? != format!("https://github.com/{repo}/releases/tag/{tag}") {
+    let version = version(tag.strip_prefix('v')?)?;
+    if json["html_url"].as_str()? != format!("https://github.com/{repo}/releases/tag/{tag}") {
         return None;
     }
     let mut matches = json["assets"].as_array()?.iter().filter(|a| a["name"] == FILE);
@@ -63,13 +63,88 @@ fn release(json: &Value, current: Version) -> Option<Release> {
     for (i, byte) in hash.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[i * 2..][..2], 16).ok()?;
     }
-    Some(Release { id, size, hash, version: newer })
+    Some(Release { id, size, hash, version })
 }
 
 /// The rest of the app can hold or discard this, but cannot supply its own bytes.
 pub struct Package {
     release: Release,
     bytes: Vec<u8>,
+}
+
+impl Package {
+    pub fn version(&self) -> String {
+        let (a, b, c) = self.release.version;
+        format!("{a}.{b}.{c}")
+    }
+}
+
+pub enum Outcome {
+    Available(Package),
+    Current,
+    Failed,
+}
+
+/// The verified package stays in memory until the user quits or changes
+/// the automatic update preference. Only Ready can be installed.
+#[derive(Default)]
+pub enum Status {
+    Disabled,
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Failed,
+    Available(Package),
+    Ready(Package),
+}
+
+#[derive(Default)]
+pub struct Updates {
+    pub status: Status,
+    request: u64,
+}
+
+impl Updates {
+    pub fn begin(&mut self, start: impl FnOnce(u64) -> bool) {
+        if matches!(self.status, Status::Idle | Status::Current | Status::Failed) {
+            self.request = self.request.wrapping_add(1);
+            self.status = if start(self.request) { Status::Checking } else { Status::Failed };
+        }
+    }
+
+    pub fn reset(&mut self) {
+        if !matches!(self.status, Status::Disabled) {
+            self.status = Status::Idle;
+        }
+    }
+
+    pub fn finish(&mut self, request: u64, result: Outcome, automatic: bool) {
+        // Ignore a cancelled request even if a new one is already running.
+        if request != self.request || !matches!(self.status, Status::Checking) {
+            return;
+        }
+        self.status = match result {
+            Outcome::Available(p) if automatic => Status::Ready(p),
+            Outcome::Available(p) => Status::Available(p),
+            Outcome::Current => Status::Current,
+            Outcome::Failed => Status::Failed,
+        };
+    }
+
+    pub fn approve(&mut self) {
+        self.status = match std::mem::take(&mut self.status) {
+            Status::Available(package) => Status::Ready(package),
+            other => other,
+        };
+    }
+
+    pub fn ready(&self) -> Option<&Package> {
+        match &self.status {
+            Status::Ready(package) => Some(package),
+            _ => None,
+        }
+    }
 }
 
 impl Release {
@@ -81,20 +156,29 @@ impl Release {
     }
 }
 
-fn download() -> Option<Package> {
-    let json = serde_json::from_slice(&web::release_metadata().ok()?).ok()?;
-    let details = release(&json, version(env!("CARGO_PKG_VERSION"))?)?;
-    let bytes = web::release_asset(details.id, details.size).ok()?;
-    details.verify(bytes)
+fn download(current: &str, metadata: Option<Vec<u8>>, fetch: impl FnOnce(u64, usize) -> Option<Vec<u8>>) -> Outcome {
+    let json = metadata.and_then(|raw| serde_json::from_slice(&raw).ok());
+    let (Some(current), Some(details)) = (version(current), json.as_ref().and_then(release)) else {
+        return Outcome::Failed;
+    };
+    // Only valid metadata from this fork can establish that we're up to date.
+    if details.version <= current {
+        return Outcome::Current;
+    }
+    fetch(details.id, details.size).and_then(|bytes| details.verify(bytes)).map_or(Outcome::Failed, Outcome::Available)
 }
 
-pub fn check(link: &Link) {
+/// False means no worker was started and no completion will arrive.
+pub fn check(link: &Link, id: u64) -> bool {
     let link = link.clone();
-    thread("updates", move || {
-        if let Some(package) = download() {
-            link.send(Msg::Update(package));
-        }
-    });
+    std::thread::Builder::new()
+        .name("updates".into())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let outcome = download(env!("CARGO_PKG_VERSION"), web::release_metadata().ok(), |id, size| web::release_asset(id, size).ok());
+            link.send(Msg::Update(id, outcome));
+        })
+        .is_ok()
 }
 
 // Check the product metadata emitted by build.rs. An existing backup is only
@@ -201,7 +285,6 @@ mod tests {
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    const CURRENT: Version = (1, 9, 0);
     const ABC: &str = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     fn example() -> Value {
@@ -217,15 +300,13 @@ mod tests {
     }
 
     #[test]
-    fn only_newer_stable_versions_of_the_fork() {
+    fn only_stable_versions_of_the_fork() {
         let mut j = example();
-        assert_eq!(release(&j, CURRENT).unwrap().version, (1, 10, 0));
-        assert!(release(&j, (1, 10, 0)).is_none());
-        assert!(release(&j, (1, 11, 0)).is_none());
+        assert_eq!(release(&j).unwrap().version, (1, 10, 0));
         for key in ["draft", "prerelease"] {
             for invalid in [Value::Bool(true), Value::Null] {
                 j[key] = invalid;
-                assert!(release(&j, CURRENT).is_none());
+                assert!(release(&j).is_none());
                 j[key] = Value::Bool(false);
             }
         }
@@ -233,8 +314,93 @@ mod tests {
             j["tag_name"] = json!(tag);
             j["html_url"] = json!(format!("https://github.com/k1ri2o/smooth-v2/releases/tag/{tag}"));
             j["assets"][0]["browser_download_url"] = json!(format!("https://github.com/k1ri2o/smooth-v2/releases/download/{tag}/desktop-bar.exe"));
-            assert!(release(&j, CURRENT).is_none(), "{tag}");
+            assert!(release(&j).is_none(), "{tag}");
         }
+    }
+
+    #[test]
+    fn current_and_older_releases_need_no_asset_download() {
+        for current in ["1.10.0", "1.11.0"] {
+            let outcome = download(current, Some(example().to_string().into_bytes()), |_, _| panic!("unexpected asset download"));
+            assert!(matches!(outcome, Outcome::Current));
+        }
+    }
+
+    #[test]
+    fn failed_checks_never_report_up_to_date() {
+        let mut other = example();
+        other["html_url"] = json!("https://github.com/another/smooth-v2/releases/tag/v1.10.0");
+        let mut broken = example();
+        broken["assets"][0]["digest"] = Value::Null;
+        for metadata in [None, Some(b"{".to_vec()), Some(other.to_string().into_bytes()), Some(broken.to_string().into_bytes())] {
+            let outcome = download("1.10.0", metadata, |_, _| panic!("unexpected asset download"));
+            assert!(matches!(outcome, Outcome::Failed));
+        }
+    }
+
+    #[test]
+    fn only_a_verified_newer_download_is_available() {
+        let check = |bytes| {
+            download("1.9.0", Some(example().to_string().into_bytes()), |id, size| {
+                assert_eq!((id, size), (123, 3));
+                bytes
+            })
+        };
+        for invalid in [None, Some(b"ab".to_vec()), Some(b"abd".to_vec())] {
+            assert!(matches!(check(invalid), Outcome::Failed));
+        }
+        let Outcome::Available(package) = check(Some(b"abc".to_vec())) else { panic!("valid release rejected") };
+        assert_eq!(package.version(), "1.10.0");
+    }
+
+    fn verified() -> Outcome {
+        download("1.9.0", Some(example().to_string().into_bytes()), |_, _| Some(b"abc".to_vec()))
+    }
+
+    #[test]
+    fn manual_checks_need_consent_when_automatic_updates_are_off() {
+        let mut u = Updates::default();
+        u.begin(|_| true);
+        u.begin(|_| panic!("duplicate request"));
+        u.finish(u.request, verified(), false);
+        assert!(matches!(u.status, Status::Available(_)));
+        assert!(u.ready().is_none());
+        u.approve();
+        assert_eq!(u.ready().unwrap().version(), "1.10.0");
+        u.begin(|_| panic!("already downloaded"));
+        u.reset();
+        assert!(u.ready().is_none());
+    }
+
+    #[test]
+    fn cancelled_checks_cannot_populate_a_later_request() {
+        let mut u = Updates::default();
+        u.begin(|_| true);
+        let cancelled = u.request;
+        u.reset();
+        u.begin(|_| true);
+        u.finish(cancelled, verified(), true);
+        assert!(matches!(u.status, Status::Checking));
+        u.finish(u.request, verified(), true);
+        assert!(u.ready().is_some());
+        u.reset();
+        u.finish(u.request, verified(), true);
+        assert!(u.ready().is_none());
+    }
+
+    #[test]
+    fn failed_checks_can_retry_but_trial_sessions_stay_offline() {
+        let mut u = Updates::default();
+        u.begin(|_| false);
+        assert!(matches!(u.status, Status::Failed));
+        u.begin(|_| true);
+        u.finish(u.request, Outcome::Current, false);
+        assert!(matches!(u.status, Status::Current));
+        u.status = Status::Disabled;
+        u.reset();
+        u.begin(|_| panic!("disabled"));
+        u.finish(u.request, verified(), true);
+        assert!(matches!(u.status, Status::Disabled));
     }
 
     #[test]
@@ -254,17 +420,17 @@ mod tests {
         ] {
             let mut j = example();
             j["assets"][0][key] = value;
-            assert!(release(&j, CURRENT).is_none(), "{key}");
+            assert!(release(&j).is_none(), "{key}");
         }
         let mut j = example();
         let asset = j["assets"][0].clone();
         j["assets"].as_array_mut().unwrap().push(asset);
-        assert!(release(&j, CURRENT).is_none());
+        assert!(release(&j).is_none());
     }
 
     #[test]
     fn require_exact_size_and_sha256() {
-        let verify = |b: &[u8]| release(&example(), CURRENT).unwrap().verify(b.to_vec()).is_some();
+        let verify = |b: &[u8]| release(&example()).unwrap().verify(b.to_vec()).is_some();
         assert!(verify(b"abc"));
         assert!(!verify(b"ab"));
         assert!(!verify(b"abd"));

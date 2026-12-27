@@ -217,6 +217,8 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Set(Change),
+    CheckUpdates,
+    InstallUpdate,
     Autostart(bool),
     Claude(Claude),
     Screenshot,
@@ -393,6 +395,7 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub updates: crate::update::Updates,
 }
 
 impl State {
@@ -471,6 +474,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            updates: Default::default(),
         }
     }
     pub fn today(&self) -> Date {

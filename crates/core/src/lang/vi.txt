@@ -523,6 +523,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = Nhập phép tính để xem kết quả hoặc nhập “hẹn giờ 10” để bắt đầu hẹn giờ.
 Local JSON file = Tệp JSON cục bộ
 Automatic updates = Tự động cập nhật
+Check for updates = Kiểm tra bản cập nhật
+Checking for updates… = Đang kiểm tra bản cập nhật…
+Up to date = Đã cập nhật
+Could not check for updates = Không thể kiểm tra bản cập nhật
+Update available = Có bản cập nhật
+Install on exit = Cài đặt khi thoát
+Quit and reopen Desktop Bar to finish updating = Thoát rồi mở lại Desktop Bar để hoàn tất cập nhật
 Releases = Bản phát hành
 Source code = Mã nguồn
 Report an issue = Báo cáo sự cố

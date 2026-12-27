@@ -520,6 +520,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = Zadejte příklad k výpočtu nebo spusťte časovač zadáním „časovač 10“.
 Local JSON file = Místní soubor JSON
 Automatic updates = Automatické aktualizace
+Check for updates = Vyhledat aktualizace
+Checking for updates… = Vyhledávají se aktualizace…
+Up to date = Aktuální verze
+Could not check for updates = Aktualizace se nepodařilo vyhledat
+Update available = Je k dispozici aktualizace
+Install on exit = Nainstalovat při ukončení
+Quit and reopen Desktop Bar to finish updating = Pro dokončení aktualizace ukončete Desktop Bar a znovu jej spusťte
 Releases = Vydání
 Source code = Zdrojový kód
 Report an issue = Nahlásit problém

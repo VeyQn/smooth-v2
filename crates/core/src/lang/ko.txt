@@ -521,6 +521,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = 계산할 식을 입력하거나 “타이머 10”을 입력해 타이머를 시작하세요.
 Local JSON file = 로컬 JSON 파일
 Automatic updates = 자동 업데이트
+Check for updates = 업데이트 확인
+Checking for updates… = 업데이트 확인 중…
+Up to date = 최신 상태
+Could not check for updates = 업데이트를 확인할 수 없습니다
+Update available = 업데이트 사용 가능
+Install on exit = 종료 시 설치
+Quit and reopen Desktop Bar to finish updating = 업데이트를 완료하려면 Desktop Bar를 종료한 후 다시 여세요
 Releases = 릴리스
 Source code = 소스 코드
 Report an issue = 문제 신고

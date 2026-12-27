@@ -248,6 +248,29 @@ fn clipboard(l: &mut List) {
 }
 
 fn updates(l: &mut List) {
+    use crate::update::Status;
+    let version = env!("CARGO_PKG_VERSION");
+    let title = format!("{} {version}", tr("Version"));
+    match &l.ui.st.updates.status {
+        Status::Disabled => {
+            l.row(tr("Version"), version, 0.0);
+        }
+        Status::Checking => {
+            l.row(&title, tr("Checking for updates…"), 0.0);
+        }
+        Status::Available(p) => l.button(&title, &format!("{} · {}", tr("Update available"), p.version()), tr("Install on exit"), Act::InstallUpdate),
+        Status::Ready(p) => {
+            l.row(&title, &format!("{} · {}", p.version(), tr("Quit and reopen Desktop Bar to finish updating")), 0.0);
+        }
+        status => {
+            let detail = match status {
+                Status::Failed => tr("Could not check for updates"),
+                Status::Current => tr("Up to date"),
+                _ => "",
+            };
+            l.button(&title, detail, tr("Check for updates"), Act::CheckUpdates);
+        }
+    }
     l.toggle(tr("Automatic updates"), "github.com/k1ri2o/smooth-v2", l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
 }
 
@@ -519,9 +542,8 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::About => {
             l.section(desktop_bar_core::APP);
-            l.row(tr("Version"), env!("CARGO_PKG_VERSION"), 0.0);
-            l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             updates(l);
+            l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             l.section("GitHub");
             l.button(tr("Releases"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2/releases".into()));

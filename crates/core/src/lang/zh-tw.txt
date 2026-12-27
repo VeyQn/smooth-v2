@@ -522,6 +522,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = 輸入算式即可計算，輸入「計時 10」即可啟動計時器。
 Local JSON file = 本機 JSON 檔案
 Automatic updates = 自動更新
+Check for updates = 檢查更新
+Checking for updates… = 正在檢查更新…
+Up to date = 已是最新版本
+Could not check for updates = 無法檢查更新
+Update available = 有可用的更新
+Install on exit = 結束時安裝
+Quit and reopen Desktop Bar to finish updating = 請結束並重新開啟 Desktop Bar 以完成更新
 Releases = 發行版本
 Source code = 原始程式碼
 Report an issue = 回報問題

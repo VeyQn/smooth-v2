@@ -410,6 +410,11 @@ impl App {
                 }
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::CheckUpdates => self.check_updates(),
+            Act::InstallUpdate => {
+                self.st.updates.approve();
+                self.dirty |= topic::VIEW;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

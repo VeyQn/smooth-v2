@@ -49,7 +49,7 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
-    Update(crate::update::Package),
+    Update(u64, crate::update::Outcome),
     Limits(Box<desktop_bar_core::config::Ai>, Vec<Plan>, Found),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),

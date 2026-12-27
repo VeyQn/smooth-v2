@@ -520,6 +520,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = Írj be egy számítást vagy indíts időzítőt az „időzítő 10” paranccsal.
 Local JSON file = Helyi JSON-fájl
 Automatic updates = Automatikus frissítések
+Check for updates = Frissítések keresése
+Checking for updates… = Frissítések keresése…
+Up to date = Naprakész
+Could not check for updates = Nem sikerült frissítéseket keresni
+Update available = Frissítés érhető el
+Install on exit = Telepítés kilépéskor
+Quit and reopen Desktop Bar to finish updating = A frissítés befejezéséhez zárd be, majd indítsd újra a Desktop Bar alkalmazást
 Releases = Kiadások
 Source code = Forráskód
 Report an issue = Hiba jelentése

@@ -522,6 +522,13 @@ Desktop Bar skips marked secrets and likely passwords. Detection can miss some. 
 Type a sum to calculate it or “timer 10” to start a timer. = Hesaplamak için bir işlem, zamanlayıcı başlatmak için “zamanlayıcı 10” yazın.
 Local JSON file = Yerel JSON dosyası
 Automatic updates = Otomatik güncellemeler
+Check for updates = Güncellemeleri denetle
+Checking for updates… = Güncellemeler denetleniyor…
+Up to date = Güncel
+Could not check for updates = Güncellemeler denetlenemedi
+Update available = Güncelleme var
+Install on exit = Çıkışta yükle
+Quit and reopen Desktop Bar to finish updating = Güncellemeyi tamamlamak için Desktop Bar’ı kapatıp yeniden açın
 Releases = Sürümler
 Source code = Kaynak kodu
 Report an issue = Sorun bildir

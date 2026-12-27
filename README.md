@@ -15,7 +15,7 @@ From the folder containing `desktop-bar.exe`, run this command in PowerShell.
 .\desktop-bar.exe --try
 ```
 
-Trial mode leaves the Windows taskbar and keyboard shortcuts in place and skips automatic updates. Quit the trial before starting a normal session. Close any other taskbar replacement first.
+Trial mode leaves the Windows taskbar and keyboard shortcuts in place and skips all update checks. Quit the trial before starting a normal session. Close any other taskbar replacement first.
 
 | Command | Effect |
 | --- | --- |
@@ -57,7 +57,7 @@ Under **Settings → Home panel**, turn off **Music spectrum** to keep playback 
 
 ## Privacy
 
-Desktop Bar needs no account and has no analytics. It reads Windows information locally to display apps, tray icons, system load and microphone or camera activity indicators. Automatic updates are its only built-in network requests. For offline use, turn off **Settings → Privacy → Automatic updates**.
+Desktop Bar needs no account and has no analytics. It reads Windows information locally to display apps, tray icons, system load and microphone or camera activity indicators. Only the updater contacts the internet. For offline use, turn off **Settings → Privacy → Automatic updates** and skip manual checks.
 
 ### Clipboard and screenshots
 
@@ -75,9 +75,11 @@ Pinned history and its images are encrypted with Windows Data Protection (DPAPI)
 
 For a new Wi-Fi connection, Desktop Bar uses a temporary Windows profile and clears the password field when you submit or dismiss it. After a successful connection, it asks Windows to save the profile for your account. Desktop Bar keeps no Wi-Fi password database.
 
-### Automatic updates
+### Updates
 
-Updates are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about a minute after launch and then daily. A newer release must have a `vX.Y.Z` tag and a `desktop-bar.exe` asset. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version before installing it on exit. The new version runs the next time you start the bar. The previous executable stays alongside it as `desktop-bar.previous.exe`. Pushing commits to a branch does not send an update to installed copies.
+Use **Settings → About → Check for updates** to check now. The same button appears in **Settings → Privacy**. If a newer version is available, Desktop Bar downloads and verifies it. With automatic updates off, select **Install on exit** to approve just that update. Quit Desktop Bar and open it again to finish. Changing the automatic update setting cancels any pending installation.
+
+Automatic updates are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about a minute after launch and then daily. A newer release must have a `vX.Y.Z` tag and a `desktop-bar.exe` asset. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version before installing it on exit. The new version runs the next time you start the bar. The previous executable stays alongside it as `desktop-bar.previous.exe`. Pushing commits to a branch does not send an update to installed copies.
 
 GitHub receives a normal HTTPS request including your IP address. Desktop Bar sends no clipboard contents, search terms, settings or usage history. Links on the **About** page open the fork in your browser only when selected.
 
