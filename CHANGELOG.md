@@ -1,5 +1,12 @@
 # Changes
 
+## 0.9.6
+
+Modified on 2026-12-27 from version 0.9.5.
+
+- On Windows 11, keep a borderless fullscreen game in place when you Alt+Tab into a normal app on the same screen. The bar returns without asking Windows to move the game down.
+- Keep the foreground app's maximized frame clear of the bar while the game remains behind it. Restore the usual work area when the game closes, minimizes or leaves fullscreen. Windows 10 retains its existing fullscreen and Windows key behavior.
+
 ## 0.9.5
 
 Modified on 2026-12-27 from version 0.9.4.

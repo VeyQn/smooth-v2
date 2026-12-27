@@ -168,6 +168,13 @@ immediately. The hot edge restores the bar unless a fullscreen application needs
 Before reserving space, check for an existing fullscreen window. On a coverage change, release or restore the AppBar
 strip on that monitor alone. Keep listening for size changes on the foreground thread to catch transitions such as F11.
 Check the current foreground, its owner and the remaining windows in stacking order for each monitor. Include untitled render surfaces but skip non-covering owned dialogs and floating utilities. A window spanning two displays can cover both. A normal foreground application takes precedence on its own display.
+On Windows 11, distinguish the visible bar from its AppBar reservation. When a regular app takes focus over a monitor-sized
+borderless client, show the bar but keep the work area at full size. This avoids an Explorer work-area change that can move
+the game on Alt+Tab. Check the last presentation handle first, then the current window stack. Always validate live bounds,
+styles, visibility and ownership. Ignore minimized, cloaked and desktop-hidden clients. Fit only the foreground desktop
+window if it has a standard maximized frame and the work area still equals the entire display. Restore the reservation when
+no fullscreen client remains. Windows 10 continues to use visible coverage alone.
+
 A frameless window with both window and client sized to the monitor can open at the work area's origin. If its only
 displacement is exactly one or two scaled strip heights along the configured edge, the shell checks its foreground
 status and geometry again and requests a move to the monitor origin. The request preserves size, focus and z-order.

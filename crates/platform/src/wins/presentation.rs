@@ -30,13 +30,17 @@ struct Frame {
 
 impl Frame {
     fn read(w: HWND, screen: RECT) -> Option<Self> {
+        Self::read_if(w, screen, |_| true)
+    }
+
+    fn read_if(w: HWND, screen: RECT, accept: impl FnOnce(RECT) -> bool) -> Option<Self> {
         unsafe {
             if w.is_invalid() || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
                 return None;
             }
             let mut raw = RECT::default();
             GetWindowRect(w, &mut raw).ok()?;
-            if raw.right <= screen.left || raw.bottom <= screen.top || raw.left >= screen.right || raw.top >= screen.bottom {
+            if raw.right <= screen.left || raw.bottom <= screen.top || raw.left >= screen.right || raw.top >= screen.bottom || !accept(raw) {
                 return None;
             }
             let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
@@ -88,6 +92,16 @@ impl Frame {
         (ordinary && (covers(self.client, screen) || fits) && game()).then_some((Coverage::Full, 0))
     }
 
+    // Reinstating an AppBar moves some borderless games, including ones
+    // behind the active window. Ignore ordinary maximized and snapped apps.
+    fn background_client(&self, name: &str, screen: RECT, strips: [i32; 2]) -> bool {
+        self.raw == self.client
+            && (self.style & (WS_CHILD | WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)).0 == 0
+            && (self.ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE)).0 == 0
+            && !excluded_surface(name)
+            && (self.raw == screen || matches!(self.coverage(name, screen, strips, || false), Some((Coverage::Displaced, _))))
+    }
+
     fn transient(&self, owned: bool) -> bool {
         owned || self.ex.contains(WS_EX_TOOLWINDOW) || self.ex.contains(WS_EX_TOPMOST) && !self.style.contains(WS_CAPTION) && !self.zoomed
     }
@@ -100,6 +114,25 @@ pub(super) fn classify(h: isize, monitor: isize, strip: i32) -> Option<Coverage>
 }
 
 impl Lister {
+    /// Check the last presentation first: a switch can arrive before the
+    /// next z-order snapshot. Revalidate the live window even on a cache hit.
+    /// This controls only the work area, never visibility, focus or movement.
+    pub fn background_fullscreen(&self, front: isize, m: &crate::util::Monitor, previous: Option<isize>, strips: [i32; 2]) -> Option<isize> {
+        let screen = bounds(m.id)?;
+        let stack = self.stack.borrow();
+        let mut candidates = previous.into_iter().chain(stack.iter().map(|&(h, _)| h).filter(|&h| Some(h) != previous));
+        candidates.find(|&h| {
+            if h == 0 || h == front || self.behind_desktop(h, m) {
+                return false;
+            }
+            let w = hwnd(h);
+            // Avoid DWM and client-area queries for unrelated windows.
+            let same_size = |r: RECT| r.left == screen.left && r.right == screen.right && r.bottom - r.top == screen.bottom - screen.top;
+            let Some(frame) = Frame::read_if(w, screen, same_size) else { return false };
+            root_owner(h) == h && taskbar_class(w).is_some_and(|name| frame.background_client(&name, screen, strips))
+        })
+    }
+
     /// Check the live foreground first, then walk this display in z-order.
     /// A dialog over the game, a floating utility or an unrelated window on
     /// the other screen must not return the game's edge to the taskbar.
@@ -149,6 +182,31 @@ mod tests {
 
     fn shifted(screen: RECT, by: i32) -> RECT {
         RECT { top: screen.top + by, bottom: screen.bottom + by, ..screen }
+    }
+
+    #[test]
+    fn background_rocket_league_keeps_its_display_without_covering_the_other() {
+        let class = "LaunchUnrealUWindowsClient";
+        let screen = PRIMARY;
+        let frame = Frame { style: WINDOW_STYLE(0x94000000), ..popup(screen) };
+        assert!(frame.background_client(class, screen, [58, 0]));
+        assert!(!frame.background_client(class, LEFT, [58, 0]));
+        assert!(popup(shifted(screen, 58)).background_client(class, screen, [58, 0]));
+        assert!(popup(shifted(screen, -87)).background_client(class, screen, [58, -87]));
+        assert!(!popup(shifted(screen, 26)).background_client(class, screen, [58, 0]));
+    }
+
+    #[test]
+    fn desktop_windows_and_floating_layers_do_not_hold_the_work_area() {
+        let protects = |f: Frame| f.background_client("Window", PRIMARY, [58, 0]);
+        for ex in [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_LAYERED, WS_EX_TRANSPARENT] {
+            assert!(!protects(Frame { ex, ..popup(PRIMARY) }));
+        }
+        assert!(!protects(Frame { style: WS_CAPTION | WS_MAXIMIZE | WS_THICKFRAME, zoomed: true, ..popup(PRIMARY) }));
+        assert!(!protects(Frame { client: RECT { top: 30, ..PRIMARY }, ..popup(PRIMARY) }));
+        assert!(!protects(popup(RECT { top: 58, ..PRIMARY })));
+        assert!(!protects(popup(BOTH)));
+        assert!(!popup(PRIMARY).background_client("Progman", PRIMARY, [58, 0]));
     }
 
     #[test]

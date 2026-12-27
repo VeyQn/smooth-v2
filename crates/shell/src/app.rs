@@ -259,6 +259,10 @@ pub struct App {
     explorer: Option<taskbar::ExplorerId>,
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// Windows 11 can reposition a background game on every AppBar change.
+    /// Keep the last fullscreen HWND per display as a hint, never as proof.
+    win11: bool,
+    presentations: HashMap<isize, isize>,
     /// Hold the existing work area across a launcher's transient full-sized frame.
     strip_grace: HashMap<isize, Instant>,
     alignment: crate::alignment::Alignment,
@@ -396,6 +400,8 @@ impl App {
             tray_menu: None,
             explorer: None,
             covered: vec![],
+            win11: util::win11(),
+            presentations: HashMap::new(),
             strip_grace: HashMap::new(),
             alignment: Default::default(),
             previous_strips: Default::default(),
@@ -1594,13 +1600,13 @@ impl App {
         let on = self.reserves_space();
         self.strip_grace.clear();
         for s in &mut self.screens {
-            s.reserve(&self.st, on && !self.covered.contains(&s.m.id));
+            s.reserve(&self.st, on && !yield_edge(s.m.id, &self.covered, &self.presentations));
         }
         self.check_strips();
     }
 
-    fn sync_coverage(&mut self, covered: Vec<isize>, immediate: &[isize]) {
-        if self.covered == covered && self.strip_grace.is_empty() {
+    fn sync_coverage(&mut self, covered: Vec<isize>, presentations: HashMap<isize, isize>, immediate: &[isize]) {
+        if self.covered == covered && self.presentations == presentations && self.strip_grace.is_empty() {
             return;
         }
         let on = self.reserves_space();
@@ -1609,17 +1615,19 @@ impl App {
         let mut changed = false;
         for s in &mut self.screens {
             let id = s.m.id;
-            let full = covered.contains(&id);
-            let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate.contains(&id));
+            let full = yield_edge(id, &covered, &presentations);
+            let immediate = immediate.contains(&id) || !covered.contains(&id);
+            let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate);
             if let Some(t) = hold {
                 self.strip_grace.insert(id, t);
                 due = Some(due.map_or(t, |other: Instant| other.min(t)));
-            } else if s.reserved() != (on && !full) && (full || self.covered.contains(&id)) {
+            } else if s.reserved() != (on && !full) && (full || yield_edge(id, &self.covered, &self.presentations)) {
                 s.reserve(&self.st, on && !full);
                 changed = true;
             }
         }
         self.covered = covered;
+        self.presentations = presentations;
         if let Some(t) = due {
             self.at(Tick::Look, t);
         }
@@ -1756,6 +1764,7 @@ impl App {
         let mut game_display = None;
         let mut foreground_display = None;
         let reserve = self.wants_space();
+        let mut presentations = HashMap::new();
         let now = Instant::now();
         self.changing_displays.retain(|_, until| now < *until);
         if let Some(due) = self.changing_displays.values().copied().min() {
@@ -1779,7 +1788,14 @@ impl App {
             }
             let strip = if reserve { edge_offset(self.st.cfg.bar.edge, s.scale) } else { 0 };
             let previous = self.previous_strips.get(&s.m.name).map_or(0, |p| p.0);
-            let Some(p) = self.lister.presentation(front, &s.m, [strip, previous], is_game) else {
+            let p = self.lister.presentation(front, &s.m, [strip, previous], is_game);
+            // Alt+Tab may promote a normal app before the updated window
+            // list arrives. Never register a strip for a single frame in
+            // between: Explorer would move the game underneath that app.
+            if let Some(h) = keep_presentation(self.win11, reserve, p.map(|p| p.hwnd), || self.lister.background_fullscreen(front, &s.m, self.presentations.get(&id).copied(), [strip, previous])) {
+                presentations.insert(id, h);
+            }
+            let Some(p) = p else {
                 if self.changing_displays.contains_key(&s.m.name) {
                     covered.push(id);
                     immediate.push(id);
@@ -1837,7 +1853,14 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
-        self.sync_coverage(covered, &immediate);
+        self.sync_coverage(covered, presentations, &immediate);
+        if !self.presentations.is_empty() && self.reserves_space() && !self.run.hands_off && front == foreground {
+            // Keep the active desktop app's title bar accessible without
+            // moving or raising the game or affecting a second display.
+            wins::fit_over_game(front, &self.st.cfg.games.exes, |id| {
+                self.screen(id).filter(|_| self.presentations.contains_key(&id) && !self.covered.contains(&id)).map(|s| edge_offset(self.st.cfg.bar.edge, s.scale))
+            });
+        }
         // A passive preview or settings sheet can otherwise keep the entire
         // row (and its input window) alive over a newly fullscreen game.
         if self.shown.panel.as_ref().is_some_and(|p| {
@@ -2686,6 +2709,21 @@ impl App {
     }
 }
 
+/// Only a persistent replacement bar on Windows 11 needs the extra lookup.
+fn keep_presentation(win11: bool, reserve: bool, visible: Option<isize>, background: impl FnOnce() -> Option<isize>) -> Option<isize> {
+    if win11 && reserve {
+        visible.or_else(background)
+    } else {
+        None
+    }
+}
+
+/// The visual bar follows coverage. The work area stays at monitor size
+/// until the last full-size borderless client leaves this display.
+fn yield_edge(id: isize, covered: &[isize], presentations: &HashMap<isize, isize>) -> bool {
+    covered.contains(&id) || presentations.contains_key(&id)
+}
+
 /// Hide the visual and input windows immediately, but wait for a second
 /// sample before changing the work area for an ambiguous fullscreen window.
 /// Known games and displaced borderless apps need their edge immediately.
@@ -2771,6 +2809,37 @@ mod tests {
         assert_eq!(current, [1, 2]);
         replace_screens(&mut current, [Ok(4)].into_iter()).unwrap();
         assert_eq!(current, [4]);
+    }
+
+    #[test]
+    fn switching_to_a_regular_app_shows_the_bar_without_reserving_the_games_edge() {
+        let mut presentations = HashMap::new();
+        let game = 101;
+        for active in [true, false, true, false] {
+            let covered = if active { vec![1] } else { vec![] };
+            let hwnd = keep_presentation(true, true, active.then_some(game), || {
+                assert!(!active);
+                Some(game)
+            });
+            presentations.insert(1, hwnd.unwrap());
+            assert_eq!(covered.contains(&1), active);
+            assert!(yield_edge(1, &covered, &presentations));
+            assert!(!yield_edge(2, &covered, &presentations));
+        }
+        assert!(keep_presentation(true, true, None, || None).is_none());
+        presentations.clear();
+        assert!(!yield_edge(1, &[], &presentations));
+    }
+
+    #[test]
+    fn windows_10_and_unreserved_bars_keep_the_original_visibility_policy() {
+        for (win11, reserve) in [(false, true), (false, false), (true, false)] {
+            for visible in [Some(101), None] {
+                assert_eq!(keep_presentation(win11, reserve, visible, || panic!("unexpected background scan")), None);
+            }
+            assert!(yield_edge(1, &[1], &HashMap::new()));
+            assert!(!yield_edge(1, &[], &HashMap::new()));
+        }
     }
 
     #[test]

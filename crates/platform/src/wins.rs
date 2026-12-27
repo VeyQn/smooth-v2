@@ -569,14 +569,12 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
 }
 
 /// A maximized overlapped window has invisible resize borders outside its
-/// work area. Only accept the exact old full-screen rectangle with those
-/// borders. Moving just the top preserves the bottom and restore placement.
-fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, height: i32) -> Option<RECT> {
-    if height <= 0
+/// work area. Accept only the exact full-screen rectangle with those borders.
+fn inset_maximized(style: WINDOW_STYLE, raw: RECT, screen: RECT, strip: i32) -> Option<RECT> {
+    if strip == 0
         || !style.contains(WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX)
         || (style & (WS_CHILD | WS_POPUP)).0 != 0
-        || screen.top.checked_add(height)? >= screen.bottom
-        || work != (RECT { top: screen.top + height, ..screen })
+        || screen.top.checked_add(strip.checked_abs()?)? >= screen.bottom
     {
         return None;
     }
@@ -584,12 +582,38 @@ fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, heig
     if !(0..=48).contains(&pad) || screen.top.checked_sub(raw.top)? != pad || raw.right.checked_sub(screen.right)? != pad || raw.bottom.checked_sub(screen.bottom)? != pad {
         return None;
     }
-    Some(RECT { top: raw.top + height, ..raw })
+    Some(RECT { top: raw.top.checked_add(strip.max(0))?, bottom: raw.bottom.checked_add(strip.min(0))?, ..raw })
+}
+
+fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, height: i32) -> Option<RECT> {
+    if height <= 0 || work != (RECT { top: screen.top.checked_add(height)?, ..screen }) {
+        return None;
+    }
+    inset_maximized(style, raw, screen, height)
+}
+
+/// With a background game Windows still reports the full display. Fit
+/// just a foreground maximized desktop window, without broadcasting a new
+/// work area to every other window. Respect any other app's reservation.
+fn over_game_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32) -> Option<RECT> {
+    if work != screen {
+        return None;
+    }
+    inset_maximized(style, raw, screen, strip)
 }
 
 /// Called only at shell creation, never during a drag, activation or resize.
 /// Windows normally maximizes correctly, in which case nothing is written.
 pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>) {
+    fit_maximized(h, games, strip, false);
+}
+
+/// Restricted to the foreground desktop app over a borderless presentation.
+pub fn fit_over_game(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>) {
+    fit_maximized(h, games, strip, true);
+}
+
+fn fit_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>, over_game: bool) {
     let w = hwnd(h);
     unsafe {
         if h == 0 || !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
@@ -610,7 +634,8 @@ pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -
             return;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let Some(fit) = stale_maximize(style, raw, m.rcMonitor, m.rcWork, height) else { return };
+        let layout = if over_game { over_game_maximize } else { stale_maximize };
+        let Some(fit) = layout(style, raw, m.rcMonitor, m.rcWork, height) else { return };
         // A game can acquire its borderless style several frames after
         // creation. Never push its initial maximized frame down.
         if known_game(h, None, games) || foreground() == h && game_running() {
@@ -619,6 +644,9 @@ pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -
         // Games and videos with a monitor-sized client keep the whole display.
         let mut client = RECT::default();
         if GetClientRect(w, &mut client).is_err() || client.bottom <= 0 || client.bottom >= m.rcMonitor.bottom - m.rcMonitor.top {
+            return;
+        }
+        if over_game && (foreground() != h || !IsZoomed(w).as_bool() || IsIconic(w).as_bool()) {
             return;
         }
         let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
@@ -944,6 +972,24 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_edge_only_fits_an_exact_maximized_desktop_frame() {
+        let screen = RECT { left: -1920, top: -90, right: 0, bottom: 990 };
+        let raw = RECT { left: -1928, top: -98, right: 8, bottom: 998 };
+        let normal = WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX;
+        let fit = |r, strip| over_game_maximize(normal, r, screen, screen, strip);
+        let top = RECT { top: -40, ..raw };
+        let bottom = RECT { bottom: 911, ..raw };
+        assert_eq!(fit(raw, 58), Some(top));
+        assert_eq!(fit(raw, -87), Some(bottom));
+        assert_eq!(fit(top, 58), None);
+        assert_eq!(fit(bottom, -87), None);
+        assert_eq!(fit(raw, 0), None);
+        assert_eq!(over_game_maximize(normal, raw, screen, RECT { top: 0, ..screen }, 58), None);
+        assert_eq!(over_game_maximize(WS_POPUP, screen, screen, screen, 58), None);
+        assert_eq!(over_game_maximize(normal & !WS_MAXIMIZE, raw, screen, screen, 58), None);
+    }
 
     #[test]
     fn late_window_identity_overrides_process_and_refreshes_on_focus() {
