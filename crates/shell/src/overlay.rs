@@ -146,10 +146,10 @@ impl Side {
             Side::Panel | Side::Gone => false,
         }
     }
-    /// Game mode applies to the keyboard globally, but only the monitor
-    /// occupied by the game should lose its input window.
-    pub fn suspend_input(self, game: bool, full: bool) -> bool {
-        game && full && self == Side::Gone
+    /// A fullscreen app gets every pixel of its own monitor, even if Windows
+    /// doesn't classify it as a game. An ordinary hidden bar keeps its edge.
+    pub fn suspend_input(self, full: bool) -> bool {
+        full && self == Side::Gone
     }
 }
 
@@ -871,6 +871,12 @@ impl Overlay {
         if was == side {
             return;
         }
+        if side.suspend_input(self.kept_off) {
+            // A fullscreen handoff must not leave a slide-out over the first frames.
+            self.vanish(true);
+            self.mask(st);
+            return;
+        }
         if side.shows(Island::Pill) {
             let alone = side == Side::Pill;
             self.unseen |= !was.shows(Island::Pill) && self.alone != alone;
@@ -878,11 +884,9 @@ impl Overlay {
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {
-            // Gone from the screen altogether, so the system can hand it to the video or the game.
+            // Ordinary auto-hide keeps the edge interactive as the islands slide away.
             self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
-            if !self.kept_off {
-                win::raise(self.input);
-            }
+            win::raise(self.input);
         } else if was == Side::Gone {
             self.wake();
         }
@@ -890,6 +894,7 @@ impl Overlay {
     }
     fn wake(&mut self) {
         self.hide_at = None;
+        self.vanish(false);
         win::visible(self.show, true);
         win::raise(self.show);
         win::raise(self.input);
@@ -903,7 +908,7 @@ impl Overlay {
     /// The pointer touches the edge where the bar is hidden: answer at once.
     pub fn touched(&mut self, st: &State, motion: Motion, x: f32) {
         let time = motion.bloom();
-        if time.is_zero() || self.side == Side::Here {
+        if time.is_zero() || self.side == Side::Here || self.kept_off || self.input_hidden {
             return;
         }
         if self.side == Side::Gone {
@@ -984,11 +989,21 @@ impl Overlay {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
         }
     }
-    /// For games: not even the thread at the edge stays.
+    /// Suspend both windows even when a regular auto-hide is still in flight.
+    /// Returning the edge or keyboard alone must not reveal the visual window.
     pub fn vanish(&mut self, gone: bool) {
-        if std::mem::replace(&mut self.input_hidden, gone) != gone {
-            win::visible(self.input, !gone);
+        if std::mem::replace(&mut self.input_hidden, gone) == gone {
+            return;
         }
+        if gone {
+            self.hide_at = None;
+            win::visible(self.show, false);
+            // Resume from the edge, including a very quick switch back.
+            for (_, carrier) in &self.carriers {
+                let _ = carrier.stow();
+            }
+        }
+        win::visible(self.input, !gone);
     }
 
     /// Finish what was scheduled. Returns when to look again.
@@ -1037,6 +1052,9 @@ impl Overlay {
         next
     }
     pub fn raise(&self) {
+        if self.input_hidden {
+            return;
+        }
         if self.side != Side::Gone {
             win::raise(self.show);
             win::raise(self.input);
@@ -1161,14 +1179,29 @@ mod tests {
         }
     }
     #[test]
-    fn a_game_on_one_monitor_leaves_the_other_bar_interactive() {
-        let game = true;
-        assert!(Side::Gone.suspend_input(game, true));
-        assert!(!Side::Here.suspend_input(game, false));
-        assert!(!Side::Gone.suspend_input(game, false), "the hidden bar still needs its reveal strip");
-        assert!(!Side::Panel.suspend_input(game, true), "Alt+Tab needs the keyboard");
-        assert!(!Side::Here.suspend_input(game, true), "Start can open over a game");
-        assert!(!Side::Gone.suspend_input(false, true));
+    fn fullscreen_is_per_monitor_and_does_not_require_game_mode() {
+        assert!(Side::Gone.suspend_input(true));
+        assert!(!Side::Here.suspend_input(false));
+        assert!(!Side::Gone.suspend_input(false), "the other monitor still needs its reveal strip");
+        assert!(!Side::Panel.suspend_input(true), "Alt+Tab needs the keyboard");
+        assert!(!Side::Here.suspend_input(true), "Start can open over a game");
+    }
+    #[test]
+    fn leaving_fullscreen_restores_the_edge_before_the_bar() {
+        let mut hide = AutoHide::default();
+        let t = Instant::now();
+        assert_eq!(hide.update(t, true, true), None);
+        let side = |away| Side::of(Scene { away, ..Default::default() });
+        assert!(side(hide.away).suspend_input(true));
+        // A normal auto-hidden bar stays hidden, but the pointer can call it back.
+        assert_eq!(hide.update(t, true, false), None);
+        assert_eq!(side(hide.away), Side::Gone);
+        assert!(!side(hide.away).suspend_input(false));
+        // Otherwise keep the usual small delay before coming back.
+        let due = hide.update(t, false, false).unwrap();
+        assert_eq!(side(hide.away), Side::Gone);
+        assert_eq!(hide.update(due, false, false), None);
+        assert_eq!(side(hide.away), Side::Here);
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {

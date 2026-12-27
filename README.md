@@ -27,6 +27,10 @@ Trial mode leaves the Windows taskbar and keyboard shortcuts in place and skips 
 
 Click an app to bring it forward. Clicking its icon again cycles its windows, or minimizes it if it has only one. Hover to pick a specific window. Tap **Alt+Tab** to switch immediately or hold Alt to see the picker. Under **Settings → Bar**, choose the screen edge, which apps to show on each screen and when the bar hides.
 
+### Fullscreen apps
+
+Desktop Bar releases the screen edge for fullscreen games and videos, including borderless games that open below the top bar. The bar returns when you switch back to a normal window. Other displays keep their own bars. Regular maximized windows still respect **Keep space for the bar**.
+
 ### Profiles and window previews
 
 Windows that share a launcher can have separate bar buttons. Desktop Bar uses the app ID, shortcut and window icon that Windows supplies. Chrome profiles can stay separate even when they share a process. Windows with the same identity and artwork normally share a button. Floating browser previews get their own group. When multiple groups share a process, use **Close** or **Close all windows** to close only the chosen group.

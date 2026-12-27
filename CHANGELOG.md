@@ -1,5 +1,14 @@
 # Changes
 
+## 0.9.1
+
+Modified on 2026-12-27 from version 0.9.0.
+
+- Give fullscreen games and videos the entire monitor, including the bar’s reserved space and input area. Keep other monitors usable.
+- Check for fullscreen windows before reserving space during startup and when the display layout changes. Watch for fullscreen transitions on the same window.
+- Correct a borderless fullscreen window displaced by one or two bar heights, including Rocket League. Preserve its size, focus and stacking order.
+- Suppress temporary bar notifications on covered screens. Restore the normal bar or its auto-hide edge when fullscreen ends.
+
 ## 0.9.0
 
 Modified on 2026-12-27 from version 0.8.2.

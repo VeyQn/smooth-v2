@@ -149,7 +149,14 @@ Each monitor can show the whole row, a single central pill, a panel or nothing. 
 covered mode a brief overlap must last 120 ms before it hides the bar. Explicit hiding and fullscreen coverage take effect
 immediately. The hot edge restores the bar unless a fullscreen application needs the edge itself.
 
-A fullscreen game suspends pointer input on the covered screen. The other screens remain interactive. When Show Desktop puts
+Before reserving space, check for an existing fullscreen window. On a coverage change, release or restore the AppBar
+strip on that monitor alone. Keep listening for size changes on the foreground thread to catch transitions such as F11.
+A frameless popup with both window and client sized to the monitor can open at the work area's origin. If its only
+displacement is exactly one or two scaled strip heights along the configured edge, the shell checks its foreground
+status and geometry again and requests a move to the monitor origin. The request preserves size, focus and z-order.
+The correction stays off during trials and hands-off checks.
+
+A fullscreen app suspends pointer input on the covered screen. The other screens remain interactive. When Show Desktop puts
 the desktop above an application, that application no longer counts as covering the bar. The native Windows snipping overlay
 is excluded from the coverage decision so it does not trigger auto-hide.
 

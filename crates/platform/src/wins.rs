@@ -6,7 +6,6 @@ use desktop_bar_core::layout::land;
 use desktop_bar_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -556,8 +555,53 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
 }
 
+/// A frameless app can request the entire display at the work area's origin.
+/// Windows can also displace it a second time during a taskbar handoff.
+/// Only correct an exact monitor-sized popup shifted by our own edge reservation.
+fn strip_displacement(style: WINDOW_STYLE, zoomed: bool, r: RECT, screen: RECT, client: RECT, strip: i32) -> bool {
+    let dy = i64::from(r.top) - i64::from(screen.top);
+    let strip = i64::from(strip);
+    strip != 0
+        && (dy == strip || dy == 2 * strip)
+        && !zoomed
+        && style.contains(WS_POPUP)
+        && (style & (WS_MAXIMIZE | WS_CHILD | WS_CAPTION | WS_THICKFRAME)).0 == 0
+        && r.left == screen.left
+        && r.right == screen.right
+        && i64::from(r.bottom) - i64::from(screen.bottom) == dy
+        && client.left == 0
+        && client.top == 0
+        && client.right == screen.right - screen.left
+        && client.bottom == screen.bottom - screen.top
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    Full,
+    Displaced,
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
+    coverage(h, None).map(|(m, _)| m)
+}
+
+pub fn fullscreen_on(h: isize, monitor: isize, strip: i32) -> Option<Coverage> {
+    coverage(h, Some((monitor, strip))).map(|(_, c)| c)
+}
+
+/// Move only the active, displaced fullscreen window. Never resize it,
+/// activate it, alter its z-order or wait for a game on another UI thread.
+pub fn align_fullscreen(h: isize, m: &crate::util::Monitor, strip: i32) {
+    if fullscreen_on(h, m.id, strip) != Some(Coverage::Displaced) || foreground() != h {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), None, m.x, m.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+    }
+}
+
+fn coverage(h: isize, target: Option<(isize, i32)>) -> Option<(isize, Coverage)> {
     unsafe {
         let w = hwnd(h);
         if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
@@ -580,7 +624,22 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
+        let id = m.0 as isize;
+        if target.is_some_and(|(monitor, _)| monitor != id) {
+            return None;
+        }
+        let name = class(w);
+        let zoomed = IsZoomed(w).as_bool();
+        if is_fullscreen_window(&name, style, zoomed, r, i.rcMonitor) {
+            return Some((id, Coverage::Full));
+        }
+        let (_, strip) = target?;
+        if strip == 0 || (ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0 || !is_fullscreen_window(&name, style, zoomed, i.rcMonitor, i.rcMonitor) {
+            return None;
+        }
+        let mut client = RECT::default();
+        GetClientRect(w, &mut client).ok()?;
+        strip_displacement(style, zoomed, r, i.rcMonitor, client, strip).then_some((id, Coverage::Displaced))
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -697,7 +756,7 @@ pub enum Change {
     Snipping(isize),
     /// Another process took the foreground.
     Foreground,
-    /// The window in front moved or changed size; only with `FOLLOW`.
+    /// The window in front moved or changed size, including F11 transitions.
     Moved,
     /// A taskbar window of Explorer was shown.
     Taskbar,
@@ -705,8 +764,6 @@ pub enum Change {
     Bubble(isize),
 }
 
-/// Report `Change::Moved` as well.
-pub static FOLLOW: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
 
@@ -770,7 +827,10 @@ pub fn watch(post: Post<Change>) {
             if let Some(old) = FOLLOWED.take() {
                 let _ = UnhookWinEvent(old);
             }
-            if FOLLOW.load(Relaxed) {
+            // Even a permanently visible bar needs resize events: entering fullscreen
+            // does not necessarily change the foreground HWND.
+            if !h.is_invalid() {
+                MOVED.set(None);
                 let thread = GetWindowThreadProcessId(h, None);
                 if thread != 0 {
                     let e = EVENT_OBJECT_LOCATIONCHANGE;
@@ -932,6 +992,30 @@ mod tests {
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen));
         assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen));
         assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen));
+    }
+    #[test]
+    fn displaced_borderless_fullscreen_matches_our_strip_only() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let offset = |dy| RECT { top: dy, bottom: dy + 1080, ..screen };
+        let shifted = |style, zoom, rect, client, strip| strip_displacement(style, zoom, rect, screen, client, strip);
+        for dy in [58, 116] {
+            assert!(shifted(WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS, false, offset(dy), screen, 58));
+        }
+        for dy in [0, 1, 57, 59, 115, 174, -58] {
+            assert!(!shifted(WS_POPUP, false, offset(dy), screen, 58));
+        }
+        assert!(!shifted(WS_POPUP, false, offset(58), screen, 0));
+        assert!(!shifted(WS_POPUP, true, offset(58), screen, 58));
+        for frame in [WS_THICKFRAME, WS_BORDER, WS_CHILD, WS_MAXIMIZE, WS_CAPTION] {
+            assert!(!shifted(WS_POPUP | frame, false, offset(58), screen, 58));
+        }
+        let work = RECT { top: 58, ..screen };
+        assert!(!shifted(WS_POPUP, false, work, screen, 58));
+        assert!(!shifted(WS_POPUP, false, offset(58), work, 58));
+        let left = RECT { left: -1920, right: 0, top: -300, bottom: 780 };
+        let moved = RECT { top: -387, bottom: 693, ..left };
+        assert!(strip_displacement(WS_POPUP, false, moved, left, screen, -87));
+        assert!(!strip_displacement(WS_POPUP, false, moved, left, screen, 87));
     }
     #[test]
     fn a_bubble_is_small() {

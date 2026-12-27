@@ -239,6 +239,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// One correction per displaced foreground window until it leaves fullscreen.
+    aligned: Option<(isize, isize)>,
     snip: SnipHold,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
@@ -362,6 +364,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            aligned: None,
             snip: SnipHold::default(),
             reached: vec![],
             revealed: None,
@@ -396,6 +399,9 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.sync_readers();
+        // An application can already be fullscreen when we start. Never announce
+        // a smaller work area to it before the first visibility check.
+        a.look_around();
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
@@ -909,6 +915,8 @@ impl App {
                 return;
             }
             self.activated();
+            // Do not raise a topmost input window over an app that just took the display.
+            self.look_around();
             for s in &self.screens {
                 // A tray app's own popup must be free to appear over Quick settings.
                 if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
@@ -1079,7 +1087,7 @@ impl App {
                 // Win+D can change the stacking order without minimizing a single window.
                 self.after(Tick::Windows, 40);
             }
-            Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 16),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1353,14 +1361,15 @@ impl App {
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
+            // Display changes can replace all monitor handles.
+            self.windows();
+            self.look_around();
             if self.failed >= GIVE_BACK {
                 self.take_over();
             } else {
                 self.reserve();
             }
             self.failed = 0;
-            // The same programs can now be on different monitor handles.
-            self.windows();
         } else {
             self.dirty = topic::ALL;
             self.after(Tick::Display, 2000);
@@ -1428,14 +1437,30 @@ impl App {
         }
         self.reserve();
     }
-    /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
-    fn reserve(&mut self) {
+    /// A fullscreen monitor never reserves an edge. Other monitors retain
+    /// their original work area and do not receive new appbar requests.
+    fn reserves_space(&self) -> bool {
         let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial
+    }
+    fn reserve(&mut self) {
+        let on = self.reserves_space();
         for s in &mut self.screens {
-            s.reserve(&self.st, on);
+            s.reserve(&self.st, on && !self.covered.contains(&s.m.id));
         }
+    }
+    fn sync_coverage(&mut self, covered: Vec<isize>) {
+        if self.covered == covered {
+            return;
+        }
+        let on = self.reserves_space();
+        for s in &mut self.screens {
+            let full = covered.contains(&s.m.id);
+            if full != self.covered.contains(&s.m.id) {
+                s.reserve(&self.st, on && !full);
+            }
+        }
+        self.covered = covered;
     }
 
     pub fn refresh_apps(&mut self) {
@@ -1539,6 +1564,9 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
+        let mut front_full = false;
+        let mut displaced = None;
+        let reserve = self.reserves_space();
         self.reached.clear();
         for s in &self.screens {
             let exposed = |h| !self.lister.behind_desktop(h, &s.m);
@@ -1548,14 +1576,22 @@ impl App {
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized && exposed(w.hwnd)).map(|w| w.hwnd);
-            if [Some(front).filter(|&h| exposed(h)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
+            let strip = if reserve { edge_offset(self.st.cfg.bar.edge, s.scale) } else { 0 };
+            let active = exposed(front).then(|| wins::fullscreen_on(front, s.m.id, strip)).flatten();
+            if active.is_some() {
+                front_full = true;
+                if active == Some(wins::Coverage::Displaced) && front == foreground && !self.run.hands_off {
+                    displaced = Some((front, s.m.id, strip));
+                }
+            }
+            if active.is_some() || top.is_some_and(|h| h != front && wins::fullscreen_on(h, s.m.id, strip).is_some()) {
                 covered.push(s.m.id);
             }
         }
         let front_is_game = !covered.is_empty() && {
             let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
             let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
-            wins::fullscreen(front).is_some() && known || wins::game_running()
+            front_full && known || wins::game_running()
         };
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
@@ -1568,10 +1604,9 @@ impl App {
             self.game = game;
             if game {
                 self.close(false);
-                self.take_keys();
-            } else {
-                self.take_over();
             }
+            // The native taskbar never came back. Only the keys changed.
+            self.take_keys();
             self.dirty |= topic::CLOCK;
         }
         if let Some(m) = self.revealed {
@@ -1584,12 +1619,22 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
-        self.covered = covered;
+        self.sync_coverage(covered);
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
             self.close(false);
         }
         self.aside();
+        if let Some((h, monitor, strip)) = displaced {
+            if self.aligned != Some((h, monitor)) {
+                if let Some(s) = self.screens.iter().find(|s| s.m.id == monitor) {
+                    wins::align_fullscreen(h, &s.m, strip);
+                    self.aligned = Some((h, monitor));
+                }
+            }
+        } else if !front_full || self.aligned.is_some_and(|(h, m)| h != foreground || !self.covered.contains(&m)) {
+            self.aligned = None;
+        }
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
@@ -1626,27 +1671,27 @@ impl App {
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: !full && (pointed || shot || self.news()),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
-            self.screens[n].vanish(side.suspend_input(self.game, full));
-            if pointed {
+            self.screens[n].vanish(side.suspend_input(full));
+            if pointed && !full {
                 self.after(Tick::Look, 400);
             }
         }
     }
-    /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
-    fn news(&self, full: bool) -> bool {
+    /// Transient updates are confined to screens without a fullscreen app.
+    fn news(&self) -> bool {
         let (st, now) = (&self.st, Instant::now());
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1766,7 +1811,7 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
-        if self.game && matches!(what, What::Start | What::Switcher) {
+        if self.covered.contains(&monitor) {
             if let Some(screen) = self.screens.iter_mut().find(|s| s.m.id == monitor) {
                 screen.vanish(false);
             }
@@ -2363,6 +2408,13 @@ impl App {
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        // ABM_REMOVE needs its registered HWND to still exist.
+        for s in &mut self.screens {
+            s.forget_strip();
+        }
+        if !self.run.trial {
+            taskbar::finish(Duration::from_millis(300));
+        }
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
@@ -2382,6 +2434,16 @@ impl App {
     /// Whose keyboard it was before a panel took it, or 0.
     pub fn before(&self) -> isize {
         self.before
+    }
+}
+
+/// Signed physical displacement, using the same rounding as Overlay::reserve.
+fn edge_offset(edge: Edge, scale: f32) -> i32 {
+    let height = (crate::layout::STRIP * scale).round() as i32;
+    if edge == Edge::Top {
+        height
+    } else {
+        -height
     }
 }
 
@@ -2451,6 +2513,14 @@ mod tests {
         assert_eq!(current, [4]);
     }
 
+    #[test]
+    fn fullscreen_correction_matches_the_scaled_appbar() {
+        assert_eq!(edge_offset(Edge::Top, 1.0), 58);
+        assert_eq!(edge_offset(Edge::Bottom, 1.0), -58);
+        assert_eq!(edge_offset(Edge::Top, 1.25), 73);
+        assert_eq!(edge_offset(Edge::Bottom, 1.5), -87);
+        assert_eq!(edge_offset(Edge::Top, 2.0), 116);
+    }
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
         // Enter game mode when a fullscreen game covers a screen.
