@@ -42,6 +42,7 @@ pub enum Tick {
     WindowDetails,
     /// Is anything covering a screen?
     Look,
+    LookAgain,
     Snipping,
     Cover,
     Strip,
@@ -260,8 +261,12 @@ pub struct App {
     pub covered: Vec<isize>,
     /// Hold the existing work area across a launcher's transient full-sized frame.
     strip_grace: HashMap<isize, Instant>,
-    /// One correction per displaced foreground window until it leaves fullscreen.
-    aligned: Option<(isize, isize)>,
+    alignment: crate::alignment::Alignment,
+    // A mode or settings change may leave a game offset by the previous strip.
+    previous_strips: HashMap<String, (i32, Instant)>,
+    game_display: Option<isize>,
+    /// Preserve a covered output across a brief mode switch or display rebuild.
+    changing_displays: HashMap<String, Instant>,
     snip: SnipHold,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
@@ -390,7 +395,10 @@ impl App {
             explorer: None,
             covered: vec![],
             strip_grace: HashMap::new(),
-            aligned: None,
+            alignment: Default::default(),
+            previous_strips: Default::default(),
+            game_display: None,
+            changing_displays: Default::default(),
             snip: SnipHold::default(),
             reached: vec![],
             revealed: None,
@@ -722,6 +730,7 @@ impl App {
                     self.look_around();
                 }
             }
+            Tick::LookAgain => self.look_around(),
             Tick::Look => {
                 self.look_around();
                 self.after(Tick::Look, 2000);
@@ -864,7 +873,12 @@ impl App {
                 }
                 self.after(Tick::Display, 400);
             }
-            Ev::Display => self.after(Tick::Display, 400),
+            Ev::Display => {
+                self.hold_displays();
+                self.after(Tick::Look, 0);
+                self.after(Tick::Display, 60);
+                self.later(Tick::LookAgain, 180);
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
@@ -917,7 +931,7 @@ impl App {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
         if code == CREATED && self.reserves_space() && self.st.cfg.bar.edge == Edge::Top && !self.st.wins.iter().any(|w| w.hwnd == h) {
-            wins::fit_new_maximized(h, |monitor| self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.scale)));
+            wins::fit_new_maximized(h, &self.st.cfg.games.exes, |monitor| self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.scale)));
         }
         if code == FLASH && self.pass_to(h) {
             return;
@@ -1121,15 +1135,22 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
-                // Do not wait for a new window list to give normal apps their
-                // work area back when they replace a fullscreen foreground.
-                if !self.covered.is_empty() {
-                    self.after(Tick::Look, 0);
-                }
+                // A mode transition may not cause a task list change.
+                self.after(Tick::Look, 0);
+                self.later(Tick::LookAgain, 85);
                 // Win+D can change the stacking order without minimizing a single window.
                 self.window_change(true);
             }
-            Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 16),
+            Msg::Windows(wins::Change::Moved) => {
+                self.after(Tick::Look, 16);
+                // Location events are throttled. Read the final rectangle too.
+                self.later(Tick::LookAgain, 85);
+            }
+            Msg::Windows(wins::Change::Hidden(h)) => {
+                if self.st.wins.iter().any(|w| w.hwnd == h) {
+                    self.after(Tick::Windows, 0);
+                }
+            }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1358,7 +1379,18 @@ impl App {
     }
     fn build(&mut self) -> Result<()> {
         let monitors = self.monitors();
-        replace_screens(&mut self.screens, monitors.iter().map(|m| Overlay::new(&self.gfx, &self.st, m)))?;
+        let mut ready = Vec::new();
+        replace_screens(&mut ready, monitors.iter().map(|m| Overlay::new(&self.gfx, &self.st, m)))?;
+        // Explorer must receive ABM_REMOVE while each original HWND still
+        // exists. Do this once for the whole set, only after creation succeeds.
+        if self.screens.iter().any(Overlay::reserved) {
+            for s in &mut self.screens {
+                s.forget_strip();
+            }
+            taskbar::finish(Duration::from_millis(200));
+        }
+        self.screens = ready;
+        self.alignment = Default::default();
         if self.st.cfg.feeds.clipboard {
             for s in &self.screens {
                 crate::drop::accept(s.input);
@@ -1396,12 +1428,33 @@ impl App {
             for s in &mut self.screens {
                 s.restore_bounds();
             }
+            self.look_around();
             self.check_strips();
             return;
         }
+        self.remember_strips(self.st.cfg.bar.edge);
         self.start_over();
     }
+    fn hold_displays(&mut self) {
+        let until = Instant::now() + Duration::from_millis(320);
+        for s in &self.screens {
+            if self.covered.contains(&s.m.id) {
+                self.changing_displays.insert(s.m.name.clone(), until);
+            }
+        }
+        if !self.changing_displays.is_empty() {
+            self.at(Tick::Look, until);
+        }
+    }
+    fn remember_strips(&mut self, edge: Edge) {
+        let until = Instant::now() + Duration::from_secs(2);
+        for s in &self.screens {
+            self.previous_strips.insert(s.m.name.clone(), (edge_offset(edge, s.scale), until));
+        }
+    }
+
     pub fn start_over(&mut self) {
+        self.hold_displays();
         self.leave_panel();
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
@@ -1499,6 +1552,8 @@ impl App {
                 self.check_strips();
             }
             ExplorerChange::Attach(id) => {
+                // The game may have taken a screen while Explorer was starting.
+                self.look_around();
                 if self.explorer.replace(id).is_some() {
                     for s in &mut self.screens {
                         s.forget_strip();
@@ -1540,7 +1595,7 @@ impl App {
         self.check_strips();
     }
 
-    fn sync_coverage(&mut self, covered: Vec<isize>, immediate: bool) {
+    fn sync_coverage(&mut self, covered: Vec<isize>, immediate: &[isize]) {
         if self.covered == covered && self.strip_grace.is_empty() {
             return;
         }
@@ -1551,8 +1606,7 @@ impl App {
         for s in &mut self.screens {
             let id = s.m.id;
             let full = covered.contains(&id);
-            let launching = self.passing.as_ref().is_some_and(|p| p.holder == s.input && p.holder == wins::foreground());
-            let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate && !launching);
+            let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate.contains(&id));
             if let Some(t) = hold {
                 self.strip_grace.insert(id, t);
                 due = Some(due.map_or(t, |other: Instant| other.min(t)));
@@ -1585,20 +1639,9 @@ impl App {
             return false;
         }
         if self.covered.contains(&monitor) {
-            // The game may already have lost focus since the last window list.
+            // Recheck on handoff, but never reserve space over a game just
+            // because Start took the keyboard on that monitor.
             self.look_around();
-            let holder = wins::foreground();
-            if self.covered.contains(&monitor) && self.shown.panel.is_some() {
-                // Our Start panel has the keyboard over a fullscreen app.
-                // Restore the work area before the new process asks Windows
-                // where to maximize. A failed launch must return the edge.
-                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == monitor && s.input == holder) {
-                    s.reserve(&self.st, true);
-                    let deadline = Instant::now() + Duration::from_millis(750);
-                    self.strip_grace.insert(monitor, deadline);
-                    self.at(Tick::Look, deadline);
-                }
-            }
         }
         self.prime_launch(monitor)
     }
@@ -1704,46 +1747,72 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
-        let mut front_full = false;
+        let mut immediate = vec![];
         let mut displaced = None;
-        // Check displaced games even before the first Explorer handoff.
+        let mut game_display = None;
+        let mut foreground_display = None;
         let reserve = self.wants_space();
+        let now = Instant::now();
+        self.changing_displays.retain(|_, until| now < *until);
+        if let Some(due) = self.changing_displays.values().copied().min() {
+            self.at(Tick::Look, due);
+        }
+        self.previous_strips.retain(|_, (_, until)| now < *until);
+        let exclusive = std::cell::OnceCell::new();
+        let is_game = |h: isize| {
+            if h == foreground && *exclusive.get_or_init(wins::game_running) {
+                return true;
+            }
+            let cached = self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.exe.as_str());
+            wins::known_game(h, cached, &self.st.cfg.games.exes)
+        };
         self.reached.clear();
         for s in &self.screens {
-            let exposed = |h| !self.lister.behind_desktop(h, &s.m);
-            let reaches = |w: &wins::Win| !w.minimized && exposed(w.hwnd) && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
+            let id = s.m.id;
+            let reaches = |w: &wins::Win| !w.minimized && !self.lister.behind_desktop(w.hwnd, &s.m) && wins::reaches(w.hwnd, id, s.area(&self.st));
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
-                self.reached.push(s.m.id);
+                self.reached.push(id);
             }
-            // What is in front on that screen decides, not only what has the keyboard.
-            let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized && exposed(w.hwnd)).map(|w| w.hwnd);
             let strip = if reserve { edge_offset(self.st.cfg.bar.edge, s.scale) } else { 0 };
-            let active = exposed(front).then(|| wins::fullscreen_on(front, s.m.id, strip)).flatten();
-            if active.is_some() {
-                front_full = true;
-                if active == Some(wins::Coverage::Displaced) && front == foreground && !self.run.hands_off {
-                    displaced = Some((front, s.m.id, strip));
+            let previous = self.previous_strips.get(&s.m.name).map_or(0, |p| p.0);
+            let Some(p) = self.lister.presentation(front, &s.m, [strip, previous], is_game) else {
+                if self.changing_displays.contains_key(&s.m.name) {
+                    covered.push(id);
+                    immediate.push(id);
+                }
+                continue;
+            };
+            covered.push(id);
+            let active = p.hwnd == front || (front != 0 && p.hwnd == wins::root_owner(front));
+            if active {
+                foreground_display = Some(id);
+                if is_game(p.hwnd) {
+                    game_display = Some(id);
                 }
             }
-            // The cached top window can still be the fullscreen app for
-            // several frames after a normal app takes over this monitor.
-            let fallback = || top.is_some_and(|h| h != front && wins::fullscreen_on(h, s.m.id, strip).is_some() && !(exposed(front) && wins::foreground_app_on(front, s.m.id)));
-            if active.is_some() || fallback() {
-                covered.push(s.m.id);
+            if p.coverage == wins::Coverage::Displaced {
+                if p.hwnd == foreground && !self.run.hands_off {
+                    displaced = Some((p.hwnd, id, p.strip));
+                }
+                immediate.push(id);
+            } else if game_display == Some(id) {
+                immediate.push(id);
             }
         }
-        let front_is_game = !covered.is_empty() && {
-            let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
-            let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
-            front_full && known || wins::game_running()
-        };
+        let front_is_game = game_display.is_some();
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
-        // Native Start may minimize an exclusive game. Keep its monitor hidden until
-        // focus leaves Start without interrupting the bars on the other monitors.
-        if game && front_is_shell_overlay && covered.is_empty() {
-            covered.clone_from(&self.covered);
+        // A native Start overlay can minimize an exclusive game. Retain only
+        // that screen, even if a different display is showing fullscreen video.
+        if game && front_is_shell_overlay {
+            if let Some(id) = self.game_display.filter(|&id| self.screen(id).is_some()) {
+                if !covered.contains(&id) {
+                    covered.push(id);
+                }
+                game_display = Some(id);
+            }
         }
+        self.game_display = game_display;
         if game != self.game {
             self.game = game;
             if game {
@@ -1763,21 +1832,25 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
-        self.sync_coverage(covered, front_is_game || displaced.is_some());
-        // The settings stay open next to other windows, but not on top of a video.
-        if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
+        self.sync_coverage(covered, &immediate);
+        // A passive preview or settings sheet can otherwise keep the entire
+        // row (and its input window) alive over a newly fullscreen game.
+        if self.shown.panel.as_ref().is_some_and(|p| {
+            self.covered.contains(&p.monitor) && (self.soft || matches!(p.what, What::Shot) || matches!(p.what, What::Settings(_)) && foreground_display == Some(p.monitor) && foreground == front)
+        }) {
             self.close(false);
         }
         self.aside();
-        if let Some((h, monitor, strip)) = displaced {
-            if self.aligned != Some((h, monitor)) {
-                if let Some(s) = self.screens.iter().find(|s| s.m.id == monitor) {
-                    wins::align_fullscreen(h, &s.m, strip);
-                    self.aligned = Some((h, monitor));
-                }
+        let reserved = displaced
+            .is_some_and(|(_, monitor, strip)| self.screen(monitor).is_some_and(|s| taskbar::work_area(monitor).is_some_and(|work| if strip > 0 { work.1 > s.m.y } else { work.3 < s.m.y + s.m.h })));
+        let (move_now, next) = self.alignment.poll(Instant::now(), displaced, reserved);
+        if let Some((h, monitor, strip)) = displaced.filter(|_| move_now) {
+            if let Some(s) = self.screen(monitor) {
+                wins::align_fullscreen(h, &s.m, strip);
             }
-        } else if !front_full || self.aligned.is_some_and(|(h, m)| h != foreground || !self.covered.contains(&m)) {
-            self.aligned = None;
+        }
+        if let Some(due) = next {
+            self.at(Tick::Look, due);
         }
     }
     /// Show as much of the bar on each screen as is wanted there.
@@ -1937,6 +2010,13 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
+        // Opening the bar mid-game, including after a settings rebuild,
+        // should prefer an available display over the game's screen.
+        let monitor = if matches!(what, What::Settings(_) | What::Welcome(_)) && self.covered.contains(&monitor) {
+            self.screens.iter().map(|s| s.m.id).find(|id| !self.covered.contains(id)).unwrap_or(monitor)
+        } else {
+            monitor
+        };
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
@@ -2401,7 +2481,15 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        let rebuild = was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens;
+        let placement = was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide || was.general.replace_taskbar != now.general.replace_taskbar;
+        if placement && !rebuild {
+            self.hold_displays();
+        }
+        if (rebuild || placement) && was.bar.reserve_space && was.bar.hide == Hide::Never && was.general.replace_taskbar {
+            self.remember_strips(was.bar.edge);
+        }
+        if rebuild {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -2423,9 +2511,9 @@ impl App {
             if g(&was) != g(&now) {
                 self.take_keys();
             }
-            if was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide {
-                self.reserve();
+            if !rebuild && placement {
                 self.look_around();
+                self.reserve();
             }
         }
         if was.screen_time() != now.screen_time() {

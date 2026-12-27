@@ -1,5 +1,14 @@
 # Changes
 
+## 0.9.4
+
+Modified on 2026-12-27 from version 0.9.3.
+
+- Keep Desktop Bar out of fullscreen games and videos while leaving the other monitor usable. A game dialog, floating widget or change of focus on the other screen no longer brings the bar back over the game.
+- Check each display before reserving space at startup, when Explorer restarts and after a settings change. Prefer an uncovered monitor for Settings.
+- Detect more borderless game windows, including windows shifted down by one or two bar heights. Check the position after Windows releases the edge and retry a missed correction without resizing the game or changing focus.
+- Cancel outdated work-area requests during display changes. Check the final window position after rapid resolution and fullscreen transitions.
+
 ## 0.9.3
 
 Modified on 2026-12-27 from version 0.9.2.

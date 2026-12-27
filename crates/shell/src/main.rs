@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+mod alignment;
 mod app;
 mod clips;
 mod drop;

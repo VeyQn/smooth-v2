@@ -12,6 +12,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -263,6 +264,8 @@ pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
     monitor: isize,
+    screen: RECT,
+    dpi: u32,
     top: bool,
     rc: RECT,
 }
@@ -275,16 +278,46 @@ enum StripAction {
     Ready,
 }
 
+fn own_window(h: HWND) -> bool {
+    let mut owner = 0;
+    unsafe { IsWindow(Some(h)).as_bool() && GetWindowThreadProcessId(h, Some(&mut owner)) != 0 && owner == GetCurrentProcessId() }
+}
+
 impl Placement {
     fn new(m: &crate::util::Monitor, top: bool, height: i32) -> Self {
-        Self { monitor: m.id, top, rc: strip_rect(m, top, height) }
+        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+        Self { monitor: m.id, screen, dpi: (m.scale * 96.0).round() as u32, top, rc: strip_rect(m, top, height) }
     }
 
-    fn action(self, previous: Option<Self>, pending: bool, uncovered: impl FnOnce() -> bool) -> StripAction {
+    fn matches(self, id: isize, screen: RECT, dpi: u32) -> bool {
+        self.monitor == id && self.screen == screen && self.dpi == dpi
+    }
+
+    /// A display transition can move the window or reuse the same monitor
+    /// handle with different bounds before the shell thread gets to this job.
+    fn current(self, h: HWND) -> bool {
+        if !own_window(h) {
+            return false;
+        }
+        unsafe {
+            let m = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(m, &mut info).as_bool() {
+                return false;
+            }
+            let (mut dx, mut dy) = (96, 96);
+            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            self.matches(m.0 as isize, info.rcMonitor, dx)
+        }
+    }
+
+    fn action(self, previous: Option<Self>, applied: Option<bool>, uncovered: impl FnOnce() -> bool) -> StripAction {
         match previous {
             None => StripAction::Register,
+            Some(old) if old == self && applied.is_none() => StripAction::Pending,
+            // A skipped or superseded job may never have sent ABM_NEW.
+            Some(_) if applied != Some(true) => StripAction::Register,
             Some(old) if old != self => StripAction::Move,
-            Some(_) if pending => StripAction::Pending,
             Some(_) if uncovered() => StripAction::Register,
             Some(_) => StripAction::Ready,
         }
@@ -296,11 +329,13 @@ pub struct Strip {
     hwnd: isize,
     message: u32,
     placement: Option<Placement>,
-    pending: Arc<AtomicBool>,
+    /// Unset while queued. A skipped job must be retried even if a different
+    /// appbar currently covers this edge of the work area.
+    applied: Arc<OnceLock<bool>>,
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
-        Strip { hwnd, message, placement: None, pending: Arc::new(AtomicBool::new(false)) }
+        Strip { hwnd, message, placement: None, applied: Arc::default() }
     }
     /// Re-announcing the same position makes Explorer lay out other apps again.
     /// Only do that if a work-area check explicitly requests a repair.
@@ -316,29 +351,34 @@ impl Strip {
     }
 
     fn request(&mut self, next: Placement, uncovered: impl FnOnce() -> bool) -> StripAction {
-        let action = next.action(self.placement, self.pending.load(SeqCst), uncovered);
+        let action = next.action(self.placement, self.applied.get().copied(), uncovered);
         if matches!(action, StripAction::Pending | StripAction::Ready) {
             return action;
         }
         let (hwnd, message) = (self.hwnd, self.message);
         self.placement = Some(next);
-        // A completed older request must never clear a newer pending one.
-        self.pending = Arc::new(AtomicBool::new(true));
-        let pending = self.pending.clone();
+        // Dropping the strip for fullscreen or replacing this request cancels
+        // any position change still waiting behind Explorer.
+        self.applied = Arc::default();
+        let job = Arc::downgrade(&self.applied);
         ask(move || {
-            // Explorer may have lost the registration as well as the position.
-            // ABM_NEW for an already registered window leaves that registration alone.
-            if action == StripAction::Register {
-                let mut d = data(crate::util::hwnd(hwnd));
-                d.uCallbackMessage = message;
-                unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
+            let h = crate::util::hwnd(hwnd);
+            let current = || job.strong_count() != 0 && next.current(h);
+            let mut valid = current();
+            if valid && action == StripAction::Register {
+                let mut registration = data(h);
+                registration.uCallbackMessage = message;
+                // ABM_NEW preserves an existing registration and can itself block.
+                unsafe { SHAppBarMessage(ABM_NEW, &mut registration) };
+                valid = current();
             }
-            let mut d = data(crate::util::hwnd(hwnd));
+            let mut d = data(h);
             d.uEdge = if next.top { ABE_TOP } else { ABE_BOTTOM };
             d.rc = next.rc;
-            // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
-            pending.store(false, SeqCst);
+            let sent = valid && unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) != 0 };
+            if let Some(done) = job.upgrade() {
+                let _ = done.set(sent);
+            }
         });
         action
     }
@@ -347,7 +387,11 @@ impl Drop for Strip {
     fn drop(&mut self) {
         let h = self.hwnd;
         ask(move || {
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(crate::util::hwnd(h))) };
+            let h = crate::util::hwnd(h);
+            // Removal must still work if the display has already gone away.
+            if own_window(h) {
+                unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(h)) };
+            }
         });
     }
 }
@@ -387,17 +431,37 @@ mod tests {
         let top = Placement::new(&m, true, 73);
         let ready = || strip_uncovered((-1920, 273, 0, 1280), &m, true, 73);
         let lost = || strip_uncovered((-1920, 200, 0, 1280), &m, true, 73);
-        assert_eq!(top.action(None, false, ready), StripAction::Register);
+        assert_eq!(top.action(None, None, ready), StripAction::Register);
         // An in-flight request needs a wait, never a duplicate or a premature work-area query.
-        assert_eq!(top.action(Some(top), true, || panic!("still queued")), StripAction::Pending);
-        assert_eq!(top.action(Some(top), false, ready), StripAction::Ready);
-        assert_eq!(top.action(Some(top), false, lost), StripAction::Register);
-        assert_eq!(top.action(Some(top), true, lost), StripAction::Pending);
-        assert_eq!(top.action(Some(top), false, ready), StripAction::Ready);
+        assert_eq!(top.action(Some(top), None, || panic!("still queued")), StripAction::Pending);
+        assert_eq!(top.action(Some(top), Some(true), ready), StripAction::Ready);
+        assert_eq!(top.action(Some(top), Some(true), lost), StripAction::Register);
+        assert_eq!(top.action(Some(top), None, lost), StripAction::Pending);
+        assert_eq!(top.action(Some(top), Some(true), ready), StripAction::Ready);
         // A change in display, edge or height must still take effect.
         for next in [Placement::new(&m, false, 73), Placement::new(&m, true, 87), Placement { monitor: 8, ..top }] {
-            assert_eq!(next.action(Some(top), true, lost), StripAction::Move);
+            assert_eq!(next.action(Some(top), Some(true), lost), StripAction::Move);
+            assert_eq!(next.action(Some(top), None, lost), StripAction::Register);
         }
+    }
+
+    #[test]
+    fn stale_display_jobs_retry_after_a_mode_switch_even_if_the_strip_rectangle_is_unchanged() {
+        let left = crate::util::Monitor { id: 2, name: String::new(), x: -1920, y: -120, w: 1920, h: 1080, scale: 1.25, primary: false };
+        let primary = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let screen = RECT { left: -1920, top: -120, right: 0, bottom: 960 };
+        let top = Placement::new(&left, true, 73);
+        assert!(top.matches(2, screen, 120));
+        assert!(!top.matches(1, primary, 96));
+        assert!(!top.matches(1, screen, 120));
+        assert!(!top.matches(2, screen, 96));
+        // A game changed the height, leaving the top strip itself unchanged.
+        let resized = Placement::new(&crate::util::Monitor { h: 1200, ..left }, true, 73);
+        assert_eq!(top.rc, resized.rc);
+        assert!(!top.matches(2, resized.screen, 120));
+        assert_eq!(top.action(Some(top), Some(false), || false), StripAction::Register);
+        assert_eq!(resized.action(Some(top), Some(false), || false), StripAction::Register);
+        assert_eq!(resized.action(Some(resized), Some(true), || false), StripAction::Ready);
     }
 
     #[test]

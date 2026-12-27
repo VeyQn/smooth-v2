@@ -46,6 +46,8 @@ struct Owner {
 pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
     desktop: RefCell<Desktop>,
+    // Include untitled render windows in z-order without adding blank buttons.
+    stack: RefCell<Vec<(isize, bool)>>,
 }
 
 /// Win+D can lift the desktop over a game without minimizing it. Keep those
@@ -185,6 +187,8 @@ impl Lister {
         }
         // Use the same z-order for coverage and task selection.
         self.desktop.replace(Desktop::snapshot(&all));
+        let mut stack = self.stack.borrow_mut();
+        stack.clear();
         let mut owners = self.owners.borrow_mut();
         let now = Instant::now();
         let front = foreground();
@@ -194,6 +198,7 @@ impl Lister {
                 let class = taskbar_class(h)?;
                 let pid = owner_pid(h, &class);
                 let t = title(id(h));
+                stack.push((id(h), !t.is_empty()));
                 if pid == 0 || t.is_empty() {
                     return None;
                 }
@@ -539,8 +544,14 @@ pub fn elevated(pid: u32) -> bool {
     }
 }
 
+mod presentation;
+pub use presentation::Presentation;
+
+fn excluded_surface(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame")
+}
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT) -> bool {
-    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame") {
+    if excluded_surface(class) || style.contains(WS_CHILD) {
         return false;
     }
     // Programs that draw their own title bar clear `WS_CAPTION`, or resize to `rcWork` without
@@ -554,7 +565,7 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     if style.contains(WS_CAPTION) || resizable && (maximised || !style.contains(WS_POPUP)) {
         return false;
     }
-    r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+    presentation::covers(r, q)
 }
 
 /// A maximized overlapped window has invisible resize borders outside its
@@ -578,7 +589,7 @@ fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, heig
 
 /// Called only at shell creation, never during a drag, activation or resize.
 /// Windows normally maximizes correctly, in which case nothing is written.
-pub fn fit_new_maximized(h: isize, strip: impl FnOnce(isize) -> Option<i32>) {
+pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>) {
     let w = hwnd(h);
     unsafe {
         if h == 0 || !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
@@ -600,6 +611,11 @@ pub fn fit_new_maximized(h: isize, strip: impl FnOnce(isize) -> Option<i32>) {
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
         let Some(fit) = stale_maximize(style, raw, m.rcMonitor, m.rcWork, height) else { return };
+        // A game can acquire its borderless style several frames after
+        // creation. Never push its initial maximized frame down.
+        if known_game(h, None, games) || foreground() == h && game_running() {
+            return;
+        }
         // Games and videos with a monitor-sized client keep the whole display.
         let mut client = RECT::default();
         if GetClientRect(w, &mut client).is_err() || client.bottom <= 0 || client.bottom >= m.rcMonitor.bottom - m.rcMonitor.top {
@@ -619,8 +635,8 @@ fn strip_displacement(style: WINDOW_STYLE, zoomed: bool, r: RECT, screen: RECT, 
     strip != 0
         && (dy == strip || dy == 2 * strip)
         && !zoomed
-        && style.contains(WS_POPUP)
-        && (style & (WS_MAXIMIZE | WS_CHILD | WS_CAPTION | WS_THICKFRAME)).0 == 0
+        // Some engines switch to a bare style instead of WS_POPUP.
+        && (style & (WS_MAXIMIZE | WS_CHILD | WS_CAPTION | WS_THICKFRAME | WS_DLGFRAME | WS_BORDER)).0 == 0
         && r.left == screen.left
         && r.right == screen.right
         && i64::from(r.bottom) - i64::from(screen.bottom) == dy
@@ -630,91 +646,37 @@ fn strip_displacement(style: WINDOW_STYLE, zoomed: bool, r: RECT, screen: RECT, 
         && client.bottom == screen.bottom - screen.top
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coverage {
     Full,
     Displaced,
 }
 
-/// A current, ordinary foreground app overrides the last z-order snapshot even
-/// before it has a caption or the shell has sent a window-list event.
-pub fn foreground_app_on(h: isize, monitor: isize) -> bool {
-    if h == 0 {
-        return false;
-    }
-    let w = hwnd(h);
-    unsafe {
-        if pid(w) == GetCurrentProcessId() || IsIconic(w).as_bool() || MonitorFromWindow(w, MONITOR_DEFAULTTONULL).0 as isize != monitor {
-            return false;
-        }
-        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
-        if overlay_style(ex) || ex.contains(WS_EX_TOOLWINDOW) || taskbar_class(w).is_none() || shell_overlay(h) {
-            return false;
-        }
-        let mut client = RECT::default();
-        GetClientRect(w, &mut client).is_ok() && client.right > 0 && client.bottom > 0
-    }
-}
-
-/// The monitor a window covers completely, taskbar area included.
+/// Monitor that owns most of the window. Use Lister::presentation for per-screen decisions.
 pub fn fullscreen(h: isize) -> Option<isize> {
-    coverage(h, None).map(|(m, _)| m)
+    if h == 0 {
+        return None;
+    }
+    let m = unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONULL) }.0 as isize;
+    fullscreen_on(h, m, 0).map(|_| m)
 }
 
 pub fn fullscreen_on(h: isize, monitor: isize, strip: i32) -> Option<Coverage> {
-    coverage(h, Some((monitor, strip))).map(|(_, c)| c)
+    presentation::classify(h, monitor, strip)
 }
 
-/// Move only the active, displaced fullscreen window. Never resize it,
-/// activate it, alter its z-order or wait for a game on another UI thread.
+/// Move only a still-displaced foreground client, using the *current* display
+/// origin. Display handles and positions can change during a mode switch.
 pub fn align_fullscreen(h: isize, m: &crate::util::Monitor, strip: i32) {
     if fullscreen_on(h, m.id, strip) != Some(Coverage::Displaced) || foreground() != h {
         return;
     }
     unsafe {
-        let _ = SetWindowPos(hwnd(h), None, m.x, m.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
-    }
-}
-
-fn coverage(h: isize, target: Option<(isize, i32)>) -> Option<(isize, Coverage)> {
-    unsafe {
-        let w = hwnd(h);
-        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
-            return None;
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(w, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
-            return None;
-        }
-        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
-        if overlay_style(ex) || crate::snipping::overlay(h) {
-            return None;
-        }
-        let mut r = RECT::default();
-        GetWindowRect(w, &mut r).ok()?;
-        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(m, &mut i).as_bool() {
-            return None;
+        if !GetMonitorInfoW(HMONITOR(m.id as _), &mut i).as_bool() || i.rcMonitor != (RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h }) {
+            return;
         }
-        let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let id = m.0 as isize;
-        if target.is_some_and(|(monitor, _)| monitor != id) {
-            return None;
-        }
-        let name = class(w);
-        let zoomed = IsZoomed(w).as_bool();
-        if is_fullscreen_window(&name, style, zoomed, r, i.rcMonitor) {
-            return Some((id, Coverage::Full));
-        }
-        let (_, strip) = target?;
-        if strip == 0 || (ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0 || !is_fullscreen_window(&name, style, zoomed, i.rcMonitor, i.rcMonitor) {
-            return None;
-        }
-        let mut client = RECT::default();
-        GetClientRect(w, &mut client).ok()?;
-        strip_displacement(style, zoomed, r, i.rcMonitor, client, strip).then_some((id, Coverage::Displaced))
+        let _ = SetWindowPos(hwnd(h), None, m.x, m.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -772,6 +734,18 @@ pub fn shell_overlay(h: isize) -> bool {
         let exe = process_path(p).unwrap_or_default();
         is_shell_overlay(&c, &exe)
     }
+}
+
+pub fn known_game(h: isize, cached: Option<&str>, configured: &[String]) -> bool {
+    let exe = match cached.filter(|exe| !exe.is_empty()) {
+        Some(path) => path.to_lowercase(),
+        None => {
+            let w = hwnd(h);
+            let Some(path) = process_path(owner_pid(w, &class(w))) else { return false };
+            path.to_lowercase()
+        }
+    };
+    exe.contains("\\steamapps\\common\\") || configured.iter().any(|e| !e.is_empty() && exe.ends_with(&e.to_lowercase())) || listed_game(&exe)
 }
 
 /// Windows itself says a full-screen game is running.
@@ -833,6 +807,8 @@ pub enum Change {
     Foreground,
     /// The window in front moved or changed size, including F11 transitions.
     Moved,
+    /// A top-level window disappeared, possibly exposing a game.
+    Hidden(isize),
     /// A taskbar window of Explorer was shown.
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
@@ -869,6 +845,12 @@ pub fn watch(post: Post<Change>) {
                 }
                 MOVED.set(Some(now));
                 Change::Moved
+            }
+            EVENT_OBJECT_HIDE => {
+                if unsafe { GetAncestor(h, GA_ROOT) } != h {
+                    return;
+                }
+                Change::Hidden(id(h))
             }
             EVENT_OBJECT_SHOW => {
                 match class(h).as_str() {
@@ -921,7 +903,7 @@ pub fn watch(post: Post<Change>) {
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }

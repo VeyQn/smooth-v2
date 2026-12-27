@@ -148,7 +148,8 @@ The bar uses a Windows AppBar to keep maximised windows clear of its top or bott
 Each display tracks its last requested rectangle and any pending placement. Recheck after Explorer settles, on work-area notifications and before a launch.
 An ordinary foreground app takes precedence over a stale fullscreen entry in the window list. Keep an existing reservation for up to 120 ms if a new window
 briefly appears fullscreen. Known games and displaced borderless windows release the edge immediately.
-A launch from Start over a game can restore the requested display's reserved strip for up to 750 ms while Start has the keyboard.
+Opening Start over a game leaves that game's edge free. Pending placements expire if the bar goes away or the monitor, resolution or DPI changes.
+A settings rebuild releases the old reservations while their windows are still valid. Keep a covered display clear for 320 ms through a mode switch, using the display name if its monitor handle changes.
 On a shell creation event, a new maximized window may still have the previous monitor bounds. Check the actual work area, window style, client size and invisible resize borders before moving its top edge. Skip owned windows, overlays, popups and fullscreen clients. Leave the bottom and z-order intact.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
@@ -161,10 +162,11 @@ immediately. The hot edge restores the bar unless a fullscreen application needs
 
 Before reserving space, check for an existing fullscreen window. On a coverage change, release or restore the AppBar
 strip on that monitor alone. Keep listening for size changes on the foreground thread to catch transitions such as F11.
-A frameless popup with both window and client sized to the monitor can open at the work area's origin. If its only
+Check the current foreground, its owner and the remaining windows in stacking order for each monitor. Include untitled render surfaces but skip non-covering owned dialogs and floating utilities. A window spanning two displays can cover both. A normal foreground application takes precedence on its own display.
+A frameless window with both window and client sized to the monitor can open at the work area's origin. If its only
 displacement is exactly one or two scaled strip heights along the configured edge, the shell checks its foreground
 status and geometry again and requests a move to the monitor origin. The request preserves size, focus and z-order.
-The correction stays off during trials and hands-off checks.
+The shell rechecks after the asynchronous move and caps each correction at three attempts. The previous signed strip size stays eligible for two seconds during a settings or display change. Only exact offsets qualify for a move. Trials and hands-off checks skip position corrections.
 
 A fullscreen app suspends pointer input on the covered screen. The other screens remain interactive. When Show Desktop puts
 the desktop above an application, that application no longer counts as covering the bar. The native Windows snipping overlay
