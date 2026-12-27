@@ -6,7 +6,7 @@ use crate::{layout, views};
 use desktop_bar_compose::{Bitmap, Gfx, Painter};
 use desktop_bar_core::agents::{Agent, Phase};
 use desktop_bar_core::color::{rgb, Color, Palette};
-use desktop_bar_core::config::{Agents, Config, Island};
+use desktop_bar_core::config::{Agents, Config, Island, Size};
 use desktop_bar_core::date::Date;
 use desktop_bar_core::edit::TextBox;
 use desktop_bar_core::feeds::{Sky, Town, Weather};
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [size=veyqn] [wall=picture.jpg] [accent=#rrggbb]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -37,7 +37,16 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         gfx.shared.set_locale(desktop_bar_core::i18n::tag());
         let scale = val("scale").and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+        let size = match val("size") {
+            Some("veyqn") => Size::Veyqn,
+            Some("small") => Size::Small,
+            Some("large") => Size::Large,
+            Some("larger") => Size::Larger,
+            _ => Size::Normal,
+        };
+        let scale = scale * size.factor();
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        st.cfg.general.size = size;
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
@@ -48,6 +57,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let icons = std::collections::HashMap::from([("Notes".to_string(), picture("icon"))]);
             let staged = || {
                 let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
+                st.cfg.general.size = size;
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
                     let tint = desktop_bar_core::color::accent(&p.rgba());
                     st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
@@ -83,7 +93,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     if name.starts_with("settings-") {
+        let size = st.cfg.general.size;
         st.cfg = Config::default();
+        st.cfg.general.size = size;
         st.accounts.clear();
         st.found = Default::default();
     }
@@ -221,7 +233,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "layout" | "layout-minimal" | "layout-mac" | "layout-productivity" => {
             use desktop_bar_core::arrange::Preset;
+            let size = st.cfg.general.size;
             st.cfg = Config::default();
+            st.cfg.general.size = size;
             st.cfg.bar.all_screens = true;
             st.displays = vec![(1, "DISPLAY1".into()), (2, "DISPLAY2".into())];
             match name {
@@ -496,7 +510,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = preview_screen(st.cfg.general.size);
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -619,11 +633,15 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
+fn preview_screen(size: Size) -> Ctx {
+    Ctx { apps: 10, monitor: 1, w: 1920.0 / size.factor(), h: 1080.0 / size.factor() }
+}
+
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = preview_screen(st.cfg.general.size);
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (ctx.w, 130.0 / st.cfg.general.size.factor()),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)

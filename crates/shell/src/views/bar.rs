@@ -1,4 +1,5 @@
 //! The bar: the islands and the pill at rest.
+use crate::layout::band;
 use crate::state::*;
 use crate::ui::*;
 use desktop_bar_compose::painter::Shared;
@@ -6,7 +7,7 @@ use desktop_bar_compose::Align;
 use desktop_bar_core::agents::Phase;
 use desktop_bar_core::arrange::{Plan, Width};
 use desktop_bar_core::color::{Color, Palette};
-use desktop_bar_core::config::{Ai, Count, Detail, DiskShows, Island};
+use desktop_bar_core::config::{Ai, Count, Detail, DiskShows, Island, Size};
 use desktop_bar_core::date::{countdown, minutes, Date};
 use desktop_bar_core::feeds::Sky;
 use desktop_bar_core::i18n::{plural, span, tr, weekday_short};
@@ -56,15 +57,16 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 fn natural(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { pill_height(st) } else { band(st).button };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
-    (f.x.ceil(), h)
+    // Keep fractional slot widths and round only the final physical edges.
+    (if i == Island::Apps || f.x == h { f.x } else { f.x.ceil() }, h)
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
         Pill::Toast => 62.0,
-        _ => PILL_H,
+        _ => band(st).pill,
     }
 }
 /// Measured and compressed widths use the same rules for layout and painting.
@@ -74,6 +76,7 @@ fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width) -> (f32, f
     if raw == 0.0 || i == Island::Apps {
         return (raw, raw);
     }
+    let row = band(st);
     let compact = match i {
         Island::Status => {
             if st.in_use.microphone.is_empty() && st.in_use.camera.is_empty() {
@@ -82,10 +85,10 @@ fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width) -> (f32, f
                 150.0
             }
         }
-        Island::Pill if matches!(st.pill(), Pill::Idle | Pill::Media) => PILL_H,
+        Island::Pill if matches!(st.pill(), Pill::Idle | Pill::Media) => row.pill,
         Island::Pill => return (raw, raw),
         Island::Downloads | Island::Bin | Island::ShowDesktop => 34.0,
-        _ => H,
+        _ => row.button,
     };
     let small = raw.min(compact);
     let preferred = match width {
@@ -93,7 +96,7 @@ fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width) -> (f32, f
         Width::Small => small,
         Width::Large => raw + 16.0,
     };
-    (preferred, if raw <= H { preferred } else { small })
+    (preferred, if raw <= row.button.ceil() { preferred } else { small })
 }
 pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island, plan: &Plan) -> (f32, f32) {
     let group = plan.group(i);
@@ -108,7 +111,7 @@ pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island, plan: &Plan) -> (f32
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
-    (widths(st, sh, ctx, i, &plan).0, if i == Island::Pill { pill_height(st) } else { H })
+    (widths(st, sh, ctx, i, &plan).0, if i == Island::Pill { pill_height(st) } else { band(st).button })
 }
 
 pub fn draw(ui: &mut Ui, i: Island) {
@@ -420,12 +423,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::Downloads => return f.add(H, super::downloads::circle),
-        Island::Bin => return f.add(H, super::bin::circle),
-        Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::Downloads => return f.add(f.h, super::downloads::circle),
+        Island::Bin => return f.add(f.h, super::bin::circle),
+        Island::ShowDesktop => return f.add(f.h, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         // The merged rings occupy one square, before the padding for text widgets.
         Island::Ai if st.cfg.ai.detail == Detail::Rings && on_bar(st).next().is_some() => {
-            return f.add(H, |ui, r| {
+            return f.add(f.h, |ui, r| {
                 for (i, (_, w)) in on_bar(st).take(3).enumerate() {
                     let v = w.used / 100.0;
                     ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, st.cfg.ai.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
@@ -507,7 +510,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 while h.len() < 30 {
                     h.insert(0, 0.0);
                 }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
+                ui.p.chart(r.center(r.w, 18.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
             });
         }
         Island::Disk => {
@@ -622,12 +625,20 @@ pub fn dock_slot(st: &State, monitor: isize) -> f32 {
     dock_metrics(st, width).0
 }
 
-fn dock_metrics(st: &State, width: Width) -> (f32, f32) {
+pub(super) fn dock_metrics(st: &State, width: Width) -> (f32, f32) {
     let step = match width {
         Width::Small => -1.0,
         Width::Normal => 0.0,
         Width::Large => 1.0,
     };
+    // The Windows 10 small taskbar uses a 37px pitch and 16px artwork.
+    // Keep the user's stored slider and per-monitor overrides reversible.
+    if st.cfg.general.size == Size::Veyqn {
+        let k = Size::Veyqn.factor();
+        let slot = 37.0 + step * 5.0 - if st.cfg.dock.compact { 6.0 } else { 0.0 };
+        let icon = st.cfg.bar.icon_size * (16.0 / 26.0) + step * 3.0 - if st.cfg.dock.compact { 3.0 } else { 0.0 };
+        return (slot / k, icon.round().clamp(10.0, 19.0) / k);
+    }
     let slot = SLOT + step * 6.0 - if st.cfg.dock.compact { 8.0 } else { 0.0 };
     let icon = st.cfg.bar.icon_size + step * 4.0 - if st.cfg.dock.compact { 4.0 } else { 0.0 };
     (slot, icon.clamp(16.0, 32.0f32.min(slot - 6.0)))
@@ -649,7 +660,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     }
     f.gap(5.0);
     f.add(slot, |ui, r| {
-        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(icon, icon).offset(0.0, -1.0), draw: Drawn::Mark, magnify: true });
+        let mark = if st.cfg.general.size == Size::Veyqn { icon / 0.78 } else { icon };
+        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark).offset(0.0, -1.0), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(r, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
@@ -762,11 +774,18 @@ pub fn music_color(st: &State) -> Color {
 /// Where the picture of a screenshot sits in the pill.
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
-    let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+    let height = band(st).pill;
+    let shot = SHOT_H.min(height - 6.0);
+    let w = (shot * p.w as f32 / p.h.max(1) as f32).clamp(shot, 64.0).round();
+    Some(rect(SHOT_GAP, (height - shot) / 2.0, w, shot))
 }
 
 fn pill(f: &mut Flow, st: &State) {
+    // Keep the two label baselines together when the pill is shorter.
+    let lines = |r: Rect| {
+        let y = (r.h - 34.0) / 2.0;
+        (rect(r.x, y, r.w, 18.0), rect(r.x, y + 17.0, r.w, 16.0))
+    };
     let c = f.c;
     match st.pill() {
         Pill::Idle => {
@@ -799,8 +818,8 @@ fn pill(f: &mut Flow, st: &State) {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                ui.text(&title, lines(r).0, 13.0, 600, c.text);
+                ui.text(doing(a.phase), lines(r).1, 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }
@@ -808,7 +827,8 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(t) = &st.track else { return };
             f.gap(8.0);
             f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
+                let side = 30.0_f32.min(r.h - 7.0);
+                let r = r.center(side, side);
                 match &st.cover {
                     Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
@@ -819,7 +839,7 @@ fn pill(f: &mut Flow, st: &State) {
             let shown = w.clamp(60.0, 210.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (lines(r).0, Some(lines(r).1)) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
@@ -906,8 +926,8 @@ fn pill(f: &mut Flow, st: &State) {
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                ui.text(title, lines(r).0, 13.0, 600, c.text);
+                ui.text(sub, lines(r).1, 11.5, 400, c.dim);
             });
             f.gap(20.0);
         }
@@ -988,6 +1008,25 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn veyqn_matches_native_small_icon_pitch_and_keeps_custom_controls() {
+        use super::*;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let original = dock_metrics(&st, Width::Normal);
+        st.cfg.general.size = Size::Veyqn;
+        let k = st.cfg.general.size.factor();
+        let (slot, icon) = dock_metrics(&st, Width::Normal);
+        assert_eq!((slot * k, icon * k), (37.0, 16.0));
+        assert!(dock_metrics(&st, Width::Large).1 > icon);
+        assert!(dock_metrics(&st, Width::Small).0 < slot);
+        st.cfg.dock.compact = true;
+        assert!(dock_metrics(&st, Width::Normal).0 < slot);
+        st.cfg.dock.compact = false;
+        st.cfg.general.size = Size::Normal;
+        assert_eq!(dock_metrics(&st, Width::Normal), original);
+    }
+
     #[test]
     fn merged_rings_keep_one_square_even_in_compact_groups() {
         use super::*;

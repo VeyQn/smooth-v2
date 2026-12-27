@@ -4,7 +4,7 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use desktop_bar_compose::painter::Shared;
 use desktop_bar_core::arrange::{Plan, Zone};
-use desktop_bar_core::config::{Edge, Island};
+use desktop_bar_core::config::{Edge, Island, Size};
 use desktop_bar_core::layout::{fit_apps, Item, Placed};
 use desktop_bar_core::{rect, Rect};
 
@@ -13,6 +13,37 @@ const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
+
+/// Dimensions in the same logical coordinates as the glass and its hit
+/// targets. Windows gets the rounded strip once per monitor. Expanded
+/// panels and notifications never change the desktop reservation.
+#[derive(Clone, Copy)]
+pub struct Band {
+    pub button: f32,
+    pub pill: f32,
+    pub inset: f32,
+    strip: f32,
+}
+
+impl Band {
+    pub fn new(size: Size) -> Self {
+        if size == Size::Veyqn {
+            // Match the Windows 10 small taskbar at 100% DPI, while keeping
+            // text and popovers readable. Vertical padding is only 1–2 px.
+            let k = size.factor();
+            Self { button: 26.0 / k, pill: 28.0 / k, inset: 1.0 / k, strip: 30.0 / k }
+        } else {
+            Self { button: bar::H, pill: bar::PILL_H, inset: MARGIN, strip: STRIP }
+        }
+    }
+    pub fn pixels(self, scale: f32) -> i32 {
+        (self.strip * scale).round() as i32
+    }
+}
+
+pub fn band(st: &State) -> Band {
+    Band::new(st.cfg.general.size)
+}
 
 /// Pin the outer lanes to their own edges. The middle sits on the
 /// monitor centre unless a longer side actually needs that space.
@@ -116,13 +147,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     }
     let placed = arrange(&items, &plan, ctx.w, gap);
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
+    let row = band(st);
+    let center = row.inset + row.pill / 2.0;
+    let line = if bottom { ctx.h - center } else { center };
     let place = |p: Placed<Island>| {
-        let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
+        let rest = if p.kind == Island::Pill { row.pill } else { row.button };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
             _ if p.kind == Island::Pill => bar::pill_height(st),
-            _ => bar::H,
+            _ => row.button,
         };
         // Panels grow away from the edge.
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
@@ -133,7 +166,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap;
+    let inset = band(st).inset + bar::pill_height(st) + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
@@ -144,15 +177,17 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
-    let bottom = ctx.h - MARGIN - bar::PILL_H;
-    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(MARGIN + bar::PILL_H - 3.0) + gap };
+    let row = band(st);
+    let bottom = ctx.h - row.inset - row.pill;
+    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(row.inset + row.pill - 3.0) + gap };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    if if bottom { y > ctx.h - STRIP } else { y < STRIP } {
-        return above(st, ctx, rect(x, if bottom { ctx.h - STRIP } else { STRIP }, 0.0, 0.0), s, 4.0);
+    let strip = band(st).strip;
+    if if bottom { y > ctx.h - strip } else { y < strip } {
+        return above(st, ctx, rect(x, if bottom { ctx.h - strip } else { strip }, 0.0, 0.0), s, 4.0);
     }
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
@@ -172,6 +207,39 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn veyqn_keeps_the_windows_small_taskbar_footprint_on_either_edge() {
+        let sh = shared();
+        let (_, mut st) = screen(1920.0, 1080.0);
+        st.cfg.general.size = Size::Veyqn;
+        st.tasks = (0..80).map(|i| desktop_bar_core::tasks::Task { id: format!("Task {i}"), windows: vec![i], pinned: true }).collect();
+        for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let k = dpi * st.cfg.general.size.factor();
+            let pixels = band(&st).pixels(k);
+            assert_eq!(pixels, (30.0 * dpi).round() as i32);
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                let mut ctx = Ctx { apps: 0, monitor: 0, w: 1920.0 / k, h: 1080.0 / k };
+                let list = islands(&st, &sh, &mut ctx, None);
+                assert!(list.windows(2).all(|pair| pair[0].1.right() <= pair[1].1.x + 0.01));
+                assert!(ctx.apps > 0 && ctx.apps < 80);
+                let apps = list.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+                assert_eq!(apps.w, bar::size(&st, &sh, ctx, Island::Apps).0);
+                for (i, r) in &list {
+                    let r = crate::surface::px(*r, k);
+                    assert!(r.y >= 0.0 && r.bottom() <= 1080.0);
+                    let depth = if edge == Edge::Top { r.bottom() } else { 1080.0 - r.y };
+                    assert!(depth <= pixels as f32, "{i:?} at {r:?}, DPI scale {dpi}");
+                    if dpi == 1.0 && *i == Island::Apps {
+                        assert_eq!((r.h, depth), (26.0, 28.0));
+                    }
+                }
+                let popup = popover(&st, ctx, apps, (380.0, 450.0));
+                assert!(if edge == Edge::Top { popup.y > apps.bottom() } else { popup.bottom() < apps.y });
+            }
+        }
+    }
+
     #[test]
     fn mixed_monitors_presets_and_overflow_never_expand_the_strip() {
         use desktop_bar_core::arrange::Preset;

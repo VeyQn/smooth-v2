@@ -34,7 +34,7 @@ pub fn overlaps(a: Rect, b: Rect) -> bool {
 
 /// All inputs and results in monitor-local physical pixels. The pad can
 /// extend sideways under other buttons but never over them.
-pub fn zone(icon: Rect, screen: (i32, i32), bottom: bool, k: f32, width: Option<f32>, obstacles: &[Rect]) -> Zone {
+pub fn zone(icon: Rect, screen: (i32, i32), bottom: bool, k: f32, strip_pixels: i32, width: Option<f32>, obstacles: &[Rect]) -> Zone {
     let (w, h) = (screen.0 as f32, screen.1 as f32);
     let mut shaft = if bottom { rect(icon.x, icon.y, icon.w, h - icon.y) } else { rect(icon.x, 0.0, icon.w, icon.bottom()) };
     let Some(width) = width else { return Zone { shaft, pad: None } };
@@ -52,7 +52,7 @@ pub fn zone(icon: Rect, screen: (i32, i32), bottom: bool, k: f32, width: Option<
     let width = (width * k).round().min(w - 2.0 * margin).max(1.0);
     let x = (icon.cx() - width / 2.0).round().clamp(margin, (w - width - margin).max(margin));
     let height = (44.0 * k).round();
-    let depth = (crate::layout::STRIP * k).round();
+    let depth = strip_pixels as f32;
     let y = if bottom { h - depth - height } else { depth };
     let face = rect(x, y, width, height);
     if y < 0.0 || face.bottom() > h || obstacles.iter().any(|&r| overlaps(face, r)) {
@@ -200,7 +200,7 @@ mod tests {
                 let y = if bottom { 1080.0 - 50.0 * k } else { 10.0 * k };
                 for x in [4.0 * k, 920.0, 1920.0 - side - 4.0 * k] {
                     let icon = rect(x, y, side, side);
-                    let z = zone(icon, (1920, 1080), bottom, k, Some(157.0), &[]);
+                    let z = zone(icon, (1920, 1080), bottom, k, (crate::layout::STRIP * k).round() as i32, Some(157.0), &[]);
                     let pad = z.pad.unwrap();
                     assert!(pad.x >= 0.0 && pad.right() <= 1920.0);
                     let on_second = z.offset(-1920.0, -120.0);
@@ -216,10 +216,26 @@ mod tests {
     }
 
     #[test]
+    fn veyqn_pad_begins_at_the_rounded_work_area_edge() {
+        let size = desktop_bar_core::config::Size::Veyqn;
+        let row = crate::layout::Band::new(size);
+        for bottom in [false, true] {
+            let icon = rect(940.0, if bottom { 1052.0 } else { 2.0 }, 26.0, 26.0);
+            let k = size.factor();
+            let z = zone(icon, (1920, 1080), bottom, k, row.pixels(k), Some(156.0), &[]);
+            let pad = z.pad.unwrap();
+            assert_eq!(if bottom { 1080.0 - pad.bottom() } else { pad.y }, 30.0);
+            for i in 0..64 {
+                assert!(z.contains(953, if bottom { 1079 - i } else { i }));
+            }
+        }
+    }
+
+    #[test]
     fn adjacent_buttons_and_panels_keep_their_hit_areas() {
         let icon = rect(180.0, 10.0, 40.0, 40.0);
         let obstacles = [rect(140.0, 10.0, 40.0, 40.0), rect(220.0, 10.0, 40.0, 40.0)];
-        let make = |width, others: &[Rect]| zone(icon, (1920, 1080), false, 1.0, width, others);
+        let make = |width, others: &[Rect]| zone(icon, (1920, 1080), false, 1.0, 58, width, others);
         let z = make(Some(160.0), &obstacles);
         assert!(z.contains(200, 0));
         assert!(!z.contains(179, 30) && !z.contains(220, 30));

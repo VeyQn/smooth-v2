@@ -1,5 +1,12 @@
 # Changes
 
+## 0.10.3
+
+Modified on 2026-12-27 from version 0.10.2.
+
+- Added Veyqn as an optional size below Small. It reserves 30 pixels at 100% scaling on either edge, with 16-pixel app icons by default.
+- Matched the bar, menus, drop targets and fullscreen positioning to the new size. Existing sizes and saved layouts stay selected.
+
 ## 0.10.2
 
 Modified on 2026-12-27 from version 0.10.1.

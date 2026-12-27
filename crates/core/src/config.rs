@@ -55,11 +55,12 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Size { Normal, Small, Large, Larger });
+choice!(Size { Normal, Veyqn, Small, Large, Larger });
 
 impl Size {
     pub fn factor(self) -> f32 {
         match self {
+            Size::Veyqn => 0.8,
             Size::Small => 0.88,
             Size::Normal => 1.0,
             Size::Large => 1.14,
@@ -594,6 +595,20 @@ order = ["github", "apps"]
         assert!(c.feeds.github.is_empty() && c.feeds.calendars.is_empty());
         assert!(!c.bar.order.contains(&Island::Github));
         assert_eq!(c.ai.sources, [r"D:\local.json"]);
+    }
+
+    #[test]
+    fn veyqn_is_opt_in_and_does_not_rewrite_icon_preferences() {
+        assert_eq!(Config::default().general.size, Size::Normal);
+        let mut c = Config::parse("[general]\nsize = 'veyqn'\n[bar]\nicon_size = 28.0");
+        assert_eq!(c.general.size, Size::Veyqn);
+        assert!(c.general.size.factor() < Size::Small.factor());
+        assert_eq!(c.bar.icon_size, 28.0);
+        for &size in Size::ALL {
+            c.general.size = size;
+            let saved = toml::to_string_pretty(&c).unwrap();
+            assert_eq!(Config::parse(&saved), c);
+        }
     }
 
     #[test]

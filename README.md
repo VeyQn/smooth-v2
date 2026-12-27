@@ -37,6 +37,8 @@ Each settings folder runs one bar. Opening the shortcut again brings up settings
 
 ### Layout and apps
 
+Choose **Settings → General → Size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
+
 Right-click the bar and choose **Edit layout**. Drag Apps or another widget between Left, Center and Right. Choose Custom, Minimal, Productivity or macOS. Change spacing, choose a widget size, join compatible neighbors or hide widgets. **Auto-collapse** shrinks widgets when space is tight. **Lock layout** prevents accidental dragging. Use the display selector for a separate arrangement on each monitor. Export and import share just one layout in a local JSON file.
 
 Scroll over Apps to reach more icons or search the overflow. Right-click a pin to start a folder. **Settings → Bar** offers compact icons and a review of Windows taskbar pins you can add. Start also finds local desktop and Start menu shortcuts, Epic installations and supported game links.

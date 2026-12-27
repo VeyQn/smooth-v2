@@ -183,6 +183,7 @@ pub enum Slot {
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
+    band: layout::Band,
     pub ctx: Ctx,
     pub show: isize,
     pub input: isize,
@@ -267,6 +268,7 @@ impl Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
             scale,
+            band: layout::band(st),
             show,
             input,
             input_bounds: (0, 0, 1, 1),
@@ -389,13 +391,19 @@ impl Overlay {
         self.strip.is_some()
     }
 
+    /// Keep the geometry of this specific overlay until its replacement
+    /// takes over, even if the configured size has already changed.
+    pub fn strip_height(&self) -> i32 {
+        self.band.pixels(self.scale)
+    }
+
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
         if !on {
             self.forget_strip();
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
+        let height = self.strip_height();
         if self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height) {
             self.strip_due = Some(Instant::now() + Duration::from_millis(100));
         }
@@ -403,8 +411,8 @@ impl Overlay {
     /// Explorer may report a change before its new work area is observable.
     /// Preserve a deadline for that notification instead of losing the check.
     pub fn check_strip(&mut self, st: &State) -> Option<Instant> {
+        let height = self.strip_height();
         let strip = self.strip.as_mut()?;
-        let height = (layout::STRIP * self.scale).round() as i32;
         self.strip_due = strip_recheck(Instant::now(), self.strip_due, || strip.ensure(&self.m, st.cfg.bar.edge == Edge::Top, height));
         self.strip_due
     }
@@ -416,7 +424,7 @@ impl Overlay {
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
+        let (m, h) = (&self.m, ((self.band.inset + self.band.pill) * self.scale).round() as i32);
         match st.cfg.bar.edge {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
@@ -799,7 +807,7 @@ impl Overlay {
             let width = |s| self.gfx.shared.measure(desktop_bar_core::i18n::tr(s), 12.5, 600, None).0;
             (width("Drop to recycle").max(width("Recycle Bin")).ceil() + 70.0).clamp(156.0, 280.0)
         });
-        let z = zone(icon, (self.m.w, self.m.h), st.cfg.bar.edge == Edge::Bottom, k, width, &obstacles);
+        let z = zone(icon, (self.m.w, self.m.h), st.cfg.bar.edge == Edge::Bottom, k, self.strip_height(), width, &obstacles);
         Some((icon, z))
     }
 
@@ -1012,7 +1020,7 @@ impl Overlay {
     /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
         let x = from.unwrap_or(self.ctx.w / 2.0);
-        let dy = if st.cfg.bar.edge == Edge::Bottom { layout::STRIP } else { -layout::STRIP } * self.scale;
+        let dy = self.strip_height() as f32 * if st.cfg.bar.edge == Edge::Bottom { 1.0 } else { -1.0 };
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((far(s.rect), &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();

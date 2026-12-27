@@ -1020,7 +1020,9 @@ impl App {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
         if code == CREATED && self.reserves_space() && self.st.cfg.bar.edge == Edge::Top && !self.st.wins.iter().any(|w| w.hwnd == h) {
-            wins::fit_new_maximized(h, &self.st.cfg.games.exes, |monitor| self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.scale)));
+            wins::fit_new_maximized(h, &self.st.cfg.games.exes, |monitor| {
+                self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.strip_height()))
+            });
         }
         if code == FLASH && self.pass_to(h) {
             return;
@@ -1543,7 +1545,7 @@ impl App {
     fn remember_strips(&mut self, edge: Edge) {
         let until = Instant::now() + Duration::from_secs(2);
         for s in &self.screens {
-            self.previous_strips.insert(s.m.name.clone(), (edge_offset(edge, s.scale), until));
+            self.previous_strips.insert(s.m.name.clone(), (edge_offset(edge, s.strip_height()), until));
         }
     }
 
@@ -1878,7 +1880,7 @@ impl App {
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(id);
             }
-            let strip = if reserve { edge_offset(self.st.cfg.bar.edge, s.scale) } else { 0 };
+            let strip = if reserve { edge_offset(self.st.cfg.bar.edge, s.strip_height()) } else { 0 };
             let previous = self.previous_strips.get(&s.m.name).map_or(0, |p| p.0);
             let p = self.lister.presentation(front, &s.m, [strip, previous], is_game);
             // Alt+Tab may promote a normal app before the updated window
@@ -1950,7 +1952,7 @@ impl App {
             // Keep the active desktop app's title bar accessible without
             // moving or raising the game or affecting a second display.
             wins::fit_over_game(front, &self.st.cfg.games.exes, |id| {
-                self.screen(id).filter(|_| self.presentations.contains_key(&id) && !self.covered.contains(&id)).map(|s| edge_offset(self.st.cfg.bar.edge, s.scale))
+                self.screen(id).filter(|_| self.presentations.contains_key(&id) && !self.covered.contains(&id)).map(|s| edge_offset(self.st.cfg.bar.edge, s.strip_height()))
             });
         }
         // A passive preview or settings sheet can otherwise keep the entire
@@ -2923,8 +2925,7 @@ fn strip_deadline(now: Instant, previous: Option<Instant>, reserved_full: bool, 
 }
 
 /// Signed physical displacement, using the same rounding as Overlay::reserve.
-fn edge_offset(edge: Edge, scale: f32) -> i32 {
-    let height = (crate::layout::STRIP * scale).round() as i32;
+fn edge_offset(edge: Edge, height: i32) -> i32 {
     if edge == Edge::Top {
         height
     } else {
@@ -3100,11 +3101,20 @@ mod tests {
     }
     #[test]
     fn fullscreen_correction_matches_the_scaled_appbar() {
-        assert_eq!(edge_offset(Edge::Top, 1.0), 58);
-        assert_eq!(edge_offset(Edge::Bottom, 1.0), -58);
-        assert_eq!(edge_offset(Edge::Top, 1.25), 73);
-        assert_eq!(edge_offset(Edge::Bottom, 1.5), -87);
-        assert_eq!(edge_offset(Edge::Top, 2.0), 116);
+        use desktop_bar_core::config::Size;
+        let normal = crate::layout::Band::new(Size::Normal);
+        let small = crate::layout::Band::new(Size::Small);
+        assert_eq!(small.pixels(Size::Small.factor()), 51);
+        for (dpi, expected) in [(1.0, 30), (1.25, 38), (1.5, 45), (1.75, 53), (2.0, 60)] {
+            let strip = crate::layout::Band::new(Size::Veyqn).pixels(dpi * Size::Veyqn.factor());
+            assert_eq!(edge_offset(Edge::Top, strip), expected);
+            assert_eq!(edge_offset(Edge::Bottom, strip), -expected);
+        }
+        assert_eq!(edge_offset(Edge::Top, normal.pixels(1.0)), 58);
+        assert_eq!(edge_offset(Edge::Bottom, normal.pixels(1.0)), -58);
+        assert_eq!(edge_offset(Edge::Top, normal.pixels(1.25)), 73);
+        assert_eq!(edge_offset(Edge::Bottom, normal.pixels(1.5)), -87);
+        assert_eq!(edge_offset(Edge::Top, normal.pixels(2.0)), 116);
     }
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
