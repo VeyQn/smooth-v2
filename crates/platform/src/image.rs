@@ -150,49 +150,97 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
 
 /// Pixels of a GDI bitmap. Frees nothing.
 pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
+    bitmap(b, 512 << 20)
+}
+fn bitmap(b: HBITMAP, limit: usize) -> Option<Pixels> {
     unsafe {
         let mut m = BITMAP::default();
         if GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut m as *mut _ as _)) == 0 || m.bmWidth <= 0 || m.bmHeight == 0 {
             return None;
         }
-        let (w, h) = (m.bmWidth, m.bmHeight.abs());
+        let (w, h) = (m.bmWidth, m.bmHeight.checked_abs()?);
+        let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        if len > limit {
+            return None;
+        }
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
             ..Default::default()
         };
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        let mut bgra = Vec::new();
+        bgra.try_reserve_exact(len).ok()?;
+        bgra.resize(len, 0u8);
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let n = GetDIBits(dc, b, 0, h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
-        (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
+        (n == h).then_some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
-fn premultiply(p: &mut Pixels) {
-    for q in p.bgra.as_chunks_mut::<4>().0 {
-        let a = q[3] as u32;
-        for c in &mut q[..3] {
-            *c = (*c as u32 * a / 255) as u8;
+fn color_icon(mut p: Pixels, mask: impl FnOnce() -> Option<Pixels>) -> Option<Pixels> {
+    if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
+        // A legacy colour icon uses the monochrome AND mask for transparency.
+        let m = mask()?;
+        if (m.w, m.h) != (p.w, p.h) {
+            return None;
+        }
+        for (q, m) in p.bgra.as_chunks_mut::<4>().0.iter_mut().zip(m.bgra.as_chunks::<4>().0) {
+            q[3] = if m[0] == 0 { 255 } else { 0 };
         }
     }
+    // Windows may already return premultiplied pixels. Multiplying them again darkens edges.
+    let straight = p.bgra.as_chunks::<4>().0.iter().any(|q| q[3] != 0 && q[..3].iter().any(|&c| c > q[3]));
+    for q in p.bgra.as_chunks_mut::<4>().0 {
+        if straight || q[3] == 0 {
+            let a = q[3] as u32;
+            for c in &mut q[..3] {
+                *c = (*c as u32 * a / 255) as u8;
+            }
+        }
+    }
+    p.bgra.as_chunks::<4>().0.iter().any(|q| q[3] != 0).then_some(p)
+}
+
+fn monochrome_icon(mut m: Pixels) -> Option<Pixels> {
+    // A monochrome icon stores its AND and XOR masks one above the other. An inverted pixel
+    // has no background to invert in an icon cache, so represent it as white.
+    if !m.h.is_multiple_of(2) {
+        return None;
+    }
+    let n = m.bgra.len() / 2;
+    let (and, xor) = m.bgra.split_at_mut(n);
+    for (a, x) in and.as_chunks_mut::<4>().0.iter_mut().zip(xor.as_chunks::<4>().0) {
+        *a = if x[0] != 0 {
+            [255; 4]
+        } else if a[0] == 0 {
+            [0, 0, 0, 255]
+        } else {
+            [0; 4]
+        };
+    }
+    m.h /= 2;
+    m.bgra.truncate(n);
+    m.bgra.as_chunks::<4>().0.iter().any(|q| q[3] != 0).then_some(m)
 }
 pub fn from_hicon(icon: HICON) -> Option<Pixels> {
+    // Allow a 1024×1024 icon including a double-height mask. Handles can come from any window.
+    const LIMIT: usize = 8 << 20;
     unsafe {
         let mut i = ICONINFO::default();
         GetIconInfo(icon, &mut i).ok()?;
-        let color = (!i.hbmColor.is_invalid()).then(|| from_hbitmap(i.hbmColor)).flatten();
-        let mask = from_hbitmap(i.hbmMask);
-        let _ = DeleteObject(i.hbmColor.into());
-        let _ = DeleteObject(i.hbmMask.into());
-        let mut p = color?;
-        if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
-            // An old icon without alpha: the mask says what is transparent.
-            let m = mask?;
-            for (q, m) in p.bgra.as_chunks_mut::<4>().0.iter_mut().zip(m.bgra.as_chunks::<4>().0) {
-                q[3] = if m[0] == 0 { 255 } else { 0 };
-            }
+        let pixels = if i.hbmColor.is_invalid() {
+            bitmap(i.hbmMask, LIMIT).and_then(monochrome_icon)
+        } else {
+            let pixels = bitmap(i.hbmColor, LIMIT).and_then(|p| color_icon(p, || bitmap(i.hbmMask, LIMIT)));
+            let _ = DeleteObject(i.hbmColor.into());
+            pixels
+        };
+        if !i.hbmMask.is_invalid() {
+            let _ = DeleteObject(i.hbmMask.into());
         }
-        premultiply(&mut p);
-        Some(p)
+        pixels
     }
 }
 /// Trim transparent margins, so icons from different sources end up the same size.
@@ -233,6 +281,24 @@ pub fn trim(p: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alpha_edges_are_premultiplied_once_and_empty_icons_fall_back() {
+        let pixel = |channels: [u8; 4]| Pixels { w: 1, h: 1, bgra: channels.to_vec() };
+        let red = pixel([0, 0, 128, 128]);
+        assert_eq!(color_icon(pixel([0, 0, 255, 128]), || None), Some(red.clone()));
+        assert_eq!(color_icon(red.clone(), || None), Some(red));
+        assert_eq!(color_icon(pixel([46, 91, 57, 0]), || Some(pixel([0; 4]))), Some(pixel([46, 91, 57, 255])));
+        assert_eq!(color_icon(pixel([0; 4]), || Some(pixel([255; 4]))), None);
+    }
+
+    #[test]
+    fn a_monochrome_icon_has_an_and_mask_above_an_xor_mask() {
+        let m = Pixels { w: 3, h: 2, bgra: [0u8, 0, 255, 0, 255, 0].into_iter().flat_map(|c| [c, c, c, 0]).collect() };
+        let p = monochrome_icon(m).unwrap();
+        assert_eq!((p.w, p.h), (3, 1));
+        assert_eq!(p.bgra, [0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0]);
+    }
+
     #[test]
     fn trimming_keeps_the_drawing() {
         let mut p = Pixels { w: 32, h: 32, bgra: vec![0; 32 * 32 * 4] };

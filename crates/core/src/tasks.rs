@@ -83,6 +83,24 @@ pub fn same_steam_game(id: &str, name: &str, game_id: &str, game_name: &str) -> 
     }
 }
 
+/// A task may belong to a distinct browser profile, hosted app or window
+/// icon while sharing a launcher. Preserve the launcher for pinning and
+/// never pass the composite key to shell:AppsFolder as an application ID.
+const GROUP: &str = "desktop-bar:group:";
+
+pub fn group_id(base: &str, kind: &str, value: u64) -> String {
+    format!("{GROUP}{kind}{value}:{base}")
+}
+
+pub fn group_parts(id: &str) -> Option<(&str, &str)> {
+    let (tag, base) = id.strip_prefix(GROUP)?.split_once(':')?;
+    (!base.is_empty() && !base.starts_with(GROUP)).then_some((tag, base))
+}
+
+pub fn launcher(id: &str) -> &str {
+    group_parts(id).map_or(id, |(_, base)| base)
+}
+
 /// Finds the installed app a window belongs to. `apps` are `(id, program behind the shortcut)`.
 pub fn match_app(aumid: &str, exe: &str, apps: &[(&str, &str)]) -> Option<usize> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -156,7 +174,7 @@ pub struct Shortcut {
 pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for p in pins {
-        let known = apps.iter().any(|a| a.0 == p);
+        let known = group_parts(p).is_some() || apps.iter().any(|a| a.0 == p);
         let shortcut = shortcuts.iter().find(|s| s.id == *p);
         let exe = if p.contains(":\\") { p } else { shortcut.map_or("", |s| &s.program) };
         let app = if known { None } else { match_app("", exe, apps) };
@@ -189,6 +207,17 @@ mod tests {
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn group_pins_keep_their_identity_and_actual_launcher() {
+        let exe = r"C:\Chrome\chrome.exe";
+        let profile = group_id(exe, "profile", 3);
+        let variant = group_id("Chrome", "icon", 441);
+        let pins = vec![profile.clone(), variant.clone()];
+        assert_eq!(mend(&pins, &[], &[("Chrome", exe)]), pins);
+        assert_eq!(launcher(&profile), exe);
+        assert_eq!(launcher(&variant), "Chrome");
+        assert_eq!(launcher("Chrome"), "Chrome");
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

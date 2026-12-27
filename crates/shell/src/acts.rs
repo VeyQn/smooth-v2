@@ -150,6 +150,9 @@ impl App {
                 }
             }
             Act::EndTask(id) => {
+                if self.st.shares_process(&id) {
+                    return;
+                }
                 let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.pid).collect();
                 pids.sort_unstable();
                 pids.dedup();
@@ -500,8 +503,14 @@ impl App {
         self.expect();
         self.close(false);
         self.starts(&id);
+        let base = desktop_bar_core::tasks::launcher(&id).to_owned();
+        let target = self.st.app(&base).map(|a| a.target.clone()).unwrap_or_else(|| base.clone());
         util::thread("launch", move || {
-            apps::launch(&id, admin);
+            if let Some(args) = crate::window_groups::profile_command(&id, &target) {
+                util::run(&target, &args, admin);
+            } else {
+                apps::launch(&base, admin);
+            }
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {

@@ -15,6 +15,7 @@ use desktop_bar_motion::Motion;
 use desktop_bar_platform::taskbar::Strip;
 use desktop_bar_platform::util::Monitor;
 use desktop_bar_platform::wins::Landing;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -192,6 +193,7 @@ pub struct Overlay {
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     thumbs_for: Vec<(isize, Rect)>,
+    thumb_sources: HashMap<isize, (u32, bool)>,
     strip: Option<Strip>,
     strip_at: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
@@ -263,6 +265,7 @@ impl Overlay {
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             thumbs_for: vec![],
+            thumb_sources: HashMap::new(),
             strip: None,
             strip_at: None,
             bar: vec![],
@@ -487,7 +490,9 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
-                    let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
+                    // The switcher changes its grid when filtered. Its live thumbnails live in
+                    // a separate compositor tree that cannot follow a spring on this surface.
+                    let jump = p.what == What::Switcher || matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
@@ -501,21 +506,27 @@ impl Overlay {
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
-                    let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
+                    let time = if p.what == What::Switcher { switcher_open(motion) } else { motion.popover() };
                     s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    s.glass.pop_out(motion.popover().mul_f32(0.8))?;
-                    self.leaving.push((s, None));
+                    if s.what == What::Switcher {
+                        // DWM removes its pictures immediately. A fading, empty grid would
+                        // briefly cover the newly activated window or the next Alt+Tab.
+                        self.panels.Children()?.Remove(&s.glass.root)?;
+                    } else {
+                        s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                        self.leaving.push((s, None));
+                    }
                 }
                 (None, None) => {}
             }
         }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
-            self.pictures(motion);
+            self.pictures(st, motion)?;
         }
         self.mask(st);
         Ok(())
@@ -563,6 +574,7 @@ impl Overlay {
             self.thumbs_for.clear();
             let list = self.wanted_pictures();
             self.thumbs.show(&list, 9.0 * self.scale);
+            self.sync_thumbs(st)?;
         }
 
         let k = self.scale;
@@ -620,12 +632,29 @@ impl Overlay {
     }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
     /// cannot travel with it: they go when it sets out, and come when it is there.
-    fn pictures(&mut self, motion: Motion) {
+    fn pictures(&mut self, st: &State, motion: Motion) -> Result<()> {
         let list = self.wanted_pictures();
+        let shown = self.thumbs.shows(&list);
+        // A restored window may now have a valid picture. A recycled HWND may belong
+        // to a different process even if it occupies exactly the same grid position.
+        let mut changed = false;
+        self.thumb_sources.retain(|h, _| list.iter().any(|p| p.0 == *h));
+        for &(h, _) in &list {
+            if let Some(w) = st.wins.iter().find(|w| w.hwnd == h) {
+                let source = (w.pid, w.minimized);
+                if self.thumb_sources.insert(h, source).is_some_and(|old| old != source) {
+                    self.thumbs.invalidate(h);
+                    changed = true;
+                }
+            }
+        }
+        if shown && changed {
+            return self.present_pictures(st, list, false);
+        }
         let now = Instant::now();
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
-        match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
+        let delay = if self.sheet.is_some() { switcher_open(motion) } else { motion.popover().max(there) };
+        match plan_thumbs(&list, shown, self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
                 self.thumbs_at = None;
@@ -634,17 +663,45 @@ impl Overlay {
             ThumbPlan::Shown => {
                 self.thumbs_at = None;
                 self.thumbs_for.clear();
+                if self.thumbs.incomplete() {
+                    self.sync_thumbs(st)?;
+                }
             }
             ThumbPlan::Keep => {}
             ThumbPlan::Wait(at) => {
-                if !self.thumbs.any(&list) {
-                    // The windows of another app, whose panel this was a moment ago.
-                    self.thumbs.clear();
+                if self.sheet.is_some() && self.thumbs.any(&list) {
+                    // Filtering or closing one window changes the entire grid. Apply it as a
+                    // unit so a window cannot linger above a different window's label.
+                    return self.present_pictures(st, list, false);
                 }
+                self.thumbs.clear();
                 self.thumbs_for = list;
                 self.thumbs_at = Some(at);
             }
         }
+        Ok(())
+    }
+    fn sync_thumbs(&mut self, st: &State) -> Result<()> {
+        for s in [&mut self.sheet, &mut self.pop, &mut self.cargo].into_iter().flatten() {
+            s.sync_thumbs(st, self.ctx, self.scale, &self.thumbs)?;
+        }
+        Ok(())
+    }
+    fn present_pictures(&mut self, st: &State, list: Vec<(isize, Rect)>, retry: bool) -> Result<()> {
+        self.thumbs_at = None;
+        self.thumbs_for.clear();
+        let radius = 9.0 * self.scale;
+        if retry {
+            self.thumbs.retry_missing(radius);
+        } else {
+            self.thumbs.show(&list, radius);
+            // Give windows that are still opening one retry. Never poll a protected window.
+            if self.thumbs.incomplete() {
+                self.thumbs_for = list;
+                self.thumbs_at = Some(Instant::now() + Duration::from_millis(160));
+            }
+        }
+        self.sync_thumbs(st)
     }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
         let k = self.scale;
@@ -935,7 +992,7 @@ impl Overlay {
     }
 
     /// Finish what was scheduled. Returns when to look again.
-    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+    pub fn tick(&mut self, now: Instant, st: &State) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut soon = |t: Option<Instant>| {
             if let Some(t) = t {
@@ -959,10 +1016,9 @@ impl Overlay {
             keep
         });
         if self.thumbs_at.is_some_and(|t| now >= t) {
-            self.thumbs_at = None;
-            self.thumbs_for.clear();
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let retry = self.thumbs.shows(&list) && self.thumbs.incomplete();
+            let _ = self.present_pictures(st, list, retry);
         }
         soon(self.thumbs_at);
         let panels = &self.panels;
@@ -1009,17 +1065,21 @@ enum ThumbPlan {
     Wait(Instant),
 }
 
+fn switcher_open(motion: Motion) -> Duration {
+    motion.popover().mul_f32(0.6)
+}
+
 /// Decide whether live window previews need a new reveal timer. Repeated refreshes while a popover
 /// is still opening must keep the first deadline instead of pushing it forward indefinitely.
 fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>, pending_for: &[(isize, Rect)], now: Instant, delay: Duration) -> ThumbPlan {
     if list.is_empty() {
         return ThumbPlan::Clear;
     }
-    if shown {
-        return ThumbPlan::Shown;
-    }
     if pending_at.is_some() && pending_for == list {
         return ThumbPlan::Keep;
+    }
+    if shown {
+        return ThumbPlan::Shown;
     }
     ThumbPlan::Wait(now + delay)
 }
@@ -1076,6 +1136,9 @@ mod tests {
         assert_eq!(plan_thumbs(&a, false, None, &[], t0, delay), ThumbPlan::Wait(t0 + delay));
         // Another refresh arrives before the reveal deadline: keep the original deadline.
         assert_eq!(plan_thumbs(&a, false, Some(t0 + delay), &a, t0 + Duration::from_millis(80), delay), ThumbPlan::Keep);
+        // One or more sources failed. A refresh must preserve the one retry even
+        // though the original list has been applied to a healthy device.
+        assert_eq!(plan_thumbs(&a, true, Some(t0 + delay), &a, t0, delay), ThumbPlan::Keep);
         // Once shown on a healthy device, no extra timer is armed.
         assert_eq!(plan_thumbs(&a, true, None, &[], t0 + delay, delay), ThumbPlan::Shown);
         // Switching to another app reschedules for the new target.

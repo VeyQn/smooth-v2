@@ -39,6 +39,7 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    WindowDetails,
     /// Is anything covering a screen?
     Look,
     Snipping,
@@ -173,6 +174,7 @@ pub struct Services {
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
     pub loader: Loader,
+    pub window_icons: Sender<Vec<crate::window_groups::Request>>,
 }
 impl Services {
     pub fn notes(&self, c: notify::Cmd) {
@@ -256,6 +258,7 @@ pub struct App {
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
+    pub switch_order: crate::switch_order::SwitchOrder,
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
@@ -317,6 +320,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            window_icons: crate::window_groups::reader(&link),
         };
         let mut a = App {
             gfx,
@@ -363,6 +367,7 @@ impl App {
             failed: 0,
             tray_click: None,
             starting: vec![],
+            switch_order: Default::default(),
             switch_all: vec![],
             pasting: None,
             flight: None,
@@ -483,7 +488,7 @@ impl App {
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
-            if let Some(t) = s.tick(now) {
+            if let Some(t) = s.tick(now, &self.st) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
@@ -638,7 +643,7 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
-            Tick::Windows => {
+            Tick::Windows | Tick::WindowDetails => {
                 self.windows();
                 self.look_around();
             }
@@ -986,6 +991,7 @@ impl App {
             return;
         }
         let h = wins::root_owner(front);
+        self.note_switch_active(front, h);
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
         }
@@ -1108,6 +1114,12 @@ impl App {
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
+            Msg::WindowIcons(results) => {
+                if st.groups.accept(results) {
+                    self.dirty |= topic::ICONS | topic::APPS;
+                    self.after(Tick::Windows, 0);
+                }
+            }
             Msg::Icon(k, p) => {
                 // A late thumbnail must not recreate a closed search.
                 if (crate::icons::search_key(&k) || k.starts_with(crate::icons::BIG) || k.starts_with(FACE)) && !st.icons.borrow().contains_key(&k) {
@@ -1484,24 +1496,19 @@ impl App {
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
         let list = self.lister.list();
-        let st = &mut self.st;
-        let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-        let mut owner = HashMap::new();
-        for w in &list {
-            let own = desktop_bar_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
-            let app = || desktop_bar_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
-            let id = own.or_else(app).unwrap_or_else(|| {
-                // A pinned program that is not in the app list goes by its path.
-                if !w.exe.is_empty() {
-                    w.exe.clone()
-                } else {
-                    w.aumid.clone()
-                }
-            });
-            owner.insert(w.hwnd, id);
+        let (requests, new) = self.st.groups.request(&list, Instant::now());
+        if !requests.is_empty() {
+            let _ = self.to.window_icons.send(requests);
         }
-        let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        if new {
+            // The browser may publish its profile and icon after the initial show event.
+            self.later(Tick::WindowDetails, 1250);
+        }
+        let st = &mut self.st;
         let pins = st.pins().to_vec();
+        let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let owner = st.groups.assign(&list, &apps, &st.shortcuts, &pins);
+        let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
@@ -1509,10 +1516,10 @@ impl App {
             self.pins_were.clone_from(&pins);
         }
         let tasks = desktop_bar_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
-        for id in owner.values() {
-            if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
-                st.names.insert(id.clone(), util::file_stem(id));
-                jobs::describe(&self.link, id.clone());
+        for id in owner.values().map(|id| desktop_bar_core::tasks::launcher(id)) {
+            if id.contains(":\\") && !st.apps.iter().any(|a| a.id == id) && !st.names.contains_key(id) {
+                st.names.insert(id.to_string(), util::file_stem(id));
+                jobs::describe(&self.link, id.to_string());
             }
         }
         for t in desktop_bar_core::tasks::opened(&st.tasks, &tasks).filter(|t| t.id.contains(":\\") && st.icons.borrow().contains_key(&t.id)) {
@@ -1524,6 +1531,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.sync_switcher();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -2234,6 +2242,9 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
+        if was.general.alt_tab && !now.general.alt_tab {
+            self.switch_order = Default::default();
+        }
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();

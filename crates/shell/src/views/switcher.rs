@@ -2,7 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use desktop_bar_core::i18n::tr;
-use desktop_bar_core::rect;
+use desktop_bar_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
@@ -42,6 +42,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    // The switcher sits over the foreground window, often directly over its title or text.
+    // Keep that content out of the picker even at the lowest glass opacity.
+    ui.p.fill(ui.p.area(), super::radius(&What::Switcher, ui.p.area().h), c.solid);
     let mut a = ui.p.area().inset(PAD, PAD);
     if !st.draft(Field::Filter).is_empty() {
         let mut f = a.cut_top(34.0);
@@ -56,10 +59,10 @@ pub fn draw(ui: &mut Ui) {
     let left = a.cx() - cols as f32 * w / 2.0;
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
-        let id = st.owner.get(hwnd).cloned().unwrap_or_default();
         let (x, y) = cell(i, st.switch.len(), cols);
         let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
+        ui.p.fill(r, 16.0, if on { c.accent.alpha(0.14) } else { c.card });
         if on {
             ui.out.ring = Some((r, 16.0));
         }
@@ -67,19 +70,22 @@ pub fn draw(ui: &mut Ui) {
         s.role = Role::Radio(on);
         s.glow = None;
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+        ui.picture(&st.window_icon(*hwnd), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
         if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.p.fill(shot, 11.0, c.card);
-        if win.minimized {
-            // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-            ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
-        }
-        ui.out.thumbs.push((*hwnd, shot));
+        preview(ui, *hwnd, rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0));
+    }
+}
+
+/// DWM fits the source inside this rectangle. Make any letterboxing and transparent pixels
+/// opaque. The surface adds an icon only if DWM cannot supply the picture.
+pub(super) fn preview(ui: &mut Ui, hwnd: isize, shot: Rect) {
+    if shot.w >= 1.0 && shot.h >= 1.0 {
+        ui.p.fill(shot, 9.0, ui.c.solid.mix(ui.c.text, 0.08));
+        ui.out.thumbs.push((hwnd, shot));
     }
 }
 
@@ -102,15 +108,25 @@ mod tests {
         let (w, h) = size(&st, ctx);
         let mut shown = vec![];
         let gfx = desktop_bar_compose::Gfx::new().unwrap();
-        gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
-            p.inner(rect(0.0, 0.0, w, h), |p| {
-                let mut ui = Ui::new(p, &st, ctx);
-                draw(&mut ui);
-                shown = ui.out.thumbs.iter().map(|t| t.0).collect();
+        let pixels = gfx
+            .offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+                p.inner(rect(0.0, 0.0, w, h), |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    draw(&mut ui);
+                    shown = ui.out.thumbs;
+                })
             })
-        })
-        .unwrap();
-        assert_eq!(shown, [1, 2]);
+            .unwrap();
+        assert_eq!(shown.iter().map(|t| t.0).collect::<Vec<_>>(), [1, 2]);
+        let pixel = |x: f32, y: f32| {
+            let offset = 4 * (y as usize * w.ceil() as usize + x as usize);
+            &pixels[offset..offset + 4]
+        };
+        for (_, shot) in shown {
+            let center = pixel(shot.cx(), shot.cy());
+            assert_eq!(center[3], 255, "a transparent source must not reveal the desktop");
+            assert_eq!(center, pixel(shot.x + 15.0, shot.cy()), "icon must stay out of a pending thumbnail");
+        }
     }
 
     #[test]

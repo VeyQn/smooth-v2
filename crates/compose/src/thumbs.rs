@@ -112,6 +112,31 @@ impl Thumbs {
     pub fn shows(&self, list: &[(isize, Rect)]) -> bool {
         settled(self.healthy(), &self.wanted, list)
     }
+    /// Registration and painting are separate. A request can be settled even though DWM
+    /// had no picture for one of its windows.
+    pub fn missing(&self, source: isize) -> bool {
+        self.wanted.iter().any(|w| w.0 == source) && !self.shown.iter().any(|p| p.source == source)
+    }
+    pub fn incomplete(&self) -> bool {
+        self.shown.len() < self.wanted.len()
+    }
+    /// Invalidate one source before applying the next list, including a previous refusal.
+    /// Other windows keep their live visuals across minimize and restore.
+    pub fn invalidate(&mut self, source: isize) {
+        self.wanted.retain(|w| w.0 != source);
+        while let Some(i) = self.shown.iter().position(|p| p.source == source) {
+            let p = self.shown.swap_remove(i);
+            self.drop_pic(p);
+        }
+    }
+    /// A newly opened or restored window may have no source size on the first frame.
+    /// Reuse the working thumbnails while giving the unavailable ones another chance.
+    pub fn retry_missing(&mut self, radius: f32) {
+        if self.incomplete() {
+            let list = std::mem::take(&mut self.wanted);
+            self.show(&list, radius);
+        }
+    }
     /// Drop the composition device so the next preview builds a fresh one after a display or DWM reset.
     pub fn recover(&mut self) {
         self.clear();
@@ -152,10 +177,15 @@ impl Thumbs {
             // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
             // pixels may have changed its size by one.
             let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
-            let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius, rounded),
-            };
+            if let Some(i) = old.iter().position(same) {
+                let mut p = old.remove(i);
+                if p.at == *at || p.move_to(*at).is_ok() {
+                    self.shown.push(p);
+                    continue;
+                }
+                self.drop_pic(p);
+            }
+            let pic = self.add(*source, *at, radius, rounded);
             self.shown.extend(pic);
         }
         for p in old {
@@ -192,6 +222,9 @@ impl Thumbs {
         }
     }
     fn add(&mut self, src: isize, at: Rect, radius: f32, rounded: bool) -> Option<Pic> {
+        if at.w < 1.0 || at.h < 1.0 {
+            return None;
+        }
         let win = self.win;
         let source = HWND(src as _);
         unsafe {
@@ -203,7 +236,7 @@ impl Thumbs {
             }
             let (w, h) = (size.cx as f32, size.cy as f32);
             let k = (at.w / w).min(at.h / h).min(1.0);
-            let q = at.center((w * k).round(), (h * k).round());
+            let q = at.center((w * k).round().max(1.0), (h * k).round().max(1.0));
             let q = rect(q.x.round(), q.y.round(), q.w, q.h);
             let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
             if rounded {
@@ -229,30 +262,32 @@ impl Thumbs {
                 }
             }
             let p = Pic { source: src, at, fills: q, k, id: plain, page: None };
-            p.put();
+            if p.put().is_err() {
+                self.drop_pic(p);
+                return None;
+            }
             Some(p)
         }
     }
 }
 
 impl Pic {
-    fn moved(mut self, at: Rect) -> Pic {
+    fn move_to(&mut self, at: Rect) -> Result<()> {
         self.fills = self.fills.offset(at.x - self.at.x, at.y - self.at.y);
         self.at = at;
-        self.put();
-        self
+        self.put()
     }
-    fn put(&self) {
+    fn put(&self) -> Result<()> {
         let q = self.fills;
         unsafe {
-            let _ = match &self.page {
+            match &self.page {
                 Some(v) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
                 None => {
                     let to = RECT { left: q.x as i32, top: q.y as i32, right: q.right() as i32, bottom: q.bottom() as i32 };
                     let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION, rcDestination: to, fVisible: true.into(), ..Default::default() };
                     DwmUpdateThumbnailProperties(self.id, &p)
                 }
-            };
+            }
         }
     }
 }
@@ -309,5 +344,23 @@ mod tests {
         assert!(!settled(false, &a, &a), "a lost device must rebuild even for the same list");
         assert!(!settled(true, &a, &b));
         assert!(!settled(true, &[], &a));
+    }
+    #[test]
+    fn a_failed_source_is_distinct_from_a_closed_preview() {
+        // A zero-sized frame is rejected locally without registering a desktop thumbnail.
+        let mut thumbs = Thumbs::new(0);
+        let a = [(1, rect(0.0, 0.0, 0.0, 80.0))];
+        thumbs.show(&a, 9.0);
+        assert!(thumbs.shows(&a));
+        assert!(thumbs.incomplete() && thumbs.missing(1));
+        assert!(!thumbs.missing(2));
+        thumbs.retry_missing(9.0);
+        assert!(thumbs.missing(1));
+        thumbs.invalidate(1);
+        assert!(!thumbs.shows(&a), "restoring the same handle must allow a new registration");
+        thumbs.show(&a, 9.0);
+        assert!(thumbs.missing(1));
+        thumbs.clear();
+        assert!(!thumbs.incomplete() && !thumbs.missing(1));
     }
 }

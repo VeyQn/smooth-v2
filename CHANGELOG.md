@@ -1,5 +1,14 @@
 # Changes
 
+## 0.8.1
+
+Modified on 2026-12-27 from version 0.8.0.
+
+- Order Alt+Tab by recent foreground use. Always-on-top windows are available without taking priority just because they float above another app.
+- Show separate bar buttons for browser profiles, floating browser previews, hosted apps and windows with distinct icons. Prefer the window’s own artwork and preserve custom icon choices.
+- Protect other profiles in a shared process by offering window-level close actions and hiding End task.
+- Give previews opaque backgrounds. Clear stale thumbnails when switching or filtering windows, and show fallback icons only when Windows cannot provide a preview.
+
 ## 0.8.0
 
 Modified on 2026-12-27 from version 0.7.0.

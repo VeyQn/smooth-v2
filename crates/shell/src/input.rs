@@ -1104,7 +1104,8 @@ impl App {
                     } else {
                         front
                     };
-                    self.switch_all = self.st.wins.iter().filter(|w| wins::switchable(w)).map(|w| w.hwnd).collect();
+                    let candidates = self.st.wins.iter().filter(|w| wins::switchable(w)).map(|w| ((w.hwnd, w.pid), wins::topmost(w.hwnd)));
+                    self.switch_all = self.switch_order.begin(candidates, back);
                     if self.switch_all.is_empty() {
                         return self.clear_switch();
                     }
@@ -1121,6 +1122,11 @@ impl App {
             Key::SwitchKey(_) | Key::SwitchDone if self.switch_all.is_empty() && self.panel() != Some(&What::Switcher) => {}
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
+                // The selected window can disappear before the next shell notification.
+                let selected = self.st.switch.get(self.st.selected);
+                if selected.is_some_and(|h| !self.st.wins.iter().any(|w| w.hwnd == *h && wins::switchable(w))) {
+                    self.sync_switcher();
+                }
                 let to = self.st.switch.get(self.st.selected).copied().filter(|&h| wins::exists(h));
                 self.end_switch(to.is_none());
                 self.cancel_launch_focus();
@@ -1154,9 +1160,34 @@ impl App {
             util::run(program, "", false);
         });
     }
+    /// Remember only windows which actually received the keyboard. In particular,
+    /// a browser preview can stay above the active app without becoming the last app.
+    pub fn note_switch_active(&mut self, front: isize, owner: isize) {
+        if !self.st.cfg.general.alt_tab || front == 0 {
+            return;
+        }
+        let listed = |h| self.st.wins.iter().find(|w| w.hwnd == h && !w.minimized && wins::switchable(w));
+        if let Some(w) = listed(front).or_else(|| listed(owner)) {
+            self.switch_order.activated((w.hwnd, w.pid));
+        }
+    }
+    /// A held switcher follows closures, without jumping when another app opens or moves.
+    pub fn sync_switcher(&mut self) {
+        if !self.st.cfg.general.alt_tab {
+            self.switch_order = Default::default();
+            return;
+        }
+        let switching = !self.switch_all.is_empty();
+        let st = &mut self.st;
+        let live = st.wins.iter().filter(|w| !switching || wins::switchable(w)).map(|w| (w.hwnd, w.pid));
+        if self.switch_order.refresh(live, &mut self.switch_all, &mut st.switch, &mut st.selected) {
+            self.dirty |= topic::VIEW;
+        }
+    }
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
         if n > 0 {
+            self.switch_order.back = by < 0;
             self.st.selected = cycle(self.st.selected, n, by);
             self.dirty |= topic::VIEW;
         }
@@ -1183,6 +1214,7 @@ impl App {
         self.st.drafts.remove(&Field::Filter);
         self.st.switch.clear();
         self.switch_all.clear();
+        self.switch_order.end();
     }
     fn switch_key(&mut self, k: VIRTUAL_KEY) {
         let filter = !self.st.draft(Field::Filter).is_empty();
@@ -1195,9 +1227,7 @@ impl App {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
                     wins::close(h);
                     self.st.wins.retain(|x| x.hwnd != h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
+                    self.sync_switcher();
                     self.dirty |= topic::ALL;
                 }
                 return;
@@ -1332,9 +1362,9 @@ impl App {
     }
 }
 
-/// Topmost windows can be above the app with the keyboard. Put that app first
-/// without changing the order of the other candidates. An owned dialog and its
-/// owner can both be listed, even though activating either returns to the dialog.
+/// The live foreground may have changed since the last activation notification.
+/// An owned dialog and its owner can both be listed, even though activating
+/// either returns to the dialog.
 fn first_switch(windows: &mut Vec<isize>, front: isize, owner: isize, back: bool) -> usize {
     let current = if windows.contains(&front) {
         windows.retain(|&h| h != owner || h == front);
@@ -1395,7 +1425,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_alt_tab_skips_the_live_app_even_below_a_topmost_window() {
+    fn first_alt_tab_reanchors_at_the_live_app_without_reordering_other_candidates() {
         let mut windows = vec![10, 20, 30, 40];
         let selected = first_switch(&mut windows, 20, 20, false);
         assert_eq!(windows, [20, 10, 30, 40]);

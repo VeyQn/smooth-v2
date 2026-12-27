@@ -323,6 +323,7 @@ pub struct State {
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
+    pub groups: crate::window_groups::WindowGroups,
     pub names: HashMap<String, String>,
     pub active: isize,
     pub attention: HashSet<isize>,
@@ -412,6 +413,7 @@ impl State {
             apps: vec![],
             wins: vec![],
             owner: Default::default(),
+            groups: Default::default(),
             names: Default::default(),
             active: 0,
             attention: Default::default(),
@@ -502,6 +504,10 @@ impl State {
     }
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
+        if let Some(icon) = self.groups.picture(key) {
+            return Some(icon);
+        }
+        let key = desktop_bar_core::tasks::launcher(key);
         let icons = self.icons.borrow();
         match icons.get(key) {
             Some(i) => i.clone(),
@@ -518,7 +524,26 @@ impl State {
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
+    /// Never offer to kill another profile or app hosted by this process.
+    pub fn shares_process(&self, id: &str) -> bool {
+        self.wins.iter().any(|w| self.owner.get(&w.hwnd).is_some_and(|s| s == id) && self.wins.iter().any(|other| w.pid == other.pid && self.owner.get(&other.hwnd).is_some_and(|s| s != id)))
+    }
+
+    pub fn window_icon(&self, h: isize) -> IconRef {
+        let id = self.owner.get(&h).cloned().unwrap_or_default();
+        IconRef::App(self.cfg.bar.icons.get(&id).cloned().or_else(|| self.groups.icon_for(h)).unwrap_or(id))
+    }
     pub fn app_name(&self, id: &str) -> String {
+        if let Some((tag, base)) = desktop_bar_core::tasks::group_parts(id) {
+            let name = self.app_name(base);
+            if let Some(n) = tag.strip_prefix("profile").and_then(|n| n.parse::<u32>().ok()) {
+                return format!("{name} · {n}");
+            }
+            if let Some(w) = self.wins.iter().find(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)) {
+                return w.title.clone();
+            }
+            return name;
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }

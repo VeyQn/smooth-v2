@@ -34,9 +34,10 @@ pub struct Win {
     pub monitor: isize,
 }
 
-#[derive(Clone)]
 struct Owner {
     aumid: String,
+    process_aumid: String,
+    next_check: Instant,
     exe: String,
     pid: u32,
 }
@@ -103,34 +104,33 @@ fn overlay_style(ex: WINDOW_EX_STYLE) -> bool {
     click_through(ex) || ex.contains(WS_EX_NOACTIVATE)
 }
 
-/// Would the taskbar show it?
-fn on_taskbar(h: HWND) -> bool {
+/// Windows that belong on the taskbar, with their window class for resolving the owner.
+fn taskbar_class(h: HWND) -> Option<String> {
     unsafe {
         if !IsWindowVisible(h).as_bool() {
-            return false;
+            return None;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         if click_through(ex) || crate::snipping::overlay(id(h)) {
-            return false;
+            return None;
         }
         let forced = ex.contains(WS_EX_APPWINDOW);
         if !forced && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())) {
-            return false;
+            return None;
         }
         // Apps may ask the taskbar to leave a window out.
         if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
-            return false;
+            return None;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        let name = class(h);
+        (!matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")).then_some(name)
     }
 }
 
-fn window_aumid(h: HWND) -> Option<String> {
+fn window_property(h: HWND, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
-        let v = s.GetValue(&PKEY_AppUserModel_ID).ok()?;
-        let t = v.to_string();
-        (!t.is_empty()).then_some(t)
+        Some(s.GetValue(key).ok()?.to_string())
     }
 }
 fn process_aumid(pid: u32) -> Option<String> {
@@ -142,17 +142,31 @@ fn process_aumid(pid: u32) -> Option<String> {
         r.is_ok().then(|| text(&b))
     }
 }
-fn owner_of(h: HWND) -> Owner {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        // Store apps live inside a frame that belongs to someone else.
-        if class(h) == "ApplicationFrameWindow" {
-            if let Ok(c) = FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) {
-                GetWindowThreadProcessId(c, Some(&mut pid));
+fn owner_pid(h: HWND, class: &str) -> u32 {
+    // A Store application's inner window may appear after its frame or move between frames.
+    if class == "ApplicationFrameWindow" {
+        if let Ok(inner) = unsafe { FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) } {
+            return pid(inner);
+        }
+    }
+    pid(h)
+}
+
+impl Owner {
+    fn new(pid: u32, now: Instant) -> Self {
+        let process_aumid = process_aumid(pid).unwrap_or_default();
+        Self { aumid: process_aumid.clone(), process_aumid, next_check: now, exe: process_path(pid).unwrap_or_default(), pid }
+    }
+
+    // Browsers can publish an app or profile identity after showing the window. Cache the process,
+    // but refresh each window independently. A failed query does not erase a previously valid identity.
+    fn refresh(&mut self, now: Instant, foreground: bool, read: impl FnOnce() -> Option<String>) {
+        if foreground || now >= self.next_check {
+            self.next_check = now + Duration::from_secs(1);
+            if let Some(id) = read() {
+                self.aumid = if id.is_empty() { self.process_aumid.clone() } else { id };
             }
         }
-        Owner { aumid: window_aumid(h).or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
     }
 }
 
@@ -173,17 +187,25 @@ impl Lister {
         // Use the same z-order for coverage and task selection.
         self.desktop.replace(Desktop::snapshot(&all));
         let mut owners = self.owners.borrow_mut();
+        let now = Instant::now();
+        let front = foreground();
         let out: Vec<Win> = all
             .into_iter()
-            .filter(|h| on_taskbar(*h))
             .filter_map(|h| {
+                let class = taskbar_class(h)?;
+                let pid = owner_pid(h, &class);
                 let t = title(id(h));
-                if t.is_empty() {
+                if pid == 0 || t.is_empty() {
                     return None;
                 }
-                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+                let o = owners.entry(id(h)).or_insert_with(|| Owner::new(pid, now));
+                if o.pid != pid {
+                    // Windows recycled the handle before the next enumeration.
+                    *o = Owner::new(pid, now);
+                }
+                o.refresh(now, id(h) == front, || window_property(h, &PKEY_AppUserModel_ID));
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                Some(Win { hwnd: id(h), title: t, aumid: o.aumid.clone(), exe: o.exe.clone(), pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
@@ -192,19 +214,101 @@ impl Lister {
     }
 }
 
-/// The icon a window shows for itself. It may have to answer first, so not for the thread of the interface.
+/// A taskbar icon declared by this window. Never interpret a command line, expand variables,
+/// or follow a URL or network path supplied by another process.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct IconResource<'a> {
+    path: &'a str,
+    index: i32,
+    standalone: bool,
+}
+impl<'a> IconResource<'a> {
+    fn parse(raw: &'a str) -> Option<Self> {
+        let raw = raw.trim().trim_start_matches('@');
+        let (path, index) = raw.rsplit_once(',').and_then(|(p, i)| Some((p.trim_end(), i.trim().parse::<i32>().ok()?))).unwrap_or((raw, 0));
+        let path = path.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(path);
+        let tail = path.get(3..)?;
+        if !path.as_bytes()[0].is_ascii_alphabetic() || !path[1..].starts_with(":\\") || tail.contains([':', '/', '"', '%', '?', '*']) || tail.chars().any(char::is_control) {
+            return None;
+        }
+        if tail.split('\\').any(|s| matches!(s, "" | "." | "..")) {
+            return None;
+        }
+        let ext = std::path::Path::new(path).extension()?.to_str()?;
+        let standalone = ext.eq_ignore_ascii_case("ico");
+        (standalone || ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")).then_some(Self { path, index, standalone })
+    }
+
+    fn load(self) -> Option<Pixels> {
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        const FIXED: u32 = 3;
+        unsafe {
+            if GetDriveTypeW(&HSTRING::from(&self.path[..3])) != FIXED {
+                return None;
+            }
+            let mut icon = HICON::default();
+            let status = SHDefExtractIconW(&HSTRING::from(self.path), self.index, 0, Some(&mut icon), None, 64);
+            if icon.is_invalid() {
+                return None;
+            }
+            // Only the extracted copy belongs to us. Window and class handles are borrowed.
+            let pixels = status.ok().ok().and_then(|()| image::from_hicon(icon));
+            let _ = DestroyIcon(icon);
+            pixels
+        }
+    }
+}
+
+fn requested_icon(w: HWND) -> Option<Pixels> {
+    // One deadline for the whole lookup. Stop at the first timeout, even for a hung browser.
+    let end = Instant::now() + Duration::from_millis(100);
+    for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+        let wait = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+        let mut out = 0usize;
+        let flags = SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT | SMTO_BLOCK;
+        // Request a consistent density for profiles on monitors with different scale factors.
+        if wait == 0 || unsafe { SendMessageTimeoutW(w, WM_GETICON, WPARAM(kind as usize), LPARAM(192), flags, wait, Some(&mut out)) }.0 == 0 {
+            return None;
+        }
+        if out != 0 {
+            if let Some(p) = image::from_hicon(HICON(out as _)) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Only for a worker thread. A standalone icon selected for a particular profile or installed web
+/// app takes precedence over a browser's generic icon. A live window beats its executable or class.
 pub fn icon(h: isize) -> Option<Pixels> {
     let w = hwnd(h);
-    let asked = |kind: u32| unsafe {
-        let mut out = 0usize;
-        SendMessageTimeoutW(w, WM_GETICON, WPARAM(kind as usize), LPARAM(0), SMTO_ABORTIFHUNG, 300, Some(&mut out));
-        out
-    };
-    let of_class = |i| unsafe { GetClassLongPtrW(w, i) };
-    // These belong to the window and are not ours to destroy.
-    let read = |i: usize| (i != 0).then(|| image::from_hicon(HICON(i as _))).flatten();
-    let own = [ICON_BIG, ICON_SMALL2, ICON_SMALL].into_iter().find_map(|k| read(asked(k)));
-    own.or_else(|| [GCLP_HICON, GCLP_HICONSM].into_iter().find_map(|i| read(of_class(i)))).map(image::trim)
+    let before = pid(w);
+    if before == 0 {
+        return None;
+    }
+    let declared = window_property(w, &PKEY_AppUserModel_RelaunchIconResource);
+    let resource = declared.as_deref().and_then(IconResource::parse);
+    let pixels =
+        resource.filter(|r| r.standalone).and_then(IconResource::load).or_else(|| requested_icon(w)).or_else(|| resource.filter(|r| !r.standalone).and_then(IconResource::load)).or_else(|| {
+            [GCLP_HICON, GCLP_HICONSM].into_iter().find_map(|index| {
+                let borrowed = HICON(unsafe { GetClassLongPtrW(w, index) } as _);
+                (!borrowed.is_invalid()).then(|| image::from_hicon(borrowed)).flatten()
+            })
+        })?;
+    (before == pid(w)).then(|| image::trim(pixels))
+}
+
+/// Hash the visible pixels, independent of HICON ownership, window title and invisible RGB padding.
+pub fn icon_key(p: &Pixels) -> u64 {
+    let mut key = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |v: u32| key = (key ^ u64::from(v)).wrapping_mul(0x100_0000_01b3);
+    add(p.w);
+    add(p.h);
+    for pixel in p.bgra.as_chunks::<4>().0 {
+        add(if pixel[3] == 0 { 0 } else { u32::from_le_bytes(*pixel) });
+    }
+    key
 }
 
 pub fn foreground() -> isize {
@@ -237,6 +341,16 @@ pub fn exists(h: isize) -> bool {
 }
 pub fn minimized(h: isize) -> bool {
     unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+/// A floating browser surface can share the main window's process and icon.
+/// A regular framed window pinned on top by the user remains a normal window.
+pub fn floating(h: isize) -> bool {
+    let style = unsafe { WINDOW_STYLE(GetWindowLongW(hwnd(h), GWL_STYLE) as u32) };
+    topmost(h) && (style.contains(WS_POPUP) || !style.contains(WS_CAPTION))
+}
+
+pub fn topmost(h: isize) -> bool {
+    unsafe { WINDOW_EX_STYLE(GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) }
 }
 pub fn activate(h: isize) {
     if !exists(h) {
@@ -500,7 +614,13 @@ fn is_shell_overlay(class: &str, exe: &str) -> bool {
 /// Desktop overlays above the foreground app do not consume an Alt+Tab step.
 pub fn switchable(w: &Win) -> bool {
     let h = hwnd(w.hwnd);
-    unsafe { w.pid != GetCurrentProcessId() && IsWindowVisible(h).as_bool() && !overlay_style(WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32)) && !is_shell_overlay(&class(h), &w.exe) }
+    unsafe {
+        if w.pid == 0 || w.pid == GetCurrentProcessId() || !IsWindowVisible(h).as_bool() || cloaked(h) || overlay_style(WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32)) {
+            return false;
+        }
+        let c = class(h);
+        owner_pid(h, &c) == w.pid && !is_shell_overlay(&c, &w.exe)
+    }
 }
 
 /// Whether `h` belongs to a native Windows shell overlay (Start menu, Search, Task View, etc.).
@@ -510,16 +630,10 @@ pub fn shell_overlay(h: isize) -> bool {
     }
     unsafe {
         let w = hwnd(h);
-        let mut p = 0;
-        GetWindowThreadProcessId(w, Some(&mut p));
+        let c = class(w);
+        let p = owner_pid(w, &c);
         if p == 0 || p == GetCurrentProcessId() {
             return false;
-        }
-        let c = class(w);
-        if c == "ApplicationFrameWindow" {
-            if let Ok(inner) = FindWindowExW(Some(w), None, w!("Windows.UI.Core.CoreWindow"), None) {
-                GetWindowThreadProcessId(inner, Some(&mut p));
-            }
         }
         let exe = process_path(p).unwrap_or_default();
         is_shell_overlay(&c, &exe)
@@ -713,6 +827,58 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_window_identity_overrides_process_and_refreshes_on_focus() {
+        let now = Instant::now();
+        let mut o = Owner { aumid: String::new(), process_aumid: "Browser".into(), next_check: now, exe: String::new(), pid: 7 };
+        o.refresh(now, false, || Some(String::new()));
+        assert_eq!(o.aumid, "Browser");
+        o.refresh(now, false, || panic!("background queries are throttled"));
+        o.refresh(now, true, || Some("Browser.ProfileA".into()));
+        assert_eq!(o.aumid, "Browser.ProfileA");
+        o.refresh(now, true, || None);
+        assert_eq!(o.aumid, "Browser.ProfileA");
+        o.refresh(now + Duration::from_secs(1), false, || Some("Browser.WebApp".into()));
+        assert_eq!(o.aumid, "Browser.WebApp");
+        o.refresh(now, true, || Some(String::new()));
+        assert_eq!(o.aumid, "Browser");
+    }
+
+    #[test]
+    fn icon_resources_only_allow_explicit_drive_paths() {
+        assert_eq!(IconResource::parse(r#""C:\Apps\Example, two.ico",0"#), Some(IconResource { path: r"C:\Apps\Example, two.ico", index: 0, standalone: true }));
+        assert_eq!(IconResource::parse(r"@C:\Program Files\App\Icons.DLL,-45"), Some(IconResource { path: r"C:\Program Files\App\Icons.DLL", index: -45, standalone: false }));
+        assert!(IconResource::parse(r"C:\Apps\Browser.exe").is_some());
+        for bad in [
+            "",
+            "🪟",
+            "https://example.invalid/app.ico",
+            "file:///C:/icon.ico",
+            r"\\server\share\icon.ico",
+            r"\\?\C:\icon.ico",
+            r"C:relative.ico",
+            r"C:\app\..\other.ico",
+            r"%TEMP%\icon.ico",
+            r"C:\temp\file.txt:stream.ico",
+            r"C:\temp\secret.txt",
+            r#""C:\Apps\App.exe" --other"#,
+        ] {
+            assert!(IconResource::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn icon_identity_ignores_invisible_rgb_but_includes_badges() {
+        let p = Pixels { w: 2, h: 1, bgra: vec![40, 80, 120, 255, 0, 0, 0, 0] };
+        let mut copy = p.clone();
+        copy.bgra[4] = 200;
+        assert_eq!(icon_key(&p), icon_key(&copy));
+        copy.bgra[7] = 255;
+        assert_ne!(icon_key(&p), icon_key(&copy));
+        copy.bgra[4] = 30;
+        assert_ne!(icon_key(&p), icon_key(&copy));
+    }
 
     #[test]
     fn a_window_shows_the_icon_it_was_given() {

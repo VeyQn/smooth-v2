@@ -6,7 +6,7 @@ use crate::views;
 use desktop_bar_compose::glass::{fade, go, scale, zoom};
 use desktop_bar_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use desktop_bar_compose::play;
-use desktop_bar_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
+use desktop_bar_compose::{Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use desktop_bar_core::color::Color;
 use desktop_bar_core::config::Edge;
 use desktop_bar_core::{rect, Rect};
@@ -241,6 +241,7 @@ pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
     chrome: Layer,
+    missing_thumbs: Vec<isize>,
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
@@ -270,6 +271,7 @@ impl Page {
             root,
             above,
             chrome,
+            missing_thumbs: vec![],
             size: Rect::default(),
             body: None,
             hover: None,
@@ -300,6 +302,23 @@ impl Page {
         Ok(())
     }
 
+    fn paint_chrome(&mut self, st: &State, ctx: Ctx, k: f32, w: &What, at: Rect) -> Result<()> {
+        let mut out = Out::default();
+        self.chrome.paint(at.w, at.h, k, |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            views::draw(&mut ui, w);
+            for &(hwnd, shot) in &ui.out.thumbs {
+                if self.missing_thumbs.contains(&hwnd) {
+                    let side = (shot.h.min(shot.w) * 0.52).min(48.0);
+                    ui.picture(&st.window_icon(hwnd), shot.center(side, side));
+                }
+            }
+            out = ui.out;
+        })?;
+        self.out = out;
+        Ok(())
+    }
+
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
@@ -314,13 +333,7 @@ impl Page {
                 self.drop_part(&f.visual);
             }
         }
-        let mut out = Out::default();
-        self.chrome.paint(at.w, at.h, k, |p| {
-            let mut ui = Ui::new(p, cx.st, cx.ctx);
-            views::draw(&mut ui, w);
-            out = ui.out;
-        })?;
-        self.out = out;
+        self.paint_chrome(cx.st, cx.ctx, k, w, at)?;
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
@@ -793,6 +806,20 @@ impl Surface {
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
+    }
+    /// Thumbnail registration runs after the panel moves. Only windows that DWM actually
+    /// refused need a fallback. Leaving an icon underneath a live browser window can show
+    /// through a transparent or partially drawn frame.
+    pub fn sync_thumbs(&mut self, st: &State, ctx: Ctx, k: f32, thumbs: &Thumbs) -> Result<()> {
+        if self.page.missing_thumbs.is_empty() && !thumbs.incomplete() {
+            return Ok(());
+        }
+        let missing: Vec<_> = self.page.out.thumbs.iter().filter_map(|&(h, _)| thumbs.missing(h).then_some(h)).collect();
+        if self.page.missing_thumbs != missing {
+            self.page.missing_thumbs = missing;
+            self.page.paint_chrome(st, ctx, k, &self.what, self.rect)?;
+        }
+        Ok(())
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {

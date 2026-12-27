@@ -27,6 +27,12 @@ Trial mode leaves the Windows taskbar and keyboard shortcuts in place. Quit the 
 
 Click an app to bring it forward. Clicking its icon again cycles its windows, or minimizes it if it has only one. Hover to pick a specific window. Tap **Alt+Tab** to switch immediately or hold Alt to see the picker. Under **Settings → Bar**, choose the screen edge, which apps to show on each screen and when the bar hides.
 
+### Profiles and window previews
+
+Windows that share a launcher can have separate bar buttons. Desktop Bar uses the app ID, shortcut and window icon that Windows supplies. Chrome profiles can stay separate even when they share a process. Windows with the same identity and artwork normally share a button. Floating browser previews get their own group. When multiple groups share a process, use **Close** or **Close all windows** to close only the chosen group.
+
+Alt+Tab follows recent foreground use. A window stays available even if it floats above other apps. The switcher remembers only open windows and keeps that order in memory. Windows can withhold a live preview, in which case the card may display an icon or a blank image.
+
 **Quick settings → Screenshot** opens the Windows snipping overlay. Win+Shift+S and Print Screen keep their Windows behavior. The bar holds its position while you select a region and while Windows restores focus. When Desktop Bar is at the top, it asks Windows to move a separately movable toolbar to the bottom. If Windows combines the toolbar with the capture surface, the controls stay at the top. A bottom bar leaves Windows placement unchanged.
 
 ## Music

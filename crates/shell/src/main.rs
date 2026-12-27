@@ -15,11 +15,13 @@ mod render;
 mod search;
 mod state;
 mod surface;
+mod switch_order;
 mod take;
 mod ui;
 mod uia;
 mod views;
 mod win;
+mod window_groups;
 
 use desktop_bar_platform::{taskbar, util};
 use std::time::{Duration, Instant};

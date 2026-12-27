@@ -502,30 +502,26 @@ fn app_windows(ui: &mut Ui, id: &str) {
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
     let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
-    let x = h.cut_right(26.0);
     if closes {
+        let x = h.cut_right(26.0);
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
+    ui.picture(&ui.st.window_icon(w.hwnd), h.cut_left(18.0).center(17.0, 17.0));
+    h.cut_left(6.0);
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
-    if shot.h <= 0.0 {
-        return;
-    }
-    ui.p.fill(shot, 9.0, ui.c.card);
-    if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
+    if w.minimized {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
-            if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
-                let side = (shot.h - 16.0).min(104.0);
+            if shot.h.min(shot.w) > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
+                let side = (shot.h.min(shot.w) - 16.0).min(104.0);
                 let tint = music_color(ui.st);
-                ui.p.fill_gradient(shot, 9.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.08))], true);
+                ui.p.fill_gradient(shot, 9.0, &[(0.0, ui.c.solid.mix(tint, 0.26)), (1.0, ui.c.solid.mix(tint, 0.08))], true);
                 ui.p.image(&cover.1, shot.center(side, side), 10.0, 1.0);
                 return;
             }
         }
-        ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
     }
+    super::switcher::preview(ui, w.hwnd, shot);
 }
 
 pub fn body(ui: &mut Ui, w: &What) {

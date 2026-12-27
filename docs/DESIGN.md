@@ -76,6 +76,19 @@ The worker combines channels in a 2,048-sample ring buffer, applies a Hann windo
 40 Hz to 14 kHz. Per-band peak tracking, fast attack and slower decay keep the response legible across different volumes.
 Only the seven levels reach the UI, about 30 times a second. The audio stays in memory and is discarded without being saved.
 
+## Window identity
+
+The window list retains Windows stacking order for coverage and app clicks. The Alt+Tab picker keeps a separate
+list of recently active window handles and process IDs in memory. It freezes the order during a gesture and drops
+closed or recycled windows. Startup falls back to ordinary windows before untouched topmost windows.
+
+Task grouping prefers exact app IDs and profile shortcuts. Unpinned numbered browser profiles and hosted apps can
+share the same executable. A worker resolves window icons with bounded waits. Comparing their visible pixels separates
+distinct task icons without splitting windows merely because their titles or icon handles differ. Results carry a
+request number so delayed icons cannot be assigned to a new owner. Pins keep the launcher separate from the group
+identifier. Numbered Chromium profiles use a validated numeric profile argument. An icon by itself tells the bar how
+to group a window, but only the underlying launcher or a shortcut can recreate it.
+
 ## Keys
 
 The low-level keyboard hook has a thread to itself and only runs a small state machine (`platform/keys.rs`, tested key by key). If the hook did

@@ -47,7 +47,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             if !game {
                 v.push(i(g::SHIELD, tr("Run as administrator"), Act::Admin(id.clone())));
             }
-            v.extend(search::place(st, id).map(|(glyph, label, act)| i(glyph, label, act)));
+            v.extend(search::place(st, desktop_bar_core::tasks::launcher(id)).map(|(glyph, label, act)| i(glyph, label, act)));
             if windows > 1 {
                 // The way to them without a mouse to hover with.
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
@@ -60,7 +60,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
-                if !id.eq_ignore_ascii_case(desktop_bar_core::tasks::EXPLORER) {
+                if !desktop_bar_core::tasks::launcher(id).eq_ignore_ascii_case(desktop_bar_core::tasks::EXPLORER) && !st.shares_process(id) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
                 }
             }
