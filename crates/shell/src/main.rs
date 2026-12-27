@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod clips;
+mod drop;
 mod guard;
 mod icons;
 mod input;
@@ -13,6 +15,7 @@ mod render;
 mod search;
 mod state;
 mod surface;
+mod take;
 mod ui;
 mod uia;
 mod views;
@@ -70,6 +73,7 @@ fn main() {
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
+        "--desktop-bar-claude" => install::claude_line(),
         "--version" => println!("{} {}", desktop_bar_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {

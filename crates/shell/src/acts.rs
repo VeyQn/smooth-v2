@@ -8,11 +8,27 @@ use crate::views::topic;
 use desktop_bar_core::edit::TextBox;
 use desktop_bar_core::i18n::tr;
 use desktop_bar_core::removal::Remove;
+use desktop_bar_core::stash::StashKind;
 use desktop_bar_core::store::{OwnEvent, Todo};
 use desktop_bar_core::{quickadd, Rect};
-use desktop_bar_platform::{apps, audio, clipboard, media, net, power, taskbar, tray, util, wallpaper, wins};
+use desktop_bar_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
+
+/// Accept a user name or a GitHub profile. Never send a different site's path,
+/// a query string, or other pasted text to the contribution lookup.
+fn github_user(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some("");
+    }
+    let profile = ["https://github.com/", "https://www.github.com/", "github.com/"].into_iter().find_map(|prefix| text.strip_prefix(prefix));
+    let name = match profile {
+        Some(path) => path.split(['?', '#']).next()?.trim_end_matches('/'),
+        None => text.strip_prefix('@').unwrap_or(text),
+    };
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(name)
+}
 
 /// Where an action was started.
 #[derive(Clone, Copy)]
@@ -38,6 +54,18 @@ impl App {
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            // An action queued before a privacy setting changed must respect the new setting.
+            Act::Open(What::Clips | What::Shot | What::Menu(Menu::Stash(_)))
+            | Act::Paste(_)
+            | Act::StashCopy(_)
+            | Act::StashPin(_)
+            | Act::StashDelete(_)
+            | Act::StashClear
+            | Act::Sort(_)
+            | Act::Edit(_)
+                if !self.st.cfg.feeds.clipboard => {}
+            Act::Open(What::Shot) if !self.st.cfg.alerts.shots || self.st.shot.is_none() => {}
+            Act::NotesClear if !self.st.cfg.home.notifications => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
@@ -45,6 +73,8 @@ impl App {
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
             }
+            // It must not take the keyboard from whatever the screenshot is for.
+            Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -62,6 +92,7 @@ impl App {
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => {
+                self.cancel_launch_focus();
                 // Start and search should surface an existing window, including
                 // single-instance apps which ignore a second launch.
                 let mut windows = self.windows_of(&id, at.monitor);
@@ -176,6 +207,29 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
+            Act::Tab(t) => {
+                self.set_field(None);
+                self.st.tab = t;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Paste(id) => self.paste(id),
+            Act::StashCopy(id) => self.copy_item(id),
+            Act::Sort(s) => self.sort_clips(s),
+            Act::Edit(p) => self.draw_on(p),
+            Act::StashPin(id) => {
+                if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
+                    i.pinned ^= true;
+                }
+                self.forget_pictures(vec![]);
+            }
+            Act::StashDelete(id) => {
+                let gone = self.st.stash.remove(id);
+                self.forget_pictures(gone);
+            }
+            Act::StashClear => {
+                let gone = self.st.stash.clear();
+                self.forget_pictures(gone);
+            }
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;
@@ -188,9 +242,41 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::CloseToast => {
+            Act::Agent(id) => {
+                if self.st.cfg.alerts.agents == desktop_bar_core::config::Agents::Off {
+                    return;
+                }
+                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+                    self.st.toast = None;
+                    self.dirty |= topic::NOTES;
+                }
+                if let Some(link) = desktop_bar_platform::agents::root().and_then(|r| desktop_bar_platform::agents::link(&r, &id)) {
+                    self.act(Act::Url(link), at);
+                }
+            }
+            Act::NoteOpen(id) => {
+                let note = self.st.notes.iter().find(|n| n.id == id).or_else(|| self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == id)).cloned();
+                self.dismiss(id);
+                match note {
+                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
+                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+                    _ => {}
+                }
+            }
+            Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NotesClear => {
+                self.to.notes(notify::Cmd::Clear);
+                self.st.notes.clear();
                 self.st.toast = None;
-                self.dirty |= topic::PILL;
+                self.dirty |= topic::NOTES;
+            }
+            Act::CopyCode => {
+                if let Some(c) = self.st.code.clone().filter(|c| self.st.cfg.alerts.codes && c.until > Instant::now()) {
+                    if self.copy(&c.digits) {
+                        self.st.code = Some(Code { copied: true, until: Instant::now() + Duration::from_millis(1800), ..c });
+                        self.dirty |= topic::PILL;
+                    }
+                }
             }
 
             Act::Day(d) => {
@@ -301,15 +387,16 @@ impl App {
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
             }),
+            Act::ScreenDay(d) => {
+                self.st.screen_day = d.clamp(-59, 0);
+                self.dirty |= topic::VIEW | topic::SCREEN;
+            }
+            Act::Screenshot => self.screenshot(),
+            Act::Url(u) if u.starts_with("ms-screenclip:") => self.screenshot(),
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
-                let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
-                    if shot {
-                        // Our own panel should not be in the picture.
-                        std::thread::sleep(Duration::from_millis(350));
-                    }
                     util::open(&u);
                 });
             }
@@ -324,6 +411,11 @@ impl App {
                     self.say(tr("Copied"), &t);
                 }
             }
+            Act::Town(t) => {
+                self.st.drafts.insert(Field::Town, TextBox::default());
+                self.set_field(None);
+                self.set(|c| c.weather.town = Some(t));
+            }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
@@ -331,6 +423,20 @@ impl App {
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
+            }
+            Act::Claude(to) => {
+                let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
+                match &done {
+                    Ok(()) if to == Claude::Code => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
+                    Ok(()) => {}
+                    Err(e) => self.say(tr("That did not work"), e),
+                }
+                if done.is_ok() || to == Claude::Off {
+                    self.set(|c| c.ai.claude = to != Claude::Off);
+                }
+                self.after(Tick::Limits, 0);
+                self.st.claude_ready = crate::install::claude_ready();
+                self.dirty |= topic::VIEW | topic::LIMITS;
             }
             Act::ColorPicker => {
                 self.close(false);
@@ -378,6 +484,18 @@ impl App {
             }
         }
     }
+    /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
+    fn show(&mut self, id: &str) {
+        self.cancel_launch_focus();
+        // On whatever screen it is.
+        let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id) && wins::exists(w.hwnd)).map(|w| w.hwnd).collect();
+        let Some(w) = desktop_bar_core::tasks::to_show(&all, self.st.active) else {
+            return self.launch(id.to_string(), false);
+        };
+        self.close(false);
+        self.poke(id, Poke::Hop(STEP));
+        wins::activate(w);
+    }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
@@ -393,6 +511,16 @@ impl App {
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
+    }
+    fn dismiss(&mut self, id: u32) {
+        if id != 0 {
+            self.to.notes(notify::Cmd::Remove(id));
+            self.st.notes.retain(|n| n.id != id);
+        }
+        if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
+            self.st.toast = None;
+        }
+        self.dirty |= topic::NOTES;
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
@@ -433,7 +561,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter => {}
+            Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -470,14 +598,65 @@ impl App {
                 self.set_field(None);
                 self.dirty |= topic::VIEW;
             }
-            Field::Font => self.set_field(None),
+            Field::Town => {
+                if let Some(t) = self.st.towns.first().cloned() {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(|c| c.weather.town = Some(t));
+                } else if text.chars().count() >= 2 {
+                    self.after(Tick::Towns, 0);
+                }
+            }
+            Field::Calendar => {
+                let url = text.replacen("webcal://", "https://", 1);
+                if url.starts_with("http://") {
+                    self.say(tr("Only addresses that start with https:// work"), "");
+                } else if url.starts_with("https://") {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(|c| {
+                        if !c.feeds.calendars.contains(&url) {
+                            c.feeds.calendars.push(url)
+                        }
+                    });
+                }
+            }
+            Field::Limits => {
+                // Explorer copies paths in quotes.
+                let from = text.trim().trim_matches('"').to_string();
+                if from.starts_with("http://") {
+                    self.say(tr("Only addresses that start with https:// work"), "");
+                } else if from.starts_with("https://") || std::path::Path::new(&from).is_file() {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(|c| {
+                        if !c.ai.sources.contains(&from) {
+                            c.ai.sources.push(from)
+                        }
+                    });
+                } else if !from.is_empty() {
+                    self.say(tr("There is no such file"), &from);
+                }
+            }
+            Field::Github => {
+                let Some(name) = github_user(&text) else {
+                    return self.say(tr("That did not work"), tr("User name"));
+                };
+                clear(self);
+                self.set(|c| c.feeds.github = name.to_owned());
+                self.set_field(None);
+            }
+            Field::Name | Field::Font => self.set_field(None),
         }
     }
-    /// Fields that hold a setting take effect when they are left.
+    /// Local display settings take effect on blur. Online lookups require explicit submission.
     pub fn commit_field(&mut self) {
-        if self.st.field == Some(Field::Font) {
-            let font = self.st.draft(Field::Font).trim().to_string();
-            self.set(|c| c.look.font = font);
+        let Some(f) = self.st.field else { return };
+        let t = self.st.draft(f).trim().to_string();
+        match f {
+            Field::Name => self.set(|c| c.general.name = t),
+            Field::Font => self.set(|c| c.look.font = t),
+            _ => {}
         }
     }
 
@@ -488,8 +667,10 @@ impl App {
         let Some((c, x, y, taken)) = p else { return };
         let hex = c.hex();
         if taken {
-            self.copy(&hex);
-            self.say(tr("Copied"), &hex);
+            if self.copy(&hex) {
+                self.keep(StashKind::Text(hex.clone()));
+                self.say(tr("Copied"), &hex);
+            }
         } else {
             self.cursor_tip(hex, x, y);
         }
@@ -501,5 +682,20 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_lookup_only_uses_a_deliberately_entered_profile() {
+        assert_eq!(github_user("  @first-last "), Some("first-last"));
+        assert_eq!(github_user("https://github.com/example/?tab=overview"), Some("example"));
+        assert_eq!(github_user(" "), Some(""));
+        assert_eq!(github_user("https://other.invalid/name"), None);
+        assert_eq!(github_user("name@example.invalid"), None);
+        assert_eq!(github_user("https://github.com/user/repo"), None);
     }
 }

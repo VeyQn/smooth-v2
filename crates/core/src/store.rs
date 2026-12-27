@@ -1,6 +1,7 @@
-//! Things the user keeps: to-dos and local events. Plain JSON files, written atomically.
+//! Things the user keeps: to-dos, own events, screen time. Plain JSON files, written atomically.
 use crate::date::Date;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -56,6 +57,26 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// A timer that outlives a restart of the program.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeptTimer {
+    pub total: i64,
+    /// Milliseconds that were left when it was written down.
+    pub left: i64,
+    /// That moment, in seconds since 1970.
+    pub at: i64,
+    pub paused: bool,
+    pub focus: bool,
+}
+impl KeptTimer {
+    /// Milliseconds left now, if it still runs.
+    pub fn now(&self, utc: i64) -> Option<i64> {
+        let gone = if self.paused { 0 } else { (utc - self.at).max(0) * 1000 };
+        Some(self.left - gone).filter(|l| self.total > 0 && *l > 0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Todo {
     pub text: String,
@@ -67,6 +88,29 @@ pub struct Todo {
 pub struct OwnEvent {
     pub title: String,
     pub start: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ScreenTime {
+    /// Day → app → seconds.
+    pub days: BTreeMap<String, BTreeMap<String, i64>>,
+}
+
+impl ScreenTime {
+    pub fn add(&mut self, day: Date, app: &str, secs: i64) {
+        *self.days.entry(day.key()).or_default().entry(app.to_string()).or_default() += secs;
+        let oldest = day.add(-60).key();
+        self.days.retain(|k, _| *k >= oldest);
+    }
+    pub fn total(&self, day: Date) -> i64 {
+        self.days.get(&day.key()).map_or(0, |d| d.values().sum())
+    }
+    pub fn top(&self, day: Date, n: usize) -> Vec<(String, i64)> {
+        let mut v: Vec<_> = self.days.get(&day.key()).into_iter().flatten().map(|(a, s)| (a.clone(), *s)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.truncate(n);
+        v
+    }
 }
 
 /// Remove an empty application directory on uninstall. Keep all user files.
@@ -94,6 +138,13 @@ mod tests {
         assert!(!dir.exists(), "an empty folder is of no use to anyone");
     }
     #[test]
+    fn a_timer_goes_on() {
+        let t = KeptTimer { total: 600, left: 90_000, at: 1000, paused: false, focus: true };
+        assert_eq!((t.now(1002), t.now(990), t.now(1090)), (Some(88_000), Some(90_000), None));
+        assert_eq!(KeptTimer { paused: true, ..t }.now(5000), Some(90_000));
+        assert_eq!(KeptTimer::default().now(0), None);
+    }
+    #[test]
     fn broken_file_is_kept() {
         let p = std::env::temp_dir().join(format!("desktop-bar-test-{}.json", std::process::id()));
         std::fs::write(&p, "{oops").unwrap();
@@ -115,5 +166,16 @@ mod tests {
         }
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(&bad);
+    }
+    #[test]
+    fn screen_time() {
+        let mut s = ScreenTime::default();
+        let d = Date::new(2026, 12, 24);
+        s.add(d.add(-100), "Old", 5);
+        s.add(d, "Edge", 60);
+        s.add(d, "Notepad", 90);
+        s.add(d, "Edge", 60);
+        assert_eq!((s.total(d), s.top(d, 1)), (210, vec![("Edge".into(), 120)]));
+        assert_eq!(s.days.len(), 1);
     }
 }

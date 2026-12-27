@@ -4,14 +4,18 @@ use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
 use desktop_bar_compose::{Bitmap, Gfx, Painter};
+use desktop_bar_core::agents::{Agent, Phase};
 use desktop_bar_core::color::{rgb, Color, Palette};
-use desktop_bar_core::config::{Config, Island};
+use desktop_bar_core::config::{Agents, Config, Island};
 use desktop_bar_core::date::Date;
 use desktop_bar_core::edit::TextBox;
-use desktop_bar_core::i18n::tr;
+use desktop_bar_core::feeds::{Sky, Town, Weather};
+use desktop_bar_core::ics::Event;
 use desktop_bar_core::removal::{Entry, Remove};
+use desktop_bar_core::stash::{Picture, Sort, StashKind};
 use desktop_bar_core::store::{OwnEvent, Todo};
 use desktop_bar_core::tasks::Task;
+use desktop_bar_core::usage::{Plan, Window};
 use desktop_bar_core::{rect, Rect};
 use desktop_bar_platform as os;
 use desktop_bar_platform::image::Pixels;
@@ -78,12 +82,23 @@ pub fn run(args: &[String]) -> Result<()> {
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
+    if name.starts_with("settings-") {
+        st.cfg = Config::default();
+        st.accounts.clear();
+        st.found = Default::default();
+    }
     Some(vec![match name {
         "bar" => {
             // Show the shipped arrangement and privacy defaults.
             st.cfg.bar = Default::default();
             st.tasks.retain(|t| !matches!(t.id.as_str(), "Notes" | "Microsoft.Paint_8wekyb3d8bbwe!App"));
-            st.cfg.home.media = false;
+            st.cfg.weather = Default::default();
+            st.cfg.feeds = Default::default();
+            st.cfg.ai = Default::default();
+            st.accounts.clear();
+            st.found = Default::default();
+            st.events.clear();
+            st.weather = None;
             st.track = None;
             st.own.clear();
             return Some(vec![]);
@@ -94,6 +109,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.month = true;
             What::Home
         }
+        "notes" | "stash" => {
+            st.cfg.home.notifications = true;
+            st.cfg.feeds.clipboard = true;
+            st.cfg.home.stash = true;
+            st.tab = if name == "notes" { Tab::Notes } else { Tab::Stash };
+            What::Home
+        }
+        "start-recent" => {
+            st.cfg.search.recent = true;
+            What::Start
+        }
         "start" => What::Start,
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
@@ -102,6 +128,41 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.selected = 0;
             What::Start
         }
+        "code" | "pill-code" => {
+            st.cfg.alerts.codes = true;
+            st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
+            if name == "code" {
+                What::Code
+            } else {
+                What::Island(Island::Pill)
+            }
+        }
+        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
+            st.cfg.feeds.clipboard = true;
+            st.cfg.alerts.shots = true;
+            copy(st);
+            if name.ends_with("pictures") {
+                st.sort = Sort::Pictures;
+            }
+            if name.ends_with("search") {
+                st.drafts.insert(Field::Clips, TextBox::new("the"));
+            }
+            if name.ends_with("empty") {
+                st.stash = Default::default();
+            }
+            st.field = Some(Field::Clips);
+            st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
+            st.selected = st.newest();
+            match name {
+                "shot" => What::Shot,
+                "pill-shot" => {
+                    (st.track, st.code) = (None, None);
+                    What::Island(Island::Pill)
+                }
+                _ => What::Clips,
+            }
+        }
+        "weather" => What::Weather,
         "about" => What::Settings(Page::About),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -137,7 +198,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             match name {
                 "tray-bar" => {
-                    st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
+                    st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai));
                     st.tasks.retain(|t| matches!(t.id.as_str(), "Microsoft.Windows.Explorer" | "MSEdge" | "Notes"));
                     return Some(vec![]);
                 }
@@ -179,8 +240,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.track = None;
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
+                st.cfg.alerts.agents = Agents::All;
+                st.events.clear();
                 match mode {
-                    "toast" => st.toast = Some(Toast { title: tr("Time is up").into(), body: tr("Timer").into(), until: soon }),
+                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
+                    "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "next" => st.own = vec![OwnEvent { title: "Design review".into(), start: st.now + 720 }],
                     "idle" => st.own.clear(),
                     "music" => {}
@@ -193,6 +258,46 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// Somebody has been copying for a while; the pictures are the ones Windows comes with.
+fn copy(st: &mut State) {
+    let utc = os::util::now();
+    let mut put = |k, ago, p| {
+        st.stash.push(k, utc - ago, p);
+    };
+    let mut at = 86400 * 3;
+    for (i, name) in [
+        "Screen\\img105",
+        "Wallpaper\\ThemeB\\img25",
+        "Wallpaper\\ThemeC\\img30",
+        "Screen\\img104",
+        "Wallpaper\\ThemeD\\img33",
+        "Wallpaper\\ThemeA\\img21",
+        "Wallpaper\\Windows\\img19",
+        "Screen\\img101",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("C:\\Windows\\Web\\{name}.jpg");
+        if let Ok(Pixels { w, h, .. }) = os::image::load(&path, 4096) {
+            let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+            put(StashKind::Image(path), at, Some(Picture { w, h, bytes, shot: i % 2 == 1 }));
+            at /= 3;
+        }
+    }
+    put(StashKind::Text("#2f7cf6".into()), 400, None);
+    put(
+        StashKind::Text("The harbour office opens at eight. Bring the blue folder and both sets of keys, and ask for the tide table at the desk.\n\nThe boat leaves from the second pier.".into()),
+        200,
+        None,
+    );
+    put(StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), r"C:\Windows\win.ini".into()]), 120, None);
+    put(StashKind::Text("https://example.org/notes".into()), 50, None);
+    if let Some(i) = st.stash.items.iter().find(|i| i.shot()) {
+        st.shot = Some(Shot { id: i.id, until: Instant::now() + Duration::from_secs(60), away: false });
+    }
 }
 
 /// The parts of views, each in a file of its own and without the glass, for putting them together elsewhere.
@@ -286,6 +391,10 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     Ok(())
 }
 
+fn agent(title: &str, phase: Phase) -> Agent {
+    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
+}
+
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, shadow: bool) {
     if shadow {
         for i in (1..=14).rev() {
@@ -311,9 +420,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {
-            for i in 0..5 {
-                let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+            for (i, level) in [0.54, 0.88, 0.64, 0.96, 0.43, 0.63, 0.26].into_iter().enumerate() {
+                let h = r.h * level;
+                let x = r.x + (i as f32 + 0.5) * r.w / 7.0;
+                p.fill(rect(x - 1.25, r.cy() - h / 2.0, 2.5, h), 1.25, c);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
@@ -382,8 +492,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 /// A made-up day, so that every view has something to show.
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Disk, Island::ShowDesktop];
-    cfg.home.media = true;
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
+    cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None });
     let day = Date::new(2026, 5, 14);
@@ -511,11 +622,60 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .iter()
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
+    let utc = os::util::now();
+    let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
+        id,
+        app: app.into(),
+        aumid: aumid.into(),
+        title: title.into(),
+        body: body.into(),
+        at: utc - ago,
+        face: None,
+        link: None,
+    };
+    st.notes = vec![
+        note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
+        note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
+    ];
+    for (t, k) in [
+        (500, StashKind::Text("https://example.org/notes".into())),
+        (90, StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), "b".into()])),
+        (40, StashKind::Text("Meet at the north entrance, 13:00".into())),
+        (5, StashKind::Code { code: "482913".into(), from: "Messages".into() }),
+    ] {
+        st.stash.push(k, utc - t, None);
+    }
+    if let Some(item) = st.stash.items.get_mut(1) {
+        item.pinned = true;
+    }
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
-    st.own = [("Design review", 0, 990), ("Dinner", 0, 1140), ("Dentist", 2, 600), ("Release day", 4, 540)]
-        .into_iter()
-        .map(|(title, offset, minute)| OwnEvent { title: title.into(), start: day.add(offset).at(minute) })
-        .collect();
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
+    st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
+    st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
+    st.weather = Some(Weather {
+        temp: 17.0,
+        feels: 15.4,
+        wind: 14.0,
+        humidity: 62.0,
+        sky: Sky::Partly,
+        day: true,
+        hours: (0..24).map(|i| (((16 + i) % 24) as u8, 17.0 - i as f32 * 0.4, if i % 5 == 3 { Sky::Rain } else { Sky::Partly }, i as f32 * 7.0 % 60.0)).collect(),
+        days: (0..7).map(|i| (day.add(i), 6.0 + i as f32, 15.0 + (i % 3) as f32 * 2.0, [Sky::Partly, Sky::Rain, Sky::Clear][i as usize % 3])).collect(),
+    });
+    let win = |label: &str, used, left, length| Window { label: label.into(), used, resets_at: utc + left, length };
+    let plan = |id: &str, name: &str, maker: &str, windows, ago| Plan { id: id.into(), name: name.into(), maker: maker.into(), windows, seen: utc - ago, spare: 0 };
+    st.accounts = vec![
+        plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
+        plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
+    ];
+    st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
+    st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
+    for d in 0..7 {
+        for (i, a) in ids.iter().enumerate().take(5) {
+            st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
+        }
+    }
+    st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     // Keep screenshots reproducible without displaying files from the user’s wallpaper folders.
     st.wallpapers =
         [r"Windows\img0", r"ThemeA\img20", r"ThemeA\img21", r"ThemeB\img25", r"ThemeC\img30", r"ThemeD\img33"].into_iter().map(|name| format!(r"C:\Windows\Web\Wallpaper\{name}.jpg")).collect();

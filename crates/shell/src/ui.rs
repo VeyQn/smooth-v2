@@ -44,6 +44,7 @@ pub mod g {
     pub const GLOBE: char = '\u{E774}';
     pub const CALC: char = '\u{E8EF}';
     pub const COPY: char = '\u{E8C8}';
+    pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';
     pub const SUN: char = '\u{E706}';
@@ -61,21 +62,27 @@ pub mod g {
     pub const BRUSH: char = '\u{E771}';
     pub const APPS: char = '\u{E71D}';
     pub const INFO: char = '\u{E946}';
+    pub const LINK: char = '\u{E71B}';
     pub const SHIELD: char = '\u{EA18}';
     pub const PICTURE: char = '\u{E8B9}';
+    pub const TEXT: char = '\u{E8D2}';
     pub const MORE: char = '\u{E712}';
     pub const LEAF: char = '\u{EC0A}';
     pub const SPEED: char = '\u{EC4A}';
+    pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';
     pub const TODO: char = '\u{E9D5}';
+    pub const STASH: char = '\u{F0E3}';
+    pub const BOLT: char = '\u{E945}';
     pub const SCREEN: char = '\u{E7F4}';
     pub const PLACE: char = '\u{E707}';
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
+    pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -110,6 +117,8 @@ pub struct Spot {
     pub tip: Option<String>,
     /// Can be dragged along the bar.
     pub drag: Option<String>,
+    /// Something of the stash that can be dragged into other programs.
+    pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
     pub pic: Option<String>,
 }
@@ -214,7 +223,20 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Make an area clickable.
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {
-        self.out.spots.push(Spot { r, act, alt: Act::None, label: label.into(), detail: String::new(), role: Role::Button, glow: Some(glow), value: 0.0, tip: None, drag: None, pic: None });
+        self.out.spots.push(Spot {
+            r,
+            act,
+            alt: Act::None,
+            label: label.into(),
+            detail: String::new(),
+            role: Role::Button,
+            glow: Some(glow),
+            value: 0.0,
+            tip: None,
+            drag: None,
+            take: None,
+            pic: None,
+        });
         self.out.spots.last_mut().unwrap()
     }
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
@@ -347,6 +369,20 @@ impl<'a, 'p> Ui<'a, 'p> {
                 Some(b) => self.p.image_fit(&b, r, 1.0),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
             },
+        }
+    }
+    /// Who a notification is from: their picture with the app in the corner, or just the app.
+    pub fn sender(&self, n: &desktop_bar_platform::notify::Note, r: Rect) {
+        let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
+        match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
+            Some((b, round)) => {
+                self.p.image(&b, r, if round { r.h / 2.0 } else { r.h * 0.26 }, 1.0);
+                if !n.aumid.is_empty() {
+                    let s = (r.h * 0.5).round();
+                    self.picture(&app, rect(r.right() - s + 3.0, r.bottom() - s + 3.0, s, s));
+                }
+            }
+            None => self.picture(&app, r),
         }
     }
     pub fn empty(&self, r: Rect, glyph: char, title: &str, sub: &str) {

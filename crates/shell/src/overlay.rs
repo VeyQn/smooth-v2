@@ -1,4 +1,5 @@
 //! One screen: its two windows, the islands and whatever is open above them.
+use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
 use crate::surface::{px, Cx, Place, Surface};
@@ -6,7 +7,7 @@ use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
 use desktop_bar_compose::parts::{Frame, Lens};
-use desktop_bar_compose::play::{Carrier, Touch};
+use desktop_bar_compose::play::{Carrier, Held, Touch};
 use desktop_bar_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use desktop_bar_core::config::{Edge, Island};
 use desktop_bar_core::{rect, Rect};
@@ -73,7 +74,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Shot => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -204,6 +205,12 @@ pub struct Overlay {
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
+    /// Drag previews fading out after a drop, and when to remove them.
+    fading_drags: Vec<(ContainerVisual, Instant)>,
+    /// Only one screenshot can own the pill. Fading clipboard drags are independent.
+    shot_flight: Option<ContainerVisual>,
+    /// What is being dragged out of the stash.
+    held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
     pub auto_hide: AutoHide,
@@ -267,6 +274,9 @@ impl Overlay {
             cargo: None,
             target: None,
             leaving: vec![],
+            fading_drags: vec![],
+            shot_flight: None,
+            held: None,
             region: vec![],
             side: Side::Here,
             auto_hide: AutoHide::default(),
@@ -762,7 +772,7 @@ impl Overlay {
         let _ = self.lens.follow((x - left) * self.scale);
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+    pub fn levels(&self, v: &[f32; desktop_bar_platform::audio::BANDS], time: Duration) {
         for (_, s) in &self.bar {
             s.page.levels(v, time);
         }
@@ -851,6 +861,72 @@ impl Overlay {
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
     }
+    /// Would something of this size show here, with the pointer there on the desktop?
+    pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {
+        // As it leans, it takes a little more.
+        let (x, y, r) = (at.0 - self.m.x, at.1 - self.m.y, (w.max(h) * self.scale) as i32 + 40);
+        x > -r && x < self.m.w + r && y > -r && y < self.m.h + r
+    }
+    /// Something of the stash hangs on the pointer. Screens next to each other show their part of it.
+    pub fn hold(&mut self, motion: Motion, b: &Bitmap, size: (f32, f32), at: (i32, i32), lean: f32) -> Result<()> {
+        let k = self.scale;
+        if self.held.is_none() {
+            if !self.touches(size, at) {
+                return Ok(());
+            }
+            let (w, h) = ((size.0 * k).round(), (size.1 * k).round());
+            // By its lower part, so that the place it goes to can be seen.
+            let v = Held::new(&self.gfx, b, (w, h), (w / 2.0, h * 0.86), k, motion.follow())?;
+            self.panels.Children()?.InsertAtTop(&v.root)?;
+            self.held = Some(v);
+            // Over windows that stay on top as well.
+            self.raise();
+        }
+        let v = self.held.as_ref().unwrap();
+        v.at((at.0 - self.m.x) as f32, (at.1 - self.m.y) as f32)?;
+        v.lean(lean, motion.swing())
+    }
+    /// The button is up. What was held goes into the program below, or is gone at once.
+    pub fn let_go(&mut self, motion: Motion, gently: bool) {
+        let Some(v) = self.held.take() else { return };
+        let time = if gently { motion.popover() } else { Duration::ZERO };
+        if !time.is_zero() {
+            let _ = v.leave(motion.retreat(), time);
+        }
+        self.fading_drags.push((v.root, Instant::now() + time));
+    }
+    pub fn end_flight(&mut self) -> bool {
+        let Some(v) = self.shot_flight.take() else { return false };
+        let _ = self.panels.Children().and_then(|c| c.Remove(&v));
+        true
+    }
+    /// The picture of a screenshot flies from the pointer into the pill. Says when it is there; `None`
+    /// if it cannot go.
+    pub fn fly(&mut self, st: &State, motion: Motion, f: &Flight) -> Option<Duration> {
+        if st.pill() != Pill::Shot {
+            return None;
+        }
+        let (b, at) = (&f.picture, f.at);
+        let time = motion.flight();
+        let k = self.scale;
+        let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
+        let to = px(views::bar::shot_place(st)?.offset(pill.x, pill.y), k);
+        // As large as the pointer can hold, and all of it on the screen.
+        let w = (f.width * k).min(self.m.w as f32 / 3.0);
+        let h = w * to.h / to.w;
+        let on = |at: i32, size: f32, all: i32| (at as f32 - size / 2.0).clamp(12.0 * k, (all as f32 - size - 12.0 * k).max(12.0 * k));
+        let from = rect(on(at.0 - self.m.x, w, self.m.w), on(at.1 - self.m.y, h, self.m.h), w, h);
+        let v = desktop_bar_compose::play::fly(&self.gfx, b, k, from, to, views::bar::SHOT_ROUND * k, f.fresh, time).ok()?;
+        self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
+        self.shot_flight = Some(v);
+        Some(time)
+    }
+    /// Something has landed in an island: it gives way for a moment.
+    pub fn land(&self, i: Island, motion: Motion) {
+        if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
+            let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
+        }
+    }
     /// For games: not even the thread at the edge stays.
     pub fn vanish(&mut self, gone: bool) {
         if std::mem::replace(&mut self.input_hidden, gone) != gone {
@@ -889,6 +965,14 @@ impl Overlay {
             self.thumbs.show(&list, 9.0 * self.scale);
         }
         soon(self.thumbs_at);
+        let panels = &self.panels;
+        self.fading_drags.retain(|(v, t)| {
+            if now >= *t {
+                let _ = panels.Children().and_then(|c| c.Remove(v));
+            }
+            now < *t
+        });
+        soon(self.fading_drags.iter().map(|f| f.1).min());
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
             win::visible(self.show, false);
@@ -911,6 +995,7 @@ impl Drop for Overlay {
         self.thumbs.clear();
         self.strip = None;
         crate::uia::forget(self.input);
+        crate::drop::refuse(self.input);
         win::destroy(self.input);
         win::destroy(self.show);
     }
@@ -1005,7 +1090,7 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home] {
+            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));

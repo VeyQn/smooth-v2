@@ -3,10 +3,10 @@
 ## Design goals
 
 1. Save Explorer's state before hiding its taskbar. Keep the recovery process independent of the main shell.
-2. Sleep in `GetMessageW` between events. Poll only the information needed by the visible widgets.
+2. Sleep in `GetMessageW` between events. Start work only for enabled features and stop display-specific work when it is out of view.
 3. Run animations on the Windows compositor so a busy application thread can still show smooth motion.
 4. Keep decisions that do not need Windows in `core` and cover them with tests.
-5. Leave other processes and system files untouched.
+5. Use Windows interfaces for integration. Make changes to other apps' settings explicit and reversible.
 
 ## Crates
 
@@ -64,12 +64,35 @@ window procedure without returning from `GetMessageW`, so the procedure also pos
 File queries, icon loading, media sessions and system controls use background workers. File search is opt-in. Search file icons
 have their own cache keys so closing Start can discard them without evicting pinned icons. Late replies for closed searches are ignored.
 
+## Music spectrum
+
+Windows media sessions supply the current track, cover and transport controls. The spectrum is a separate setting.
+Both default to on for new configurations. The shell starts the analyzer only when playback is active, a spectrum is visible,
+and neither game mode nor reduced motion suppresses the animation.
+
+`platform/audio.rs` ranks active output devices using the player session, default device and peak level. WASAPI loopback
+receives the mixed output of the chosen device, which can include sounds from other applications. It never uses a microphone.
+The worker combines channels in a 2,048-sample ring buffer, applies a Hann window and computes an FFT. Seven bands span
+40 Hz to 14 kHz. Per-band peak tracking, fast attack and slower decay keep the response legible across different volumes.
+Only the seven levels reach the UI, about 30 times a second. The audio stays in memory and is discarded without being saved.
+
 ## Keys
 
 The low-level keyboard hook has a thread to itself and only runs a small state machine (`platform/keys.rs`, tested key by key). If the hook did
 not return within the time Windows allows, it would be removed without notice, so nothing else may happen there. The machine also compares
-its idea of the held keys with the real one, since key releases disappear behind the lock screen and administrator prompts. And a release always
-goes where its press went: if Windows saw Ctrl go down and not come up, it would stay down for every program.
+its idea of the held keys with the real one, since key releases disappear behind the lock screen and administrator prompts.
+A release goes where its press went so a modifier cannot stay down for every program.
+
+For Alt+Tab, the hook marks the switch as active on the first Tab press. The shell selects a candidate relative to the
+current foreground window or its owner immediately. It waits 90 ms before drawing the picker. Releasing Alt during
+that interval still activates the selected window if it exists. A pointer already over the picker has to move before
+it can change the selection.
+
+Win+V requires both clipboard history and the shortcut setting. Win+N requires Home notifications and Windows key integration.
+Win+Shift+S and Print Screen keep their Windows behavior. The Screenshot action closes the panel and invokes
+`ms-screenclip:` after a short delay. The shell holds the current bar visibility until the native capture windows close and focus settles.
+For a top bar, UI Automation requests a move only from a compact native toolbar that reports it can move.
+The full-screen capture surface stays in its original coordinates.
 
 Windows opens its own Start when Win is released and no other key came in between, so a key without a meaning is slipped in. While some games
 run, even minimised, Windows takes no keys from other programs. That is tried out at every press of Win. If it fails, Windows never hears
@@ -114,7 +137,8 @@ covered mode a brief overlap must last 120 ms before it hides the bar. Explicit 
 immediately. The hot edge restores the bar unless a fullscreen application needs the edge itself.
 
 A fullscreen game suspends pointer input on the covered screen. The other screens remain interactive. When Show Desktop puts
-the desktop above an application, that application no longer counts as covering the bar.
+the desktop above an application, that application no longer counts as covering the bar. The native Windows snipping overlay
+is excluded from the coverage decision so it does not trigger auto-hide.
 
 A display change builds a complete replacement set before dropping the previous overlays. If the display list is temporarily empty,
 the shell retries. After three failures during a normal session it gives control back to Explorer. Only a successful rebuild may
@@ -149,10 +173,39 @@ Packages are removed by Windows directly, games by Steam, and the rest by their 
 names what the entry says: “Git”, not the “Git Bash” that was clicked. As uninstallers copy themselves elsewhere and end at once, the end of the
 process means nothing. An app counts as gone when its entry is, and only then do its pins go.
 
+## Optional history and notification access
+
+The default configuration leaves history, notification access and external sources off. Enabling clipboard history registers
+the listener and records the clipboard sequence number. Earlier contents and duplicate notifications are skipped.
+The reader checks that the same opt-in is still active before opening the clipboard, after acquiring it and before returning
+the result. Supported exclusion markers suppress collection. Copied images are stored as PNG files. A separate screenshot
+setting enables shortcut timing and the temporary pill preview. Disabling that preview leaves clipboard history unchanged.
+
+Notifications in Home, notifications in the pill and login code suggestions each require access to the Windows notification
+list. The listener runs while any of these options is on. Desktop Bar keeps notifications in memory. Code detection is local
+and temporary, and the clipboard history path rejects active code suggestions. Screen time uses the presence of the
+Screen time widget in the configured bar order as its switch and records daily time by foreground app. The optional recent
+files list comes from Windows when Start opens and is discarded when Start closes.
+
+## Feeds and AI sources
+
+Only submitted settings start feed requests. A submitted town search goes to Open-Meteo, and choosing a result enables
+forecast requests by coordinates. Weather and calendar subscriptions refresh every 30 minutes. Public GitHub contributions
+refresh hourly for the submitted username. The HTTPS reader disables cookies and automatic authentication and caps responses
+at 8 MiB. The calendar worker caches the last successful ICS download on disk and combines subscribed events with local entries
+for display. Only local entries have a deletion index.
+
+The limits worker reads enabled sources such as local T3 Code caches, Codex session files, Claude app usage history and
+user-specified JSON files or HTTPS addresses. T3 Code agent alerts use a separate opt-in to read local thread state.
+Selecting Claude Code installs a local status-line command in its settings. Desktop Bar saves the previous status-line
+value and restoration metadata in `claude-statusline.json`. The command writes only numeric percentages and reset times
+for the five-hour and seven-day usage windows to `claude.json`. Disconnect and uninstall restore the previous setting
+only if the command still belongs to Desktop Bar, preserving later edits.
+
 ## Local data and testing
 
 The [README](../README.md) lists the local files and opt-in features. Invalid settings and lists can be saved as
 `.broken.toml` or `.bad` before recovery. The shell writes changes through temporary files and renames them in place.
-It keeps no clipboard, screenshot or notification archive.
+Disabling a history feature stops future collection. Existing history files and cached calendars can remain in the data folder.
 
 See [development checks](../CONTRIBUTING.md) for trial mode, static rendering and test commands.

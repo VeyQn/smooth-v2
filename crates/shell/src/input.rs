@@ -31,6 +31,7 @@ pub enum Grab {
         x: f32,
         y: f32,
         drag: Option<String>,
+        take: Option<u64>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
@@ -45,6 +46,7 @@ pub enum Grab {
 /// Pointer travel that turns a click into a drag.
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
+const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
@@ -111,6 +113,17 @@ impl App {
         match &self.grab {
             Grab::None => {
                 self.point(n, Some((x, y)));
+                self.point_clip();
+            }
+            Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
+                if (x - px).hypot(y - py) > TAKE_DRAG {
+                    let (id, slot, place, scale) = (*id, *slot, *place, self.screens[n].scale);
+                    self.grab = Grab::None;
+                    self.squeeze(n, slot, false);
+                    self.feel(n, slot, place, None);
+                    self.point(n, None);
+                    self.take_out(id, scale);
+                }
             }
             Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
                 let far = (x - px).hypot(y - py);
@@ -281,6 +294,9 @@ impl App {
             if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.after(Tick::Tip, rest);
             }
+        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
+            // Long enough for a pointer that only passes by.
+            self.after(Tick::Tip, 140);
         } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
             self.after(Tick::Tip, rest);
         }
@@ -307,6 +323,9 @@ impl App {
                 }
                 return;
             }
+        }
+        if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
+            return self.open_soft(What::Shot, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             if self.soft {
@@ -374,7 +393,7 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone() }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
     }
@@ -611,6 +630,7 @@ impl App {
         });
         self.hover = None;
         self.point(n, Some((x, y)));
+        self.point_clip();
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
@@ -632,6 +652,7 @@ impl App {
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
             What::Start => Some(Field::Search),
+            What::Clips => Some(Field::Clips),
             _ => None,
         }
     }
@@ -758,7 +779,14 @@ impl App {
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
+            Field::Town => {
+                // Only submitting the field authorizes a location search.
+                self.cancel(Tick::Towns);
+                self.st.towns.clear();
+                self.dirty |= topic::VIEW;
+            }
             Field::Filter => self.filter_switcher(),
+            Field::Clips => self.first_clip(),
             _ => {}
         }
     }
@@ -781,7 +809,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -795,6 +823,7 @@ impl App {
                 }
                 return;
             }
+            _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
@@ -1022,8 +1051,26 @@ impl App {
         match k {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
+            Key::Clips => {
+                if self.st.cfg.feeds.clipboard {
+                    toggle(self, What::Clips, false);
+                }
+            }
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
+            Key::Notifications => {
+                if !self.st.cfg.home.notifications {
+                    return;
+                }
+                if self.panel() == Some(&What::Home) && self.st.tab != Tab::Notes {
+                    self.set_field(None);
+                    self.st.tab = Tab::Notes;
+                    self.open(What::Home, Some(self.here()), None);
+                } else {
+                    self.st.tab = Tab::Notes;
+                    toggle(self, What::Home, false);
+                }
+            }
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);
                 // The icons only have places once Quick settings has been painted.
@@ -1044,21 +1091,37 @@ impl App {
                 self.volume_shown();
             }
             Key::Switch(back) => {
-                if self.st.switch.is_empty() {
+                if self.switch_all.is_empty() {
+                    self.cancel_launch_focus();
+                    let previous = self.st.active;
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
+                    let front = wins::foreground();
+                    let ours = self.screens.iter().any(|s| s.input == front || s.show == front);
+                    let origin = if ours && self.before != 0 {
+                        self.before
+                    } else if ours || front == 0 || wins::shell_overlay(front) {
+                        previous
+                    } else {
+                        front
+                    };
+                    self.switch_all = self.st.wins.iter().filter(|w| wins::switchable(w)).map(|w| w.hwnd).collect();
+                    if self.switch_all.is_empty() {
+                        return self.clear_switch();
+                    }
+                    self.st.selected = first_switch(&mut self.switch_all, origin, wins::root_owner(origin), back);
+                    self.st.switch.clone_from(&self.switch_all);
                     self.st.drafts.remove(&Field::Filter);
-                    // A quick press switches at once, without showing anything.
+                    // Only drawing the picker waits. A quick release already has a target.
                     self.after(Tick::Switcher, 90);
+                } else {
+                    self.choose(if back { -1 } else { 1 });
                 }
-                self.choose(if back { -1 } else { 1 });
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
+            Key::SwitchKey(_) | Key::SwitchDone if self.switch_all.is_empty() && self.panel() != Some(&What::Switcher) => {}
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
+                let to = self.st.switch.get(self.st.selected).copied().filter(|&h| wins::exists(h));
                 self.end_switch(to.is_none());
                 self.cancel_launch_focus();
                 if let Some(h) = to {
@@ -1072,7 +1135,7 @@ impl App {
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
-            VK_S if shift => "ms-screenclip:",
+            VK_S if shift => return self.screenshot(),
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",
             VK_P => "DisplaySwitch.exe",
@@ -1094,7 +1157,7 @@ impl App {
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
         if n > 0 {
-            self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;
+            self.st.selected = cycle(self.st.selected, n, by);
             self.dirty |= topic::VIEW;
         }
     }
@@ -1108,6 +1171,10 @@ impl App {
             self.close(back);
         } else {
             self.clear_switch();
+            if !back {
+                // Alt was released before the timer. Start or a preview may still own focus.
+                self.close(false);
+            }
         }
     }
     pub fn clear_switch(&mut self) {
@@ -1197,6 +1264,42 @@ impl App {
         }
     }
 
+    // Dragging from other programs.
+
+    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
+        if !self.st.cfg.feeds.clipboard {
+            return;
+        }
+        let Some(n) = self.index(h) else { return };
+        match at {
+            Some((sx, sy)) => {
+                self.last = (sx, sy);
+                self.at_the_edge(n);
+                let (x, y) = self.screens[n].desktop_point(sx, sy);
+                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
+                if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
+                    (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
+                    if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
+                        self.open_soft(What::Home, m, r);
+                    }
+                }
+                self.cancel(Tick::Unhover);
+            }
+            None => self.after(Tick::Unhover, 350),
+        }
+    }
+    pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
+        use desktop_bar_core::stash::StashKind;
+        if !self.st.cfg.feeds.clipboard {
+            return;
+        }
+        if !files.is_empty() {
+            self.keep(StashKind::Files(files));
+        } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+            self.keep(StashKind::Text(t));
+        }
+        self.after(Tick::Unhover, 1200);
+    }
     /// Asked for by a screen reader.
     pub fn asked(&mut self, h: isize, id: usize, what: Ask) {
         let Some((slot, place)) = crate::uia::decode(id) else { return };
@@ -1227,6 +1330,31 @@ impl App {
         self.shown.picker = Some(Panel { what: What::Tip(text), monitor: id, from: rect(ux + side - 20.0, uy + 10.0, 40.0, 20.0) });
         self.dirty |= topic::VIEW;
     }
+}
+
+/// Topmost windows can be above the app with the keyboard. Put that app first
+/// without changing the order of the other candidates. An owned dialog and its
+/// owner can both be listed, even though activating either returns to the dialog.
+fn first_switch(windows: &mut Vec<isize>, front: isize, owner: isize, back: bool) -> usize {
+    let current = if windows.contains(&front) {
+        windows.retain(|&h| h != owner || h == front);
+        front
+    } else {
+        owner
+    };
+    let active = windows.iter().position(|&h| h == current);
+    if let Some(i) = active {
+        windows[..=i].rotate_right(1);
+    }
+    if back {
+        windows.len().saturating_sub(1)
+    } else {
+        usize::from(active.is_some() && windows.len() > 1)
+    }
+}
+
+fn cycle(current: usize, len: usize, by: isize) -> usize {
+    (current as isize + by).rem_euclid(len as isize) as usize
 }
 
 fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
@@ -1267,6 +1395,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_alt_tab_skips_the_live_app_even_below_a_topmost_window() {
+        let mut windows = vec![10, 20, 30, 40];
+        let selected = first_switch(&mut windows, 20, 20, false);
+        assert_eq!(windows, [20, 10, 30, 40]);
+        assert_eq!(windows[selected], 10);
+        assert_eq!(windows[cycle(selected, windows.len(), 1)], 30);
+        assert_eq!(windows[cycle(selected, windows.len(), -1)], 20);
+        assert_eq!(windows[cycle(0, windows.len(), -1)], 40);
+        assert_eq!(windows[cycle(3, windows.len(), 1)], 20);
+    }
+
+    #[test]
+    fn first_alt_tab_handles_owned_dialogs_in_both_directions() {
+        for (back, target) in [(false, 10), (true, 30)] {
+            let mut windows = vec![10, 20, 30];
+            let selected = first_switch(&mut windows, 99, 20, back);
+            assert_eq!(windows[selected], target);
+            let mut both = vec![20, 99, 10, 30];
+            let selected = first_switch(&mut both, 99, 20, back);
+            assert_eq!(both, [99, 10, 30]);
+            assert_eq!(both[selected], target);
+        }
+    }
+
+    #[test]
+    fn switching_from_the_desktop_starts_at_the_first_or_last_candidate() {
+        let mut windows = vec![10, 20, 30];
+        assert_eq!(first_switch(&mut windows, 90, 90, false), 0);
+        assert_eq!(first_switch(&mut windows, 90, 90, true), 2);
+        assert_eq!(windows, [10, 20, 30]);
+        assert_eq!(first_switch(&mut vec![10], 10, 10, false), 0);
+    }
+
+    #[test]
     fn win_b_skips_controls_and_hidden_icons() {
         let controls = [(Place::Chrome(0), &Act::Wifi(true))];
         assert_eq!(first_tray(controls.into_iter()), None);
@@ -1283,8 +1445,11 @@ mod tests {
         // The Windows key closes whatever is open, but only on its own screen.
         assert_eq!(answer(Some((&home, 1)), &start, 1, true), Answer::Close);
         assert_eq!(answer(Some((&home, 1)), &start, 2, true), Answer::Move);
-        assert_eq!(answer(Some((&start, 1)), &quick, 1, false), Answer::Open);
-        assert_eq!(answer(Some((&quick, 1)), &quick, 2, false), Answer::Move);
+        for panel in [quick, What::Clips] {
+            assert_eq!(answer(Some((&start, 1)), &panel, 1, false), Answer::Open);
+            assert_eq!(answer(Some((&panel, 1)), &panel, 2, false), Answer::Move);
+            assert_eq!(answer(Some((&panel, 1)), &panel, 1, false), Answer::Close);
+        }
     }
 
     #[test]

@@ -253,6 +253,14 @@ fn wait_enabled(rx: &Receiver<Cmd>) -> bool {
     rx.iter().any(|cmd| cmd == Cmd::Enabled(true))
 }
 
+// Windows can keep a paused browser tab as its current session after a
+// different player starts. Respect a manual choice until that player exits.
+fn preferred_session(picked: Option<usize>, current: Option<usize>, playing: &[bool]) -> Option<usize> {
+    let valid = |&i: &usize| i < playing.len();
+    let current = current.filter(valid);
+    picked.filter(valid).or_else(|| current.filter(|&i| playing[i])).or_else(|| playing.iter().position(|&p| p)).or(current).or_else(|| (!playing.is_empty()).then_some(0))
+}
+
 fn monitor(rx: &Receiver<Cmd>, own: &Sender<Cmd>, post: &Post<Option<Track>>, post_players: &Post<Vec<Player>>, sequence: &mut u64) {
     let Ok(m) = Manager::RequestAsync().and_then(|a| a.join()) else { return };
     let send = own.clone();
@@ -302,8 +310,15 @@ fn monitor(rx: &Receiver<Cmd>, own: &Sender<Cmd>, post: &Post<Option<Track>>, po
             let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
             picked = Some(name(&all[(at + 1) % all.len()]));
         }
-        if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-            let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+        if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Players) || watch.is_none() {
+            let current = m.GetCurrentSession().ok();
+            let index = current.as_ref().and_then(|c| all.iter().position(|s| s == c));
+            let manual = picked.as_ref().and_then(|p| all.iter().position(|s| name(s) == *p));
+            if manual.is_none() {
+                picked = None;
+            }
+            let playing: Vec<_> = all.iter().map(|s| s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)).collect();
+            let chosen = preferred_session(manual, index, &playing).map(|i| all[i].clone()).or(current);
             let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
             if !same {
                 // Never reuse the previous player’s title or art if the new one is unavailable.
@@ -364,6 +379,16 @@ fn monitor(rx: &Receiver<Cmd>, own: &Sender<Cmd>, post: &Post<Option<Track>>, po
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_music_wins_over_a_paused_current_tab_unless_explicitly_selected() {
+        assert_eq!(preferred_session(None, Some(0), &[false, true]), Some(1));
+        assert_eq!(preferred_session(Some(0), Some(1), &[false, true]), Some(0));
+        assert_eq!(preferred_session(None, Some(1), &[true, true]), Some(1));
+        assert_eq!(preferred_session(None, None, &[false, true]), Some(1));
+        assert_eq!(preferred_session(Some(3), Some(0), &[false]), Some(0));
+        assert_eq!(preferred_session(None, None, &[]), None);
+    }
 
     #[test]
     fn disabled_media_ignores_late_callbacks_and_player_commands() {

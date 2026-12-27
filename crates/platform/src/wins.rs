@@ -76,12 +76,12 @@ impl Desktop {
     }
 }
 
-fn class(h: HWND) -> String {
+pub(crate) fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
-fn cloaked(h: HWND) -> bool {
+pub(crate) fn cloaked(h: HWND) -> bool {
     let mut v = 0u32;
     unsafe {
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut _ as _, 4);
@@ -110,7 +110,7 @@ fn on_taskbar(h: HWND) -> bool {
             return false;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
-        if click_through(ex) {
+        if click_through(ex) || crate::snipping::overlay(id(h)) {
             return false;
         }
         let forced = ex.contains(WS_EX_APPWINDOW);
@@ -455,7 +455,7 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
-        if overlay_style(ex) {
+        if overlay_style(ex) || crate::snipping::overlay(h) {
             return None;
         }
         let mut r = RECT::default();
@@ -495,6 +495,12 @@ fn is_shell_overlay(class: &str, exe: &str) -> bool {
         || name.eq_ignore_ascii_case("SearchApp")
         || name.eq_ignore_ascii_case("SearchUI")
         || name.eq_ignore_ascii_case("ShellExperienceHost")
+}
+
+/// Desktop overlays above the foreground app do not consume an Alt+Tab step.
+pub fn switchable(w: &Win) -> bool {
+    let h = hwnd(w.hwnd);
+    unsafe { w.pid != GetCurrentProcessId() && IsWindowVisible(h).as_bool() && !overlay_style(WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32)) && !is_shell_overlay(&class(h), &w.exe) }
 }
 
 /// Whether `h` belongs to a native Windows shell overlay (Start menu, Search, Task View, etc.).
@@ -573,6 +579,8 @@ pub fn hide_bubble(h: isize) {
 pub enum Change {
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
     List,
+    /// The Windows clipping overlay has appeared.
+    Snipping(isize),
     /// Another process took the foreground.
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
@@ -619,6 +627,7 @@ pub fn watch(post: Post<Change>) {
             EVENT_OBJECT_SHOW => {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
+                    "SnipOverlayRootWindow" | "XamlWindow" if crate::snipping::overlay(id(h)) => return tell(Change::Snipping(id(h))),
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
                     _ => return,
                 }

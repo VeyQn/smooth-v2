@@ -5,7 +5,7 @@ use crate::util::{hwnd, id, text};
 use crate::Post;
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -65,6 +65,14 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
+    Balloon { hwnd: isize, title: String, body: String },
+}
+
+static BALLOONS: AtomicBool = AtomicBool::new(false);
+
+/// Independently of icon forwarding, enable or disable reading notification text.
+pub fn set_balloons(enabled: bool) {
+    BALLOONS.store(enabled, Relaxed);
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
@@ -82,9 +90,18 @@ struct Request {
     version: u32,
     guid: u128,
 }
+fn field(b: &[u8], at: usize, n: usize) -> String {
+    b.get(at..at + n * 2).map(|x| text(&x.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())).unwrap_or_default()
+}
+fn balloon(b: &[u8], r: &Request, enabled: bool) -> Option<Event> {
+    if !enabled || r.what > MODIFY || r.flags & NIF_INFO.0 == 0 {
+        return None;
+    }
+    let body = field(b, 8 + 288, 256);
+    (!body.is_empty()).then(|| Event::Balloon { hwnd: r.hwnd, title: field(b, 8 + 804, 64), body })
+}
 fn parse(b: &[u8]) -> Option<Request> {
     let u = |at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
-    let s = |at: usize, n: usize| b.get(at..at + n * 2).map(|x| text(&x.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())).unwrap_or_default();
     if u(0)? != 0x3475_3423 {
         return None;
     }
@@ -99,7 +116,7 @@ fn parse(b: &[u8]) -> Option<Request> {
         flags,
         callback: u(N + 16)?,
         hicon: u(N + 20)? as i32 as isize,
-        tip: if flags & NIF_TIP.0 != 0 { s(N + 24, 128) } else { String::new() },
+        tip: if flags & NIF_TIP.0 != 0 { field(b, N + 24, 128) } else { String::new() },
         state: u(N + 280).unwrap_or(0),
         mask: u(N + 284).unwrap_or(0),
         version: if what == SETVERSION { u(N + 800).unwrap_or(0) } else { 0 },
@@ -412,20 +429,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
                 let Some(r) = parse(bytes) else { return through };
                 let mut ok = through;
-                let mut update = None;
+                let mut events = vec![];
                 HOST.with_borrow_mut(|host| {
                     let Some(host) = host else { return };
                     match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
                         Some(changed) => {
                             ok = LRESULT(1);
                             if changed {
-                                update = Some((host.post.clone(), Event::Icons(host.icons.clone())));
+                                events.push((host.post.clone(), Event::Icons(host.icons.clone())));
                             }
                         }
                         None => ok = LRESULT(0),
                     }
+                    if let Some(event) = balloon(bytes, &r, BALLOONS.load(Relaxed)) {
+                        events.push((host.post.clone(), event));
+                    }
                 });
-                if let Some((p, e)) = update {
+                for (p, e) in events {
                     p(e);
                 }
                 ok
@@ -597,12 +617,16 @@ mod tests {
         b
     }
     #[test]
-    fn notification_contents_are_ignored() {
+    fn icon_updates_ignore_notification_contents_and_balloons_require_consent() {
         let a = wire(MODIFY, 7, NIF_INFO.0, "");
         let mut b = wire(MODIFY, 7, NIF_INFO.0, "not a requested tooltip");
         b[8 + 288..8 + 804].fill(1);
         b[8 + 804..8 + 932].fill(2);
         assert_eq!(parse(&a), parse(&b));
+        let r = parse(&b).unwrap();
+        assert_eq!(balloon(&b, &r, false), None);
+        assert!(matches!(balloon(&b, &r, true), Some(Event::Balloon { .. })));
+        assert_eq!(balloon(&a, &r, true), None);
     }
     #[test]
     fn life_of_an_icon() {

@@ -1,5 +1,18 @@
 # Changes
 
+## 0.8.0
+
+Modified on 2026-12-27 from version 0.7.0.
+
+- Restore music controls and enable the spectrum by default for new configurations. Seven bands respond to live playback through WASAPI loopback. Audio stays in memory and the analyzer never opens a microphone.
+- Make quick Alt+Tab taps switch windows even if Alt is released before the picker appears. Keep a stationary pointer from changing the selection.
+- Keep Windows in charge of snipping and its keyboard shortcuts. Opening the native snipping overlay no longer triggers bar auto-hide.
+- Restore optional clipboard history, draggable screenshot previews, Windows notifications, local login code suggestions, screen time and recent files. These features start off. Win+V and Win+N stay with Windows until their corresponding features are enabled.
+- Restore optional weather, public GitHub contributions, subscribed calendars, AI usage limits and T3 Code agent alerts. Town and GitHub searches require Enter. The Claude Code integration backs up the previous status line and restores it on disconnect or uninstall if still in use.
+- Restore manual display names and Home tabs. Keep long task and calendar lists scrollable. Add translated privacy controls and explanations across all supported languages.
+
+See the [privacy and storage guide](README.md#privacy) for defaults and the files each feature uses.
+
 ## 0.7.0
 
 Modified on 2026-12-27 from version 0.6.0.

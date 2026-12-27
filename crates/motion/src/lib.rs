@@ -209,6 +209,10 @@ impl Motion {
     pub fn bounce(&self) -> Option<Spring> {
         self.spring(25.0, 0.42)
     }
+    /// What hangs on the pointer swings back.
+    pub fn swing(&self) -> Option<Spring> {
+        self.spring(13.0, 0.5)
+    }
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
         if self.style == Style::Calm {
@@ -220,6 +224,14 @@ impl Motion {
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
         self.time(420.0)
+    }
+    /// A picture on its way across the screen; not at all for those who like it calm.
+    pub fn flight(&self) -> Duration {
+        if self.style == Style::Calm {
+            Duration::ZERO
+        } else {
+            self.time(560.0)
+        }
     }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {

@@ -2,6 +2,7 @@
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
+use desktop_bar_core::feeds::vdf;
 use desktop_bar_core::removal::{self, Entries, Entry, Remove};
 use desktop_bar_core::tasks::Shortcut;
 use std::path::{Path, PathBuf};
@@ -177,17 +178,6 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
-/// Quoted key/value pairs in a local Steam library or installation manifest.
-fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.split('"');
-            let name = fields.nth(1)?;
-            let value = fields.nth(1)?;
-            name.eq_ignore_ascii_case(key).then_some(value)
-        })
-        .collect()
-}
 
 fn steam_libs() -> Vec<PathBuf> {
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
@@ -420,6 +410,41 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
         }
         let plain = prop(&i, &PKEY_Link_Arguments).is_empty();
         (!id.is_empty()).then_some(Shortcut { id, program: if plain { target } else { String::new() }, file })
+    }
+}
+
+/// Recently used documents, newest first: name and full path.
+pub fn recent(max: usize) -> Vec<(String, String)> {
+    // Never probe the current directory or wake a network share (including mapped drives).
+    let local = |p: &Path| p.is_absolute() && !p.to_string_lossy().starts_with(['\\', '/']) && !unsafe { PathIsNetworkPathW(&HSTRING::from(p.as_os_str())) }.as_bool();
+    let Some(dir) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|d| max > 0 && local(d)) else { return vec![] };
+    let dir = dir.join(r"Microsoft\Windows\Recent");
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "lnk"))
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
+        .collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let mut out: Vec<(String, String)> = vec![];
+    for (_, p) in v.into_iter().take(max.saturating_mul(4)) {
+        if let Some(t) = link_target(&p.to_string_lossy()) {
+            let path = Path::new(&t);
+            if local(path) && path.is_file() && !out.iter().any(|o| o.1 == t) {
+                out.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), t));
+            }
+        }
+        if out.len() == max {
+            break;
+        }
+    }
+    out
+}
+fn link_target(lnk: &str) -> Option<String> {
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
+        Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
     }
 }
 

@@ -119,7 +119,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 11] = [
+    let commands: [(&'static str, char, Act); 13] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -128,11 +128,16 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
         ("Focus", g::FOCUS, Act::Focus),
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
-        ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
+        ("Screenshot", g::PICTURE, Act::Screenshot),
+        ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
+        ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands {
+        if name == "Weather" && st.weather.is_none() || name == "Clipboard" && !st.cfg.feeds.clipboard {
+            continue;
+        }
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), desktop_bar_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
@@ -242,6 +247,16 @@ mod tests {
         assert!(all.len() > 300);
         let missing: Vec<_> = all.iter().filter(|t| !desktop_bar_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
+    }
+    #[test]
+    fn capture_is_available_without_clipboard_history() {
+        let mut st = state();
+        let history = |st: &State| results(st, "clipboard").iter().any(|h| matches!(h.act, Act::Open(What::Clips)));
+        st.cfg.feeds.clipboard = false;
+        assert!(!history(&st));
+        assert!(results(&st, "screenshot").iter().any(|h| matches!(h.act, Act::Screenshot)));
+        st.cfg.feeds.clipboard = true;
+        assert!(history(&st));
     }
     #[test]
     fn web_actions_require_an_explicit_opt_in() {

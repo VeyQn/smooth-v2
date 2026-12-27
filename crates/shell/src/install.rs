@@ -1,4 +1,4 @@
-//! Current-user installation, Start menu shortcut and automatic startup.
+//! Current-user installation, Start menu shortcut, startup and optional Claude Code connection.
 use crate::win::{call, Call};
 use desktop_bar_core::i18n::tr;
 use desktop_bar_core::{APP, APP_ID};
@@ -115,6 +115,8 @@ pub fn uninstall() -> Result<()> {
     let this_copy = std::env::current_exe()? == to;
     stop()?;
     taskbar::restore();
+    // Keep both the executable and the saved line if restoration needs attention.
+    claude_undo().map_err(|e| Error::new(E_FAIL, e))?;
     if this_copy {
         schedule_removal(&to)?;
     } else {
@@ -174,6 +176,248 @@ pub fn failed(e: &Error) {
     }
     unsafe {
         MessageBoxW(None, &HSTRING::from(e.message()), &HSTRING::from(APP), MB_OK | MB_ICONERROR);
+    }
+}
+
+// Claude Code passes a large status payload to its chosen command. Keep only quota numbers.
+pub use claude::{claude_line, claude_ready, claude_setup, claude_undo};
+mod claude {
+    use super::{tr, util, Path, PathBuf};
+    use desktop_bar_core::config::{Config, Count};
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::io::{self, Read, Write};
+
+    const FLAG: &str = "--desktop-bar-claude";
+
+    fn saved_line() -> PathBuf {
+        util::data_dir().join("claude-statusline.json")
+    }
+    fn settings() -> io::Result<PathBuf> {
+        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".claude"));
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(io::Error::other(tr("Claude Code was not found on this computer")));
+        }
+        Ok(dir.join("settings.json"))
+    }
+    fn command() -> io::Result<String> {
+        let path = util::short_path(&std::env::current_exe()?).replace('\\', "/");
+        // The same line can pass through several different shells. Reject expansion characters.
+        if path.chars().any(|c| c.is_control() || "\"$\x60%!^".contains(c)) {
+            return Err(io::Error::other("Move Desktop Bar to a path without shell expansion characters."));
+        }
+        let path = if path.chars().any(|c| !c.is_alphanumeric() && !"/:._-".contains(c)) { format!("\"{path}\"") } else { path };
+        Ok(format!("{path} {FLAG}"))
+    }
+
+    fn object(path: &Path) -> io::Result<Value> {
+        let text = fs::read_to_string(path)?;
+        let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+        if value.is_object() {
+            Ok(value)
+        } else {
+            Err(io::Error::other(tr("This file cannot be read")))
+        }
+    }
+
+    // Stage in the same directory without overwriting another application's settings.tmp.
+    fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let temp = path.with_extension(format!("desktop-bar-{}.tmp", std::process::id()));
+        let mut f = fs::File::create_new(&temp)?;
+        let written = f.write_all(bytes).and_then(|()| f.sync_all());
+        drop(f);
+        let result = written.and_then(|()| fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+
+    // Save only the original statusLine, never a copy of the rest of the user's settings.
+    fn connect(path: &Path, saved: &Path, command: &str) -> io::Result<()> {
+        if saved.try_exists()? {
+            if connected(path, saved, command) {
+                return Ok(());
+            }
+            disconnect(saved)?;
+        }
+        let created = !path.try_exists()?;
+        let mut config = if created { json!({}) } else { object(path)? };
+        let mut before = json!({});
+        if let Some(line) = config.get("statusLine") {
+            before["statusLine"] = line.clone();
+        }
+        let backup = json!({"settings": path, "command": command, "before": before, "created": created});
+        config["statusLine"] = json!({"type":"command", "command":command});
+        replace(saved, &serde_json::to_vec(&backup)?)?;
+        replace(path, &serde_json::to_vec_pretty(&config)?)
+    }
+
+    fn disconnect(saved: &Path) -> io::Result<()> {
+        // No record means no opt-in. In particular uninstall need not look for Claude Code.
+        if !saved.try_exists()? {
+            return Ok(());
+        }
+        let mut backup = object(saved)?;
+        let damaged = || io::Error::other(tr("This file cannot be read"));
+        let path = PathBuf::from(backup["settings"].as_str().ok_or_else(damaged)?);
+        let command = backup["command"].as_str().ok_or_else(damaged)?;
+        let created = backup["created"].as_bool().ok_or_else(damaged)?;
+        if !path.is_absolute() || !path.ends_with("settings.json") || !command.ends_with(FLAG) || !backup["before"].is_object() {
+            return Err(damaged());
+        }
+        if path.try_exists()? {
+            let mut config = object(&path)?;
+            // The user may have installed another line or edited unrelated settings in the meantime.
+            if config["statusLine"]["command"] == command {
+                if let Some(line) = backup["before"].get_mut("statusLine") {
+                    config["statusLine"] = line.take();
+                } else {
+                    config.as_object_mut().unwrap().shift_remove("statusLine");
+                }
+                if created && config.as_object().unwrap().is_empty() {
+                    fs::remove_file(&path)?;
+                } else {
+                    replace(&path, &serde_json::to_vec_pretty(&config)?)?;
+                }
+            }
+        }
+        fs::remove_file(saved)
+    }
+
+    pub fn claude_setup() -> Result<(), String> {
+        let setup = || connect(&settings()?, &saved_line(), &command()?);
+        setup().map_err(|e| e.to_string())
+    }
+    pub fn claude_undo() -> Result<(), String> {
+        let undo = || {
+            let saved = saved_line();
+            if saved.try_exists()? {
+                disconnect(&saved)?;
+                let file = crate::jobs::claude_file();
+                if file.try_exists()? {
+                    fs::remove_file(file)?;
+                }
+            }
+            Ok::<_, io::Error>(())
+        };
+        undo().map_err(|e| e.to_string())
+    }
+    fn connected(path: &Path, saved: &Path, command: &str) -> bool {
+        let Ok(backup) = object(saved) else { return false };
+        backup["command"] == command && backup["settings"].as_str().map(Path::new) == Some(path) && object(path).is_ok_and(|v| v["statusLine"]["command"] == command)
+    }
+    pub fn claude_ready() -> bool {
+        let saved = saved_line();
+        if !saved.is_file() {
+            return false;
+        }
+        let (Ok(path), Ok(command)) = (settings(), command()) else { return false };
+        connected(&path, &saved, &command)
+    }
+
+    fn limits(input: &[u8]) -> Option<String> {
+        let data: Value = serde_json::from_slice(input).ok()?;
+        let mut limits = json!({});
+        for name in ["five_hour", "seven_day"] {
+            let w = &data["rate_limits"][name];
+            if w["used_percentage"].is_number() && w["resets_at"].is_number() {
+                limits[name] = json!({"used_percentage":w["used_percentage"], "resets_at":w["resets_at"]});
+            }
+        }
+        (!limits.as_object()?.is_empty()).then(|| json!({"rate_limits":limits}).to_string())
+    }
+
+    pub fn claude_line() {
+        if !saved_line().is_file() {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(crate::app::file("config.toml")) else { return };
+        let ai = Config::parse(&text).ai;
+        if !ai.claude || !claude_ready() {
+            return;
+        }
+        const MAX: u64 = 1 << 20;
+        let mut input = Vec::new();
+        if io::stdin().take(MAX + 1).read_to_end(&mut input).is_err() || input.len() > MAX as usize {
+            return;
+        }
+        let mut out = String::from("Claude");
+        if let Some(data) = limits(&input).filter(|_| claude_ready()) {
+            let _ = replace(&crate::jobs::claude_file(), data.as_bytes());
+            let left = if ai.count == Count::Left { " left" } else { "" };
+            if let Some(plan) = desktop_bar_core::usage::claude(&data, util::now()) {
+                for w in plan.windows {
+                    out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
+                }
+            }
+        }
+        println!("{out}");
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn limits_keep_only_the_four_numeric_fields() {
+            let expected = json!({
+                "rate_limits": {
+                    "five_hour":{"used_percentage":22.5,"resets_at":123},
+                    "seven_day":{"used_percentage":40,"resets_at":456}
+                }
+            });
+            let mut payload = expected.clone();
+            payload["session_id"] = json!("private");
+            payload["rate_limits"]["other"] = json!(1);
+            payload["rate_limits"]["five_hour"]["project"] = json!("private");
+            let clean = |v: &Value| limits(v.to_string().as_bytes()).map(|s| serde_json::from_str::<Value>(&s).unwrap());
+            assert_eq!(clean(&payload), Some(expected));
+            payload["rate_limits"]["five_hour"]["resets_at"] = json!({"note":"private"});
+            assert_eq!(clean(&payload), Some(json!({"rate_limits":{"seven_day":{"used_percentage":40,"resets_at":456}}})));
+            payload["rate_limits"]["seven_day"]["used_percentage"] = json!("private");
+            assert_eq!(clean(&payload), None);
+            assert_eq!(limits(b"malformed"), None);
+        }
+
+        #[test]
+        fn connection_restores_only_its_own_line() {
+            let dir = std::env::temp_dir().join(format!("desktop-bar-claude-test-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join("settings.json");
+            let saved = dir.join("saved.json");
+            let command = format!("C:/Apps/desktop-bar.exe {FLAG}");
+            let original = json!({"statusLine":{"type":"command","command":"previous command","padding":1},"env":{"unrelated":"private"}});
+            fs::write(&path, original.to_string()).unwrap();
+            disconnect(&saved).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), original.to_string());
+            connect(&path, &saved, &command).unwrap();
+            assert!(connected(&path, &saved, &command));
+            assert!(!fs::read_to_string(&saved).unwrap().contains("private"));
+            connect(&path, &saved, &command).unwrap();
+            let mut edited = object(&path).unwrap();
+            edited["env"]["unrelated"] = json!("later change");
+            fs::write(&path, edited.to_string()).unwrap();
+            disconnect(&saved).unwrap();
+            assert_eq!(object(&path).unwrap()["statusLine"], original["statusLine"]);
+            assert_eq!(object(&path).unwrap()["env"], edited["env"]);
+            assert!(!saved.exists());
+
+            connect(&path, &saved, &command).unwrap();
+            fs::write(&path, "broken").unwrap();
+            assert!(disconnect(&saved).is_err());
+            assert!(saved.is_file());
+            edited["statusLine"]["command"] = json!("new command");
+            fs::write(&path, edited.to_string()).unwrap();
+            assert!(!connected(&path, &saved, &command));
+            disconnect(&saved).unwrap();
+            assert_eq!(object(&path).unwrap(), edited);
+            fs::remove_file(&path).unwrap();
+            connect(&path, &saved, &command).unwrap();
+            disconnect(&saved).unwrap();
+            assert!(!path.exists());
+            fs::remove_dir(&dir).unwrap();
+        }
     }
 }
 
