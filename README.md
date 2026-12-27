@@ -35,6 +35,14 @@ Installing this version migrates an enabled startup entry. If you updated the ex
 
 Each settings folder runs one bar. Opening the shortcut again brings up settings. In a normal session, Task Manager also shows **Desktop Bar Recovery** (`desktop-bar-recovery.exe`). This small local helper waits for the bar to exit so Windows can get its taskbar back after a crash. The main executable includes the helper and verifies its contents before starting it.
 
+### Downloads
+
+Click the circular down arrow next to your apps. Drag a file or folder from the menu to another app to offer a copy. The original stays in Downloads. Click a document or media file to open it. Click the folder icon beside an item to select it in Explorer. Installers, scripts, shortcuts and unknown types are selected in Explorer when clicked.
+
+The menu shows the 100 most recent matches. Typing searches filenames throughout the top level of your Windows Downloads folder. Use **Open Downloads folder** for the complete list. The menu refreshes while open and skips partial, hidden and online-only items. It reads directory metadata locally, draws file badges from extensions and keeps no download history. Clipboard history can stay off.
+
+Drag the circle along the bar to move it. To hide it, turn off **Settings → Bar → Islands → Downloads**.
+
 ### Fullscreen apps
 
 Desktop Bar releases the screen edge for fullscreen games and videos, including borderless games that open below the top bar. The bar returns when you switch back to a normal window. On Windows 11, switching away from a borderless fullscreen game leaves the game at the monitor origin behind the new window. Other displays keep their own bars. You can open Settings on the free display while a game is running. A game dialog or a change of focus on another screen leaves the fullscreen display clear. Regular maximized windows still respect **Keep space for the bar**.

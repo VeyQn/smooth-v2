@@ -18,6 +18,24 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// A refreshed list may put a different download under a held button.
+/// The row and its reveal button have different actions even for the same path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PressTarget {
+    Label(String),
+    App(String),
+    Download { path: String, reveal: bool, draggable: bool },
+}
+
+fn press_target(act: &Act, drag: Option<&str>, label: &str) -> PressTarget {
+    match act {
+        Act::Download(path) | Act::RevealDownload(path) => PressTarget::Download { path: path.clone(), reveal: matches!(act, Act::RevealDownload(_)), draggable: drag == Some(path.as_str()) },
+        // App button labels include a live window count. Keep the stable id instead.
+        Act::App(id) if drag.is_some() => PressTarget::App(id.clone()),
+        _ => PressTarget::Label(label.to_owned()),
+    }
+}
+
 /// What the held mouse button is doing. Screens are given by their input window.
 pub enum Grab {
     None,
@@ -26,11 +44,10 @@ pub enum Grab {
         win: isize,
         slot: Slot,
         place: Place,
-        label: String,
+        target: PressTarget,
         button: Button,
         x: f32,
         y: f32,
-        drag: Option<String>,
         take: Option<u64>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
@@ -125,20 +142,30 @@ impl App {
                     self.take_out(id, scale);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
+            Grab::Press { slot, place, x: px, y: py, target, button, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
                     return;
                 }
-                match (slot, drag.clone()) {
-                    (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
+                match (slot, target) {
+                    (Slot::Pop | Slot::Bar(Island::Downloads), PressTarget::Download { path, draggable: true, .. }) if far > TAKE_DRAG => {
+                        let path = path.clone();
+                        self.let_go();
+                        self.point(n, None);
+                        win::capture(None);
+                        if self.panel() == Some(&What::Widget(Island::Downloads)) {
+                            self.take_download(path, self.screens[n].scale);
+                        }
+                    }
+                    (Slot::Bar(Island::Apps), PressTarget::App(key)) if far > APP_DRAG => {
+                        let key = key.clone();
                         let place = *place;
                         self.hide_tip();
                         self.feel(n, Slot::Bar(Island::Apps), place, None);
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), PressTarget::Label(_)) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -147,7 +174,7 @@ impl App {
                         self.grab = Grab::Island(i);
                         self.drag_island(n, i, x);
                     }
-                    (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
+                    (Slot::Pop, PressTarget::Label(_)) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
                         let Some((Act::Window(win), r)) = self.screens[n].spot(Slot::Pop, place).map(|(s, r)| (s.act.clone(), r)) else { return };
                         let home = self.screens[n].nest(&self.st).unwrap_or_default();
@@ -398,7 +425,8 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                let target = press_target(&spot.act, spot.drag.as_deref(), &spot.label);
+                Grab::Press { win: h, slot, place, target, button, x, y, take: spot.take }
             }
         };
     }
@@ -436,19 +464,13 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, drag, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, target, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                // The label includes a live window count. Compare the stable
-                // app id for a button whose count changed during the click.
-                let same = match (&drag, &spot.act) {
-                    (Some(id), Act::App(now)) => id == now,
-                    _ => spot.label == label,
-                };
-                if hit != Some((slot, Some(place))) || !same {
+                if hit != Some((slot, Some(place))) || target != press_target(&spot.act, spot.drag.as_deref(), &spot.label) {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -658,6 +680,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Widget(Island::Downloads) => Some(Field::Downloads),
             _ => None,
         }
     }
@@ -786,6 +809,7 @@ impl App {
             }
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Downloads => self.filter_downloads(),
             _ => {}
         }
     }
@@ -808,7 +832,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Downloads) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -1422,6 +1446,22 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_downloads_cannot_redirect_a_press_to_a_different_file_or_action() {
+        let first = r"C:\Downloads\a.png";
+        let next = r"C:\Downloads\b.png";
+        let row = |path: &str| press_target(&Act::Download(path.into()), Some(path), "Picture");
+        let reveal = |path: &str| press_target(&Act::RevealDownload(path.into()), None, "Show in folder");
+        assert_eq!(row(first), row(first));
+        assert_ne!(row(first), row(next));
+        assert_ne!(reveal(first), reveal(next));
+        assert_ne!(row(first), reveal(first));
+        assert!(matches!(row(first), PressTarget::Download { draggable: true, .. }));
+        assert!(matches!(reveal(first), PressTarget::Download { draggable: false, .. }));
+        assert!(matches!(press_target(&Act::Download(first.into()), Some(next), "Picture"), PressTarget::Download { draggable: false, .. }));
+        assert_eq!(press_target(&Act::App("app".into()), Some("app"), "App, 2 windows"), press_target(&Act::App("app".into()), Some("app"), "App, 3 windows"));
+    }
 
     #[test]
     fn first_alt_tab_reanchors_at_the_live_app_without_reordering_other_candidates() {

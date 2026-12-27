@@ -33,7 +33,7 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(u64, Copied),
-    /// The pointer moves with something dragged out of the stash.
+    /// The pointer moves with something dragged out of Stash or Downloads.
     Dragged,
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
@@ -49,6 +49,7 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
+    Downloads(u64, Option<os::downloads::Listing>),
     Update(u64, crate::update::Outcome),
     Limits(Box<desktop_bar_core::config::Ai>, Vec<Plan>, Found),
     /// The threads of T3 Code, if they could be read.

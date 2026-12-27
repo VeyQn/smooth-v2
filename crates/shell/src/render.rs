@@ -169,6 +169,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.alerts.shots = true;
             What::Settings(Page::Clipboard)
         }
+        "downloads" | "widget-downloads" | "downloads-empty" | "downloads-offline" | "downloads-search" => {
+            sample_downloads(st, name);
+            What::Widget(Island::Downloads)
+        }
         "about" => What::Settings(Page::About),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -264,6 +268,40 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// Rendering never reads the account's Downloads folder.
+fn sample_downloads(st: &mut State, mode: &str) {
+    let dir = r"C:\Downloads";
+    let utc = |t: i64| t + (t - os::util::to_local(t));
+    let now = st.now;
+    let samples = [
+        ("Design review.pdf", 2_735_633, 0, 16 * 60 + 18),
+        ("Coastline.png", 5_132_001, 0, 14 * 60 + 24),
+        ("Studio assets.zip", 19_672_081, 0, 11 * 60 + 5),
+        ("Field recordings", 0, 1, 20 * 60 + 12),
+        ("Rain on glass.mp3", 7_336_001, 1, 18 * 60 + 42),
+        ("Monthly expenses.xlsx", 81_000, 1, 10 * 60 + 36),
+        ("Product launch workspace with a very long name to check truncation.mov", 94_100_020, 2, 740),
+        ("Installer.exe", 4_210_225, 3, 720),
+    ];
+    let mut files: Vec<_> = samples
+        .into_iter()
+        .map(|(name, size, days, minutes)| os::downloads::Entry { name: name.into(), path: format!(r"{dir}\{name}"), size, folder: size == 0, modified: utc(Date::of(now).add(-days).at(minutes)) })
+        .collect();
+    match mode {
+        "downloads-offline" => {
+            st.downloads.failed = true;
+            return;
+        }
+        "downloads-empty" => files.clear(),
+        "downloads-search" => {
+            st.drafts.insert(Field::Downloads, TextBox::new("workspace"));
+            files.retain(|f| f.name.contains("workspace"));
+        }
+        _ => {}
+    }
+    st.downloads.listing = Some(os::downloads::Listing { dir: dir.into(), total: files.len(), files });
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -498,7 +536,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 /// A made-up day, so that every view has something to show.
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Downloads, Island::Ai, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];

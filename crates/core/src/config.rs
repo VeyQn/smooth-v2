@@ -74,6 +74,7 @@ pub enum Island {
     Status,
     Pill,
     Apps,
+    Downloads,
     Memory,
     Cpu,
     Disk,
@@ -91,6 +92,7 @@ impl Island {
         Island::Status,
         Island::Pill,
         Island::Apps,
+        Island::Downloads,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -163,6 +165,9 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// A missing version in a saved layout predates the Downloads button.
+    #[serde(default)]
+    layout_version: u32,
     pub order: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
@@ -188,6 +193,19 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn set_island(&mut self, island: Island, show: bool) {
+        if !show {
+            self.order.retain(|i| *i != island);
+        } else if !self.order.contains(&island) {
+            if island == Island::Downloads {
+                let at = self.order.iter().position(|i| *i == Island::Apps).map_or(self.order.len(), |n| n + 1);
+                self.order.insert(at, island);
+            } else {
+                self.order.push(island);
+            }
+        }
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -319,7 +337,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            layout_version: 1,
+            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -436,8 +455,16 @@ impl Config {
         self.bar.order.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
-                self.bar.order.insert(at.min(self.bar.order.len()), must);
+                let mut at = at.min(self.bar.order.len());
+                if must == Island::Apps && self.bar.order.last() == Some(&Island::ShowDesktop) {
+                    at -= 1;
+                }
+                self.bar.order.insert(at, must);
             }
+        }
+        if self.bar.layout_version == 0 {
+            self.bar.set_island(Island::Downloads, true);
+            self.bar.layout_version = 1;
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
@@ -464,6 +491,34 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn downloads_follow_apps_once_for_new_and_legacy_layouts() {
+        use Island::*;
+        assert!(Bar::default().order.windows(2).any(|pair| pair == [Apps, Downloads]));
+        assert!(!Downloads.fixed() && Island::ALL.contains(&Downloads));
+        let mut c = Config::parse("[bar]\norder = ['cpu', 'apps', 'status', 'pill', 'show-desktop']\nedge = 'top'");
+        c.repair();
+        assert_eq!(c.bar.order, [Cpu, Apps, Downloads, Status, Pill, ShowDesktop]);
+        assert_eq!(c.bar.edge, Edge::Top);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        let repaired = Config::parse("[bar]\norder = ['status', 'pill', 'show-desktop']");
+        assert_eq!(repaired.bar.order, [Status, Pill, Apps, Downloads, ShowDesktop]);
+    }
+
+    #[test]
+    fn downloads_can_stay_hidden_or_move_without_displacing_show_desktop() {
+        use Island::*;
+        let mut c = Config::parse("[bar]\norder = ['downloads', 'status', 'pill', 'apps', 'downloads', 'show-desktop']");
+        assert_eq!(c.bar.order, [Downloads, Status, Pill, Apps, ShowDesktop]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.bar.set_island(Downloads, false);
+        c.repair();
+        let mut saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(saved.bar.order, [Status, Pill, Apps, ShowDesktop]);
+        saved.bar.set_island(Downloads, true);
+        assert_eq!(saved.bar.order, [Status, Pill, Apps, Downloads, ShowDesktop]);
+    }
+
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

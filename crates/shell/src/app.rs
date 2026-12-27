@@ -43,6 +43,7 @@ pub enum Tick {
     /// Is anything covering a screen?
     Look,
     LookAgain,
+    Downloads,
     Snipping,
     Cover,
     Strip,
@@ -772,6 +773,7 @@ impl App {
                     jobs::files(&self.link, q);
                 }
             }
+            Tick::Downloads => self.refresh_downloads(),
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
@@ -1279,6 +1281,7 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
+            Msg::Downloads(id, listing) => self.downloads_ready(id, listing),
             Msg::Update(id, result) => {
                 st.updates.finish(id, result, st.cfg.general.auto_update);
                 self.dirty |= topic::VIEW;
@@ -2023,6 +2026,11 @@ impl App {
                 self.st.icons.borrow_mut().retain(|k, _| !crate::icons::search_key(k));
                 self.st.wanted.borrow_mut().retain(|k| !crate::icons::search_key(k));
             }
+            Some(What::Widget(Island::Downloads)) => {
+                self.cancel(Tick::Downloads);
+                self.st.downloads.clear();
+                self.st.drafts.remove(&Field::Downloads);
+            }
             Some(What::Switcher) => self.clear_switch(),
             Some(What::Quick(Quick::Wifi)) => self.forget_password(),
             _ => {}
@@ -2144,6 +2152,11 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            What::Widget(Island::Downloads) => {
+                self.st.drafts.insert(Field::Downloads, TextBox::default());
+                self.set_field(Some(Field::Downloads));
+                self.refresh_downloads();
             }
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),

@@ -251,6 +251,19 @@ value and restoration metadata in `claude-statusline.json`. The command writes o
 for the five-hour and seven-day usage windows to `claude.json`. Disconnect and uninstall restore the previous setting
 only if the command still belongs to Desktop Bar, preserving later edits.
 
+## Downloads
+
+The bar treats Downloads as a movable island. Older layouts gain it after Apps once. The panel uses the regular widget
+surface and scrollable body. It issues a local scan when opened, after a brief pause in typing and every four seconds
+while visible. Closing discards the listing and invalidates any pending response.
+
+The scanner resolves the Windows Downloads known folder without shell verification and checks local residency before
+enumerating it. It reads the top-level directory only, including folders. A bounded heap selects the 100 newest matching
+entries by the later of creation and modification time. Partial downloads, offline placeholders and reparse points are
+excluded. Badges come from filename extensions without asking shell extensions for previews. The drag path uses the same
+copy-only Windows data object as Stash and has no clipboard ID. An item must still belong to the current listing and
+pass the local path check before a handoff.
+
 ## Updates
 
 The updater is the only built-in network client. It defaults to on, checks about a minute after launch and repeats daily.

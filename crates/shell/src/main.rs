@@ -3,6 +3,7 @@ mod acts;
 mod alignment;
 mod app;
 mod clips;
+mod downloads;
 mod drop;
 mod guard;
 mod icons;

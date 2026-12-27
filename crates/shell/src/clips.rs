@@ -15,8 +15,8 @@ use desktop_bar_compose::Bitmap;
 use desktop_bar_core::config::Island;
 use desktop_bar_core::edit::TextBox;
 use desktop_bar_core::i18n::tr;
-use desktop_bar_core::rect;
 use desktop_bar_core::stash::{is_shot, Picture, Sort, StashItem, StashKind};
+use desktop_bar_core::Rect;
 use desktop_bar_platform::image::Pixels;
 use desktop_bar_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
@@ -33,7 +33,8 @@ pub struct Pasting {
 }
 /// On the pointer, on its way into another program.
 pub struct Taking {
-    id: u64,
+    /// Downloads have no clipboard identity and never affect a pending shot.
+    stash_id: Option<u64>,
     /// What hangs on the pointer, and how large.
     look: Rc<Bitmap>,
     pub size: (f32, f32),
@@ -398,7 +399,7 @@ impl App {
     pub fn shot_expires(&mut self) {
         let now = Instant::now();
         let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
+        let looking = self.panel() == Some(&What::Shot) || self.taking.as_ref().is_some_and(|t| t.stash_id.is_some()) || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
         if looking {
             self.st.shot = Some(Shot { until: now + LINGER, ..s });
         } else {
@@ -435,6 +436,18 @@ impl App {
 
     // Dragging it into another program.
 
+    /// Offer the original file or folder to Windows without copying it to Stash.
+    pub fn take_download(&mut self, path: String, scale: f32) {
+        if self.taking.is_some() {
+            return;
+        }
+        let Some(entry) = self.st.downloads.entry(&path).filter(|_| desktop_bar_platform::downloads::available(&path)).cloned() else {
+            self.refresh_downloads();
+            return;
+        };
+        self.begin_drag(None, Load::Files(vec![path]), None, scale, &entry.name, |ui, r| crate::views::downloads::tile(ui, &entry, r));
+    }
+
     pub fn take_out(&mut self, id: u64, scale: f32) {
         if !self.st.cfg.feeds.clipboard || self.taking.is_some() {
             return;
@@ -449,14 +462,18 @@ impl App {
             StashKind::Files(f) => Load::Files(f.clone()),
             StashKind::Image(p) => Load::Picture(p.clone()),
         };
-        // What hangs on the pointer: the picture, or a scrap with the text or the name on it.
         let face = item.face().and_then(|p| [BIG, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
+        self.begin_drag(Some(id), load, face, scale, &clips::title(&item), |ui, r| clips::tile(ui, &item, r, 9.0));
+    }
+
+    /// What hangs on the pointer: the picture, or a scrap with the text or the name on it.
+    fn begin_drag(&mut self, stash_id: Option<u64>, load: Load, face: Option<Rc<Bitmap>>, scale: f32, title: &str, tile: impl FnOnce(&Ui, Rect)) {
         let (w, h) = match &face {
             Some(b) => {
                 let k = (200.0 / b.w as f32).min(150.0 / b.h as f32).min(1.0);
                 ((b.w as f32 * k).max(24.0), (b.h as f32 * k).max(24.0))
             }
-            None => ((self.gfx.shared.measure(&clips::title(&item), 13.0, 400, None).0 + 62.0).clamp(90.0, 280.0), 44.0),
+            None => ((self.gfx.shared.measure(title, 13.0, 400, None).0 + 62.0).clamp(90.0, 280.0), 44.0),
         };
         let (pw, ph) = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
         let (st, monitor) = (&self.st, self.st.monitor);
@@ -472,9 +489,9 @@ impl App {
                     let c = ui.c;
                     ui.p.fill(a, 13.0, if c.dark { desktop_bar_core::color::rgb(0x26262b) } else { desktop_bar_core::color::rgb(0xf6f6f8) });
                     let mut r = a.inset(7.0, 7.0);
-                    clips::tile(&ui, &item, r.cut_left(30.0), 9.0);
+                    tile(&ui, r.cut_left(30.0));
                     r.cut_left(9.0);
-                    ui.text(&clips::title(&item), rect(r.x, r.y, r.w, r.h), 13.0, 400, c.text);
+                    ui.text(title, r, 13.0, 400, c.text);
                     ui.out = Default::default();
                 }
             }
@@ -484,12 +501,12 @@ impl App {
         // Back to the program the user came from, which is often where it goes.
         self.close(true);
         // It is on the pointer now, and no longer in the pill.
-        if let Some(s) = self.st.shot.as_mut().filter(|s| s.id == id) {
+        if let Some(s) = self.st.shot.as_mut().filter(|s| Some(s.id) == stash_id) {
             s.away = true;
             self.stop_flight();
             self.dirty |= topic::PILL;
         }
-        self.taking = Some(Taking { id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
+        self.taking = Some(Taking { stash_id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
         self.aside();
         self.hang();
         if self.run.hands_off || !take::start(&self.link, load) {
@@ -533,7 +550,7 @@ impl App {
     pub fn taken(&mut self, yes: bool) {
         let Some(t) = self.taking.take() else { return };
         self.cancel(Tick::Level);
-        let shot = self.st.shot.filter(|s| s.id == t.id);
+        let shot = self.st.shot.filter(|s| Some(s.id) == t.stash_id);
         // A screenshot nobody wanted returns to the pill.
         let back = t.face.filter(|_| shot.is_some() && !yes && !self.motion.flight().is_zero());
         for s in &mut self.screens {

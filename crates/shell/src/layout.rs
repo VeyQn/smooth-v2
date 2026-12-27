@@ -129,6 +129,24 @@ mod tests {
         Gfx::fonts().unwrap()
     }
     #[test]
+    fn downloads_has_a_round_hit_target_and_its_panel_stays_on_screen() {
+        let sh = shared();
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (960.0, 540.0)] {
+            let (mut ctx, mut st) = screen(w, h);
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                let row = islands(&st, &sh, &mut ctx, None);
+                let (_, button) = row.iter().find(|(kind, _)| *kind == Island::Downloads).unwrap();
+                assert_eq!((button.w, button.h), (bar::H, bar::H));
+                let size = crate::views::downloads::size(ctx);
+                let menu = above(&st, ctx, *button, size, GAP);
+                assert!(menu.x >= 0.0 && menu.y >= 0.0 && menu.right() <= w && menu.bottom() <= h);
+                assert!(menu.y >= button.bottom() || menu.bottom() <= button.y);
+            }
+        }
+    }
+
+    #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);

@@ -187,6 +187,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Tray => tr("Tray icons"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
+        Island::Downloads => tr("Downloads"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -202,7 +203,7 @@ pub fn island_name(i: Island) -> &'static str {
 fn island_toggle(l: &mut List, i: Island) {
     let on = l.ui.st.cfg.bar.order.contains(&i);
     let sub = if i == Island::ScreenTime { tr("Records time spent in each app on this PC.") } else { "" };
-    l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+    l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| c.bar.set_island(i, !on))));
 }
 
 fn notifications(l: &mut List) {

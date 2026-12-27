@@ -1,4 +1,4 @@
-//! Dragging something from the stash into another program. Windows runs such a drag in a loop of its
+//! Dragging something from Stash or Downloads into another program. Windows runs such a drag in a loop of its
 //! own until the button is let go. That happens on another thread, so that ours goes on living and
 //! can move the picture: Windows itself draws one only over programs that ask for it.
 use crate::jobs::{Link, Msg};

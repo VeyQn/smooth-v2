@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.7
+
+Modified on 2026-12-27 from version 0.9.6.
+
+- Add a circular Downloads button after the apps. Drag it along the bar to move it or switch it off under **Settings → Bar → Islands**.
+- Browse recent local downloads grouped by day. Search the full folder by filename, drag a copy into another app, or select an item in Explorer.
+- Read names and metadata only while the panel is open. Skip unfinished downloads, hidden files and online-only items. Keep executable and shortcut clicks in Explorer.
+
 ## 0.9.6
 
 Modified on 2026-12-27 from version 0.9.5.

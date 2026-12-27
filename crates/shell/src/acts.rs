@@ -410,6 +410,10 @@ impl App {
                 }
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::RefreshDownloads => self.refresh_downloads(),
+            Act::OpenDownloads => self.open_downloads_folder(),
+            Act::Download(path) => self.open_download(path, false),
+            Act::RevealDownload(path) => self.open_download(path, true),
             Act::CheckUpdates => self.check_updates(),
             Act::InstallUpdate => {
                 self.st.updates.approve();
@@ -570,6 +574,11 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::Downloads => {
+                if let Some(first) = self.st.downloads.files().first() {
+                    self.open_download(first.path.clone(), false);
+                }
+            }
             Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

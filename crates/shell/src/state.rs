@@ -99,6 +99,7 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    Downloads,
     Todo,
     Agenda,
     Timer,
@@ -217,6 +218,10 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Set(Change),
+    Download(String),
+    RevealDownload(String),
+    OpenDownloads,
+    RefreshDownloads,
     CheckUpdates,
     InstallUpdate,
     Autostart(bool),
@@ -396,6 +401,7 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub updates: crate::update::Updates,
+    pub downloads: crate::downloads::Downloads,
 }
 
 impl State {
@@ -475,6 +481,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             updates: Default::default(),
+            downloads: Default::default(),
         }
     }
     pub fn today(&self) -> Date {
