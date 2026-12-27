@@ -29,6 +29,10 @@ Click an app to bring it forward. Clicking its icon again cycles its windows, or
 
 ### Startup and Task Manager
 
+**Start with Windows** uses a visible sign-in task for your Windows account. It runs with normal permissions, including on battery power, with no added delay. The task appears in Task Scheduler under **Desktop Bar - Sign-in**. Turn off **Start with Windows** in the bar's settings to remove it. If Windows blocks task registration, the bar uses the standard startup list.
+
+Installing this version migrates an enabled startup entry. If you updated the executable in place, switching **Start with Windows** off and back on selects the new method. The bar can appear while Explorer starts and takes over the Windows taskbar once it is ready.
+
 Each settings folder runs one bar. Opening the shortcut again brings up settings. In a normal session, Task Manager also shows **Desktop Bar Recovery** (`desktop-bar-recovery.exe`). This small local helper waits for the bar to exit so Windows can get its taskbar back after a crash. The main executable includes the helper and verifies its contents before starting it.
 
 ### Fullscreen apps
@@ -73,7 +77,7 @@ For a new Wi-Fi connection, Desktop Bar uses a temporary Windows profile and cle
 
 ### Automatic updates
 
-Updates are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about a minute after launch and then daily. A newer release must have a `vX.Y.Z` tag and a `desktop-bar.exe` asset. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version before installing it on exit. The new version runs the next time you start the bar. The previous executable stays alongside it as `desktop-bar.previous.exe`.
+Updates are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about a minute after launch and then daily. A newer release must have a `vX.Y.Z` tag and a `desktop-bar.exe` asset. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version before installing it on exit. The new version runs the next time you start the bar. The previous executable stays alongside it as `desktop-bar.previous.exe`. Pushing commits to a branch does not send an update to installed copies.
 
 GitHub receives a normal HTTPS request including your IP address. Desktop Bar sends no clipboard contents, search terms, settings or usage history. Links on the **About** page open the fork in your browser only when selected.
 

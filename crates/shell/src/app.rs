@@ -194,6 +194,21 @@ pub struct Run {
     pub screens: u32,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ExplorerChange {
+    Wait,
+    Check,
+    Attach(taskbar::ExplorerId),
+}
+
+fn explorer_change(previous: Option<taskbar::ExplorerId>, primary: Option<taskbar::ExplorerId>) -> ExplorerChange {
+    match primary {
+        None => ExplorerChange::Wait,
+        Some(id) if previous == Some(id) => ExplorerChange::Check,
+        Some(id) => ExplorerChange::Attach(id),
+    }
+}
+
 pub struct App {
     pub gfx: Rc<Gfx>,
     pub st: State,
@@ -239,6 +254,8 @@ pub struct App {
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
     // The world outside.
+    /// The real primary taskbar we have handed off from, if it is ready.
+    explorer: Option<taskbar::ExplorerId>,
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     /// Hold the existing work area across a launcher's transient full-sized frame.
@@ -325,7 +342,6 @@ impl App {
         }
         st.battery = power::battery();
         st.claude_ready = st.cfg.ai.claude && crate::install::claude_ready();
-        st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(st.cfg.home.media, link.post(Msg::Track), link.post(Msg::Players)),
@@ -371,6 +387,7 @@ impl App {
             passing: None,
             active: false,
             tray_menu: None,
+            explorer: None,
             covered: vec![],
             strip_grace: HashMap::new(),
             aligned: None,
@@ -710,11 +727,7 @@ impl App {
                 self.after(Tick::Look, 2000);
             }
             Tick::Strip => self.check_strips(),
-            Tick::Cover => {
-                if !self.run.trial && !self.screens.is_empty() {
-                    taskbar::cover_again();
-                }
-            }
+            Tick::Cover => self.cover_explorer(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -872,17 +885,8 @@ impl App {
                     self.refresh_power();
                 }
             }
-            Ev::Explorer => {
-                // A new taskbar knows nothing about the old one, nor about our strips.
-                if !self.run.trial {
-                    taskbar::cover_again();
-                }
-                for s in &mut self.screens {
-                    s.forget_strip();
-                }
-                self.reserve();
-                self.after(Tick::Cover, 1500);
-            }
+            // TaskbarCreated reaches the host and every overlay. Coalesce them.
+            Ev::Explorer => self.after(Tick::Cover, 0),
             Ev::Strip => self.check_strips(),
             Ev::Ending => {
                 self.screen_time();
@@ -1133,9 +1137,13 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
-                    taskbar::cover();
-                    self.after(Tick::Cover, 300);
+                if !self.run.trial && st.cfg.general.replace_taskbar && !self.screens.is_empty() {
+                    if self.explorer.is_some() {
+                        taskbar::cover();
+                        self.after(Tick::Cover, 300);
+                    } else {
+                        self.after(Tick::Cover, 0);
+                    }
                 }
             }
             Msg::Stats(s, top) => {
@@ -1416,6 +1424,7 @@ impl App {
                 // Give all screens back to Explorer until a retry succeeds.
                 self.screens.clear();
                 self.game = false;
+                self.explorer = None;
                 self.cancel(Tick::Cover);
                 keys::stop();
                 tray::stop();
@@ -1463,14 +1472,10 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && g.replace_taskbar {
-            taskbar::hide();
-            self.reserve();
-            self.after(Tick::Cover, 500);
-            // Hide Explorer and register the new work area in the same queue
-            // before letting the tray host or a launch observe the transition.
-            taskbar::finish(Duration::from_millis(300));
-            tray::start(self.link.post(Msg::Tray));
+            self.cover_explorer();
         } else {
+            self.explorer = None;
+            self.cancel(Tick::Cover);
             self.reserve();
             if on {
                 tray::stop();
@@ -1479,8 +1484,44 @@ impl App {
             }
         }
     }
+    /// Paint and accept input immediately at sign-in. Our own Shell_TrayWnd
+    /// must wait until Explorer has created its primary taskbar.
+    fn cover_explorer(&mut self) {
+        if self.run.trial || !self.st.cfg.general.replace_taskbar || self.screens.is_empty() {
+            return;
+        }
+        match explorer_change(self.explorer, taskbar::primary()) {
+            ExplorerChange::Wait => self.after(Tick::Cover, 250),
+            ExplorerChange::Check => {
+                // Our tray broadcasts TaskbarCreated too. Check for a lost
+                // work area without dropping a healthy registration.
+                taskbar::cover_again();
+                self.check_strips();
+            }
+            ExplorerChange::Attach(id) => {
+                if self.explorer.replace(id).is_some() {
+                    for s in &mut self.screens {
+                        s.forget_strip();
+                    }
+                } else if self.apps_at.is_some() {
+                    // The first AppsFolder scan may have preceded Explorer.
+                    self.after(Tick::Apps, 500);
+                }
+                taskbar::hide(id);
+                self.reserve();
+                self.after(Tick::Cover, 500);
+                // Hide Explorer and register the work area in queue order
+                // before the tray host starts forwarding AppBar messages.
+                taskbar::finish(Duration::from_millis(300));
+                tray::start(self.link.post(Msg::Tray));
+            }
+        }
+    }
     /// Only a persistent, replacement bar requests an Explorer work area.
     fn reserves_space(&self) -> bool {
+        self.explorer.is_some() && self.wants_space()
+    }
+    fn wants_space(&self) -> bool {
         let c = &self.st.cfg;
         c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial
     }
@@ -1665,7 +1706,8 @@ impl App {
         let mut covered: Vec<isize> = vec![];
         let mut front_full = false;
         let mut displaced = None;
-        let reserve = self.reserves_space();
+        // Check displaced games even before the first Explorer handoff.
+        let reserve = self.wants_space();
         self.reached.clear();
         for s in &self.screens {
             let exposed = |h| !self.lister.behind_desktop(h, &s.m);
@@ -2005,6 +2047,8 @@ impl App {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
+            // Keep scheduler queries off the critical path at sign-in.
+            What::Welcome(_) => self.st.autostart = crate::install::autostart(),
             What::Settings(_) => {
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font)] {
@@ -2646,6 +2690,19 @@ mod tests {
         assert_eq!(strip_deadline(first, Some(first), true, false), None);
         assert_eq!(strip_deadline(now, None, true, true), None);
         assert_eq!(strip_deadline(now, None, false, false), None);
+    }
+    #[test]
+    fn sign_in_can_precede_explorer_and_repeated_broadcasts_keep_the_work_area() {
+        let bar = (72, 1432);
+        assert_eq!(explorer_change(None, None), ExplorerChange::Wait);
+        assert_eq!(explorer_change(None, Some(bar)), ExplorerChange::Attach(bar));
+        assert_eq!(explorer_change(Some(bar), Some(bar)), ExplorerChange::Check);
+        assert_eq!(explorer_change(Some(bar), None), ExplorerChange::Wait);
+        // Either a recreated taskbar or a restarted process needs a new registration.
+        for next in [(85, bar.1), (bar.0, 2492)] {
+            assert_eq!(explorer_change(Some(bar), Some(next)), ExplorerChange::Attach(next));
+            assert_eq!(explorer_change(Some(next), Some(next)), ExplorerChange::Check);
+        }
     }
     #[test]
     fn fullscreen_correction_matches_the_scaled_appbar() {

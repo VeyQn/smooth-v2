@@ -14,6 +14,7 @@ mod pick;
 mod private_store;
 mod render;
 mod search;
+mod signin;
 mod state;
 mod surface;
 mod switch_order;
@@ -58,11 +59,11 @@ fn main() {
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // Commands that just talk to another instance need no theme or language setup.
-    if !matches!(first, "" | "--try" | "--recover" | "--quit" | "--restore" | "--version" | "--desktop-bar-claude") {
+    if !matches!(first, "" | "--try" | signin::ARG | "--recover" | "--quit" | "--restore" | "--version" | "--desktop-bar-claude") {
         desktop_bar_core::i18n::set_language(util::system_look().language);
     }
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" | signin::ARG => run(first),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -89,9 +90,14 @@ fn main() {
     }
 }
 
-fn run(trial: bool) {
+fn run(mode: &str) {
+    let trial = mode == "--try";
     let since = Instant::now();
     while !guard::alone() {
+        // A sign-in notification after a manual start must never open Settings.
+        if mode == signin::ARG {
+            return;
+        }
         // A running host acknowledges the request as soon as it queues it.
         // Only retry across the brief gap while a host starts or retires.
         if win::call(win::Call::Show).is_some() || since.elapsed() >= Duration::from_secs(5) {

@@ -19,23 +19,31 @@ fn note() -> PathBuf {
     data_dir().join("taskbar.txt")
 }
 
-/// Explorer's taskbars. The tray host of this app has the same class name and must not be touched.
-pub fn explorer_bars() -> Vec<HWND> {
-    let mut out = vec![];
-    unsafe {
-        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
-            let mut after = None;
-            while let Ok(h) = FindWindowExW(None, after, class, None) {
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
-                if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
-                    out.push(h);
-                }
-                after = Some(h);
+/// The tray host of this app has the same class name and must not be touched.
+fn explorer_windows(class: PCWSTR) -> impl Iterator<Item = (HWND, u32)> {
+    let mut after = None;
+    std::iter::from_fn(move || unsafe {
+        while let Ok(h) = FindWindowExW(None, after, class, None) {
+            after = Some(h);
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
+                return Some((h, pid));
             }
         }
-    }
-    out
+        None
+    })
+}
+
+pub fn explorer_bars() -> Vec<HWND> {
+    [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")].into_iter().flat_map(explorer_windows).map(|(h, _)| h).collect()
+}
+
+/// A secondary taskbar can exist before the primary is available at sign-in.
+/// Include the owner in case the handle is recycled after a shell restart.
+pub type ExplorerId = (isize, u32);
+pub fn primary() -> Option<ExplorerId> {
+    explorer_windows(w!("Shell_TrayWnd")).next().map(|(h, pid)| (crate::util::id(h), pid))
 }
 
 // Commands of Explorer's taskbar. Microsoft does not document the numbers. The official ways look for the first taskbar and may find
@@ -129,8 +137,12 @@ static RETURNED: AtomicBool = AtomicBool::new(false);
 pub fn hidden() -> bool {
     note().exists()
 }
-pub fn hide() {
-    ask(|| {
+pub fn hide(expected: ExplorerId) {
+    ask(move || {
+        // A missing taskbar would make ABM_GETSTATE look like a genuine zero.
+        if primary() != Some(expected) {
+            return;
+        }
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| desktop_bar_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
             return;

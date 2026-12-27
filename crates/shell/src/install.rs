@@ -1,4 +1,5 @@
 //! Current-user installation, Start menu shortcut, startup and optional Claude Code connection.
+use crate::signin::{SignIn, ARG};
 use crate::win::{call, Call};
 use desktop_bar_core::i18n::tr;
 use desktop_bar_core::{APP, APP_ID};
@@ -20,16 +21,39 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DesktopBar";
 const EXE: &str = concat!(env!("CARGO_BIN_NAME"), ".exe");
 
-pub fn autostart() -> bool {
+fn run_enabled() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP_ID).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP_ID).is_some()
 }
+
+pub fn autostart() -> bool {
+    run_enabled() || SignIn::connect().and_then(|s| s.enabled()).unwrap_or(false)
+}
+
+fn run_fallback(exe: &Path) -> Result<()> {
+    util::reg_set_text(HKEY_CURRENT_USER, RUN, APP_ID, &format!("\"{}\" {ARG}", exe.display()))
+}
+
+fn enable_startup(exe: &Path) -> Result<()> {
+    // The previous entry stays active until registration succeeds. Some
+    // managed computers allow Run but disallow Task Scheduler registration.
+    if SignIn::connect().and_then(|s| s.enable(exe)).is_ok() {
+        util::reg_delete(HKEY_CURRENT_USER, RUN, APP_ID);
+    } else {
+        run_fallback(exe)?;
+    }
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP_ID);
+    Ok(())
+}
+
 pub fn set_autostart(on: bool) -> Result<()> {
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP_ID, &format!("\"{}\"", std::env::current_exe()?.display()))?;
-    } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP_ID);
+        return enable_startup(&std::env::current_exe()?);
     }
+    if let Ok(s) = SignIn::connect() {
+        s.remove()?;
+    }
+    util::reg_delete(HKEY_CURRENT_USER, RUN, APP_ID);
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP_ID);
     Ok(())
 }
@@ -95,9 +119,11 @@ pub fn install() -> Result<()> {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
     if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP_ID).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP_ID, &format!("\"{path}\""))?;
+        // Only migrate an enabled registration. Respect opt-outs made in Windows.
+        if autostart() {
+            enable_startup(&to)?;
+        } else if util::reg_text(HKEY_CURRENT_USER, RUN, APP_ID).is_some() {
+            run_fallback(&to)?;
         }
         Command::new(&to).spawn()?;
     }
@@ -116,6 +142,8 @@ pub fn uninstall() -> Result<()> {
     stop()?;
     taskbar::restore();
     crate::guard::cleanup();
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    set_autostart(false)?;
     // Keep both the executable and the saved line if restoration needs attention.
     claude_undo().map_err(|e| Error::new(E_FAIL, e))?;
     if this_copy {
@@ -127,7 +155,6 @@ pub fn uninstall() -> Result<()> {
         }
         let _ = std::fs::remove_dir(&home);
     }
-    set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // Never remove a portable profile or Explorer's pending recovery record.

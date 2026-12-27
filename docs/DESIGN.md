@@ -129,6 +129,10 @@ cancels the pending handoff. Windows ultimately controls which applications may 
 
 ## Taskbar
 
+At sign-in, a logon trigger scoped to the current user starts the installed executable with `--startup`. It uses the interactive token with normal privileges, no delay and no execution time limit. A repeat request exits quietly. The installer registers the task before removing a previously enabled Run entry. Settings and the welcome screen query the scheduler only when needed.
+
+The UI can start before Explorer. Wait for the primary taskbar owned by Explorer before saving state, registering the work area or creating the tray host. A taskbar notification wakes the handoff immediately. A 250 ms timer retries if no notification arrives. Compare both the window handle and process ID to tell an Explorer restart from another notification for the same taskbar.
+
 1. `hide` writes the current state of the taskbar to `taskbar.txt`, then sets it to hide itself and hides its windows. While the file
    exists there is something to put back.
 2. The build embeds a small `desktop-bar-recovery.exe`. During startup the shell checks its local copy against the embedded bytes and starts it while setting up graphics.

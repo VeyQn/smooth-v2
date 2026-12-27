@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.3
+
+Modified on 2026-12-27 from version 0.9.2.
+
+- Start Desktop Bar at Windows sign-in with a per-user logon task and no added delay. Keep the standard Windows startup entry as a fallback when task registration is unavailable.
+- Keep **Start with Windows** in control of sign-in. Migrate an enabled startup entry during installation and respect disabled entries. A duplicate startup request leaves the running bar alone.
+- Show the bar while Explorer starts. Wait for the real taskbar before replacing it, and preserve the reserved space when Windows repeats its startup notification.
+
 ## 0.9.2
 
 Modified on 2026-12-27 from version 0.9.1.
