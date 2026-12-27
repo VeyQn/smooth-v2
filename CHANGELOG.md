@@ -1,5 +1,11 @@
 # Changes
 
+## 0.8.2
+
+Modified on 2026-12-27 from version 0.8.1.
+
+- Preserve the previous window when a third app briefly takes focus while Alt+Tab is held. Activating that third app normally still moves it to the front of the list.
+
 ## 0.8.1
 
 Modified on 2026-12-27 from version 0.8.0.

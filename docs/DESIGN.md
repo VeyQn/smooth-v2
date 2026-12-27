@@ -79,7 +79,7 @@ Only the seven levels reach the UI, about 30 times a second. The audio stays in 
 ## Window identity
 
 The window list retains Windows stacking order for coverage and app clicks. The Alt+Tab picker keeps a separate
-list of recently active window handles and process IDs in memory. It freezes the order during a gesture and drops
+list of recently active window handles and process IDs in memory. It freezes the list and ignores transient focus changes during a gesture. It drops
 closed or recycled windows. Startup falls back to ordinary windows before untouched topmost windows.
 
 Task grouping prefers exact app IDs and profile shortcuts. Unpinned numbered browser profiles and hosted apps can

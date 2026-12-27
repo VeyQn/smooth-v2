@@ -16,6 +16,11 @@ impl SwitchOrder {
     /// Only actual foreground changes promote a window. Drawing a preview,
     /// appearing above another window, or requesting focus does not count.
     pub fn activated(&mut self, window: Window) {
+        // A transient focus change during a chord must not rewrite the next
+        // Alt+Tab. The shell ends the chord before activating the chosen app.
+        if !self.session.is_empty() {
+            return;
+        }
         if self.recent.first() != Some(&window) {
             self.recent.retain(|w| w.0 != window.0);
             self.recent.insert(0, window);
@@ -89,14 +94,38 @@ mod tests {
         let mut order = SwitchOrder::default();
         order.activated(APP);
         assert_eq!(order.begin(STACK.into_iter(), false), [3, 2, 1]);
+        order.end();
         order.activated(BROWSER);
         assert_eq!(order.begin(STACK.into_iter(), false), [2, 3, 1]);
+        order.end();
         order.activated(FLOATING);
         order.activated(APP);
         assert_eq!(order.begin(STACK.into_iter(), false), [3, 1, 2]);
+        order.end();
         order.activated(BROWSER);
         order.activated(APP);
         assert_eq!(order.begin(STACK.into_iter(), false), [3, 2, 1]);
+        order.end();
+    }
+
+    #[test]
+    fn briefly_focusing_a_normal_preview_during_alt_tab_keeps_the_previous_app_second() {
+        let mut order = SwitchOrder::default();
+        let preview = (4, 300);
+        let stack = [(preview, false), (APP, false), (BROWSER, false)];
+        order.activated(BROWSER);
+        order.activated(APP);
+        assert_eq!(order.begin(stack.into_iter(), false), [3, 2, 4]);
+        // A third-party window takes focus between Tab down and Alt up.
+        order.activated(preview);
+        order.end();
+        order.activated(BROWSER);
+        assert_eq!(order.begin(stack.into_iter(), false), [2, 3, 4]);
+        order.end();
+        // Using the preview normally should still make it the previous app.
+        order.activated(preview);
+        order.activated(BROWSER);
+        assert_eq!(order.begin(stack.into_iter(), false), [2, 4, 3]);
     }
 
     #[test]
