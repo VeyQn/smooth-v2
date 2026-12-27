@@ -60,8 +60,20 @@ jobs:
           path: out
       - run: sha256sum --check --strict SHA256SUMS.txt
         working-directory: out
+      # Publishing a draft can create the tag and trigger this workflow.
+      # Keep the build checks, but leave that release and its assets alone.
+      - name: Check for an existing release
+        id: existing
+        run: |
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Keeping the existing release for $TAG."
+          fi
       - name: Attest build provenance
+        if: steps.existing.outputs.found != 'true'
         uses: actions/attest@v4
         with:
           subject-path: out/desktop-bar.exe
-      - run: gh release create "$TAG" out/desktop-bar.exe out/SHA256SUMS.txt --verify-tag --title "Desktop Bar ${TAG#v}" --notes-file out/notes.md
+      - name: Publish a new release
+        if: steps.existing.outputs.found != 'true'
+        run: gh release create "$TAG" out/desktop-bar.exe out/SHA256SUMS.txt --verify-tag --title "Desktop Bar ${TAG#v}" --notes-file out/notes.md
