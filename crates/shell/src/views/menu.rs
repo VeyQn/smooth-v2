@@ -2,11 +2,10 @@
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::painter::Shared;
-use smooth_core::i18n::tr;
-use smooth_core::rect;
-use smooth_core::removal::{self, Remove};
-use smooth_core::stash::StashKind;
+use desktop_bar_compose::painter::Shared;
+use desktop_bar_core::i18n::tr;
+use desktop_bar_core::rect;
+use desktop_bar_core::removal::{self, Remove};
 
 struct Item {
     glyph: char,
@@ -60,7 +59,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
-                if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
+                if !id.eq_ignore_ascii_case(desktop_bar_core::tasks::EXPLORER) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
                 }
             }
@@ -88,9 +87,6 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Bar => {
             let mut v = vec![];
-            if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
-            }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
@@ -106,11 +102,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {
                 let chosen = code.to_string();
-                let act = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.general.language = chosen.clone()));
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut desktop_bar_core::config::Config| c.general.language = chosen.clone()));
                 i(if now == code { g::CHECK } else { NONE }, label, act)
             };
-            let mut v = vec![line(smooth_core::i18n::AUTO, tr("Auto"))];
-            v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
+            let mut v = vec![line(desktop_bar_core::i18n::AUTO, tr("Auto"))];
+            v.extend(desktop_bar_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
         Menu::Power => vec![
@@ -128,33 +124,6 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 rows.push(bad(g::STOP, tr("End task"), Act::EndProcess(*pid)));
             }
             rows
-        }
-        Menu::Stash(id) => {
-            let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
-            let mut v = vec![
-                i(g::PASTE, tr("Paste"), Act::Paste(*id)),
-                i(g::COPY, tr("Copy"), Act::StashCopy(*id)),
-                i(if x.pinned { g::UNPIN } else { g::PIN }, if x.pinned { tr("Unpin") } else { tr("Keep") }, Act::StashPin(*id)),
-                None,
-            ];
-            match &x.kind {
-                StashKind::Files(f) => {
-                    if let Some(f) = f.first() {
-                        v.push(i(g::WINDOW, tr("Open"), Act::Url(f.clone())));
-                        v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())));
-                    }
-                }
-                StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
-                StashKind::Image(p) => {
-                    v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
-                }
-                _ => {}
-            }
-            if v.last().is_some_and(|l| l.is_some()) {
-                v.push(None);
-            }
-            v.push(bad(g::DELETE, tr("Delete"), Act::StashDelete(*id)));
-            v
         }
     }
 }

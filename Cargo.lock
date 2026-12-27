@@ -3,6 +3,63 @@
 version = 4
 
 [[package]]
+name = "desktop-bar-compose"
+version = "0.7.0"
+dependencies = [
+ "desktop-bar-motion",
+ "desktop-bar-shapes",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
+name = "desktop-bar-core"
+version = "0.7.0"
+dependencies = [
+ "desktop-bar-shapes",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "desktop-bar-motion"
+version = "0.7.0"
+
+[[package]]
+name = "desktop-bar-platform"
+version = "0.7.0"
+dependencies = [
+ "desktop-bar-core",
+ "windows",
+ "windows-collections",
+ "windows-core",
+]
+
+[[package]]
+name = "desktop-bar-shapes"
+version = "0.7.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "desktop-bar-shell"
+version = "0.7.0"
+dependencies = [
+ "desktop-bar-compose",
+ "desktop-bar-core",
+ "desktop-bar-motion",
+ "desktop-bar-platform",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+ "winresource",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -112,63 +169,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "smooth-compose"
-version = "0.6.0"
-dependencies = [
- "smooth-motion",
- "smooth-shapes",
- "windows",
- "windows-core",
- "windows-numerics",
-]
-
-[[package]]
-name = "smooth-core"
-version = "0.6.0"
-dependencies = [
- "serde",
- "serde_json",
- "smooth-shapes",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "smooth-motion"
-version = "0.6.0"
-
-[[package]]
-name = "smooth-platform"
-version = "0.6.0"
-dependencies = [
- "smooth-core",
- "windows",
- "windows-collections",
- "windows-core",
-]
-
-[[package]]
-name = "smooth-shapes"
-version = "0.6.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "smooth-shell"
-version = "0.6.0"
-dependencies = [
- "serde_json",
- "smooth-compose",
- "smooth-core",
- "smooth-motion",
- "smooth-platform",
- "windows",
- "windows-core",
- "windows-numerics",
- "winresource",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::i18n::tr;
-use smooth_core::{rect, Rect};
+use desktop_bar_core::i18n::tr;
+use desktop_bar_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
@@ -21,7 +21,7 @@ pub fn pinned(st: &State) -> Vec<String> {
     }
 }
 /// The apps listed below the pins.
-fn listed(st: &State) -> &[smooth_platform::apps::App] {
+fn listed(st: &State) -> &[desktop_bar_platform::apps::App] {
     if st.cfg.search.all_apps {
         &st.apps
     } else {
@@ -40,38 +40,33 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
-    let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
-    // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
+    // Keep at least the beginning of the app list in view.
     let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
+    let list = 30.0 + pins * TILE + apps;
     (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     let mut a = ui.p.area().inset(PAD, PAD);
     let top = a.cut_top(48.0);
-    ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    let hint = match (st.cfg.search.files, st.cfg.search.web) {
+        (true, true) => tr("Search apps, files and the web"),
+        (true, false) => tr("Search apps and files"),
+        (false, true) => tr("Search apps and the web"),
+        (false, false) => tr("Search apps"),
+    };
+    ui.field(top, Field::Search, hint, Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
     if searching(st) {
         return results(ui, a);
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
-    let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
-        + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
-        + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
+    let list = 30.0 + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
     ui.out.body = Some((a, list));
 
-    let me = foot.cut_left(260.0);
-    let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
-    ui.p.fill(pic, 15.0, c.accent);
-    let name = if st.user.is_empty() { &st.cfg.general.name } else { &st.user };
-    let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
-    ui.center(&initial, pic, 13.5, 600, c.on_accent);
-    ui.text(name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);
-    ui.spot(me.inset(-4.0, 1.0), tr("Account settings"), 16.0, Act::Url("ms-settings:yourinfo".into()));
+    ui.button(foot.cut_left(164.0).inset(0.0, 2.0), Some(g::SETTINGS), tr("Settings"), Kind::Quiet, Act::Open(What::Settings(Page::General)));
     for (gl, l, act) in [
         // Behind a menu, so that no single click turns the computer off.
         (g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
@@ -82,14 +77,6 @@ pub fn draw(ui: &mut Ui) {
         ui.icon_button(b.center(36.0, 36.0), gl, l, act).tip = Some(l.into());
     }
 }
-fn recent(st: &State) -> usize {
-    if st.cfg.search.recent {
-        st.recent.len().min(6)
-    } else {
-        0
-    }
-}
-
 fn tile(ui: &mut Ui, r: Rect, id: &str) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
@@ -110,19 +97,6 @@ pub fn body(ui: &mut Ui) {
     for row in pins.chunks(COLS) {
         for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
             tile(ui, r, id);
-        }
-    }
-    if recent(st) > 0 {
-        ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-        for row in st.recent[..recent(st)].chunks(2) {
-            for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
-                r = r.inset(2.0, 2.0);
-                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
-                r.cut_left(8.0);
-                ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
-                r.cut_left(10.0);
-                ui.text(name, r, 12.5, 400, c.text);
-            }
         }
     }
     // The list takes a moment after the start.
@@ -169,7 +143,11 @@ fn results(ui: &mut Ui, mut a: Rect) {
             _ => Act::None,
         };
         let mut r = q.inset(10.0, 0.0);
-        ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
+        let pic = r.cut_left(30.0).center(28.0, 28.0);
+        match &h.icon {
+            IconRef::File(p) => ui.picture(&IconRef::File(format!("file:{p}")), pic),
+            icon => ui.picture(icon, pic),
+        }
         r.cut_left(12.0);
         let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
         ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);

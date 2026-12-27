@@ -3,14 +3,14 @@
 use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
-use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
-use smooth_compose::play;
-use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
-use smooth_core::color::Color;
-use smooth_core::config::Edge;
-use smooth_core::{rect, Rect};
-use smooth_motion::{Motion, Spring};
+use desktop_bar_compose::glass::{fade, go, scale, zoom};
+use desktop_bar_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use desktop_bar_compose::play;
+use desktop_bar_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
+use desktop_bar_core::color::Color;
+use desktop_bar_core::config::Edge;
+use desktop_bar_core::{rect, Rect};
+use desktop_bar_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -85,7 +85,7 @@ impl Body {
         let hover = Frame::new(cx.gfx, (a.w, total * k), 0.0, cx.st.pal.glow)?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
         let thumb = c.CreateSpriteVisual()?;
-        thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
+        thumb.SetBrush(&c.CreateColorBrushWithColor(desktop_bar_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
@@ -202,7 +202,7 @@ impl Body {
         for (t, v) in [(0.1, 1.0), (0.6, 1.0), (1.0, 0.0)] {
             a.InsertKeyFrame(t, v)?;
         }
-        a.SetDuration(smooth_compose::glass::span(Duration::from_millis(900)))?;
+        a.SetDuration(desktop_bar_compose::glass::span(Duration::from_millis(900)))?;
         self.thumb.StartAnimation(h!("Opacity"), &a)
     }
     /// Begin where the page before this one had got to.
@@ -559,19 +559,6 @@ impl Page {
             Poke::Dip => play::dip(&v, 7.0 * up, cx.motion.bounce()),
         }
     }
-    /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
-    pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
-        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
-        for l in self.sprites.values().filter(|l| l.sprite.magnify) {
-            let Some((_, p)) = &l.pic else { continue };
-            let far = (l.sprite.r.cx() - x).abs();
-            let after = after + cx.motion.wave(far * 2.2);
-            let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
-            go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
-            scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
-        }
-        Ok(())
-    }
     /// The mark lies on its side while Start is open.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
         if std::mem::replace(&mut self.turned, on) == on {
@@ -797,6 +784,7 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
+        glass.show_shadow(!matches!(what, What::Island(_)))?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -813,6 +801,9 @@ impl Surface {
         let other = self.what != *what;
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
+        }
+        if other {
+            self.glass.show_shadow(!matches!(what, What::Island(_)))?;
         }
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);

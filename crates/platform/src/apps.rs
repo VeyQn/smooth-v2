@@ -2,8 +2,8 @@
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
-use smooth_core::removal::{self, Entries, Entry, Remove};
-use smooth_core::tasks::Shortcut;
+use desktop_bar_core::removal::{self, Entries, Entry, Remove};
+use desktop_bar_core::tasks::Shortcut;
 use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -177,8 +177,19 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+/// Quoted key/value pairs in a local Steam library or installation manifest.
+fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('"');
+            let name = fields.nth(1)?;
+            let value = fields.nth(1)?;
+            name.eq_ignore_ascii_case(key).then_some(value)
+        })
+        .collect()
+}
+
 fn steam_libs() -> Vec<PathBuf> {
-    use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
     let mut libs = vec![PathBuf::from(&root)];
     if let Ok(t) = std::fs::read_to_string(PathBuf::from(&root).join("steamapps/libraryfolders.vdf")) {
@@ -190,7 +201,6 @@ fn steam_libs() -> Vec<PathBuf> {
 }
 /// Installed Steam games.
 pub fn steam() -> Vec<App> {
-    use smooth_core::feeds::vdf;
     let mut out: Vec<App> = vec![];
     for l in steam_libs() {
         for f in std::fs::read_dir(l.join("steamapps")).into_iter().flatten().flatten() {
@@ -413,40 +423,6 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
-/// Recently used documents, newest first: name and full path.
-pub fn recent(max: usize) -> Vec<(String, String)> {
-    let Some(dir) = std::env::var_os("APPDATA") else { return vec![] };
-    let dir = PathBuf::from(dir).join(r"Microsoft\Windows\Recent");
-    let mut v: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|f| f.path().extension().is_some_and(|e| e == "lnk"))
-        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
-        .collect();
-    v.sort_by_key(|x| std::cmp::Reverse(x.0));
-    let mut out: Vec<(String, String)> = vec![];
-    for (_, p) in v.into_iter().take(max * 4) {
-        if let Some(t) = link_target(&p.to_string_lossy()) {
-            let path = Path::new(&t);
-            // Do not wake a sleeping network share just to list it.
-            if !t.starts_with("\\\\") && path.is_file() && !out.iter().any(|o| o.1 == t) {
-                out.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), t));
-            }
-        }
-        if out.len() == max {
-            break;
-        }
-    }
-    out
-}
-fn link_target(lnk: &str) -> Option<String> {
-    unsafe {
-        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
-        Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
-    }
-}
-
 /// Put a shortcut to a program in a folder.
 pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     unsafe {
@@ -559,6 +535,10 @@ pub fn watch(post: Post<()>) {
 mod tests {
     use super::*;
     #[test]
+    fn reads_steam() {
+        assert_eq!(vdf("\"AppState\"\n{\n\t\"appid\"\t\t\"322170\"\n\t\"name\"\t\t\"Geometry Dash\"\n}", "name"), ["Geometry Dash"]);
+    }
+    #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };
         let cmd = format!("{}\\system32\\cmd.exe", std::env::var("SystemRoot").unwrap());
@@ -575,7 +555,7 @@ mod tests {
         use std::sync::mpsc::channel;
         use std::time::Duration;
         use windows::Win32::System::Threading::SetEvent;
-        let dir = std::env::temp_dir().join(format!("smooth-apps-watch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("desktop-bar-apps-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let stop = unsafe { CreateEventW(None, true, false, None) }.unwrap();
@@ -614,7 +594,7 @@ mod tests {
     fn a_shortcut_keeps_its_arguments() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let windows = std::env::var("SystemRoot").unwrap();
-        let at = std::env::temp_dir().join(format!("smooth-arguments-{}.lnk", std::process::id()));
+        let at = std::env::temp_dir().join(format!("desktop-bar-arguments-{}.lnk", std::process::id()));
         write_link(&at, &format!(r"{windows}\System32\cmd.exe"), r#"/k dir "%SystemRoot%\Fonts""#, "").unwrap();
         let (target, args) = behind(&at.to_string_lossy());
         let _ = std::fs::remove_file(&at);

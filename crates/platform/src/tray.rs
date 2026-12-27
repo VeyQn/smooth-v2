@@ -65,12 +65,6 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
-    /// An old-style balloon: icon owner, title, text.
-    Balloon {
-        hwnd: isize,
-        title: String,
-        body: String,
-    },
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
@@ -85,9 +79,7 @@ struct Request {
     tip: String,
     state: u32,
     mask: u32,
-    info: String,
     version: u32,
-    title: String,
     guid: u128,
 }
 fn parse(b: &[u8]) -> Option<Request> {
@@ -97,20 +89,20 @@ fn parse(b: &[u8]) -> Option<Request> {
         return None;
     }
     const N: usize = 8;
+    let what = u(4)?;
+    let flags = u(N + 12)?;
     Some(Request {
-        what: u(4)?,
+        what,
         // Handles travel as 32 bits and are sign-extended.
         hwnd: u(N + 4)? as i32 as isize,
         uid: u(N + 8)?,
-        flags: u(N + 12)?,
+        flags,
         callback: u(N + 16)?,
         hicon: u(N + 20)? as i32 as isize,
-        tip: s(N + 24, 128),
+        tip: if flags & NIF_TIP.0 != 0 { s(N + 24, 128) } else { String::new() },
         state: u(N + 280).unwrap_or(0),
         mask: u(N + 284).unwrap_or(0),
-        info: s(N + 288, 256),
-        version: u(N + 800).unwrap_or(0),
-        title: s(N + 804, 64),
+        version: if what == SETVERSION { u(N + 800).unwrap_or(0) } else { 0 },
         guid: b.get(N + 936..N + 952).map_or(0, |x| u128::from_le_bytes(x.try_into().unwrap())),
     })
 }
@@ -420,23 +412,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
                 let Some(r) = parse(bytes) else { return through };
                 let mut ok = through;
-                let mut events = vec![];
+                let mut update = None;
                 HOST.with_borrow_mut(|host| {
                     let Some(host) = host else { return };
                     match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
                         Some(changed) => {
                             ok = LRESULT(1);
                             if changed {
-                                events.push((host.post.clone(), Event::Icons(host.icons.clone())));
+                                update = Some((host.post.clone(), Event::Icons(host.icons.clone())));
                             }
                         }
                         None => ok = LRESULT(0),
                     }
-                    if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
-                        events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
-                    }
                 });
-                for (p, e) in events {
+                if let Some((p, e)) = update {
                     p(e);
                 }
                 ok
@@ -606,6 +595,14 @@ mod tests {
             b[8 + 24 + i * 2..][..2].copy_from_slice(&u.to_le_bytes());
         }
         b
+    }
+    #[test]
+    fn notification_contents_are_ignored() {
+        let a = wire(MODIFY, 7, NIF_INFO.0, "");
+        let mut b = wire(MODIFY, 7, NIF_INFO.0, "not a requested tooltip");
+        b[8 + 288..8 + 804].fill(1);
+        b[8 + 804..8 + 932].fill(2);
+        assert_eq!(parse(&a), parse(&b));
     }
     #[test]
     fn life_of_an_icon() {

@@ -37,6 +37,25 @@ pub fn opened<'a>(before: &'a [Task], now: &'a [Task]) -> impl Iterator<Item = &
     now.iter().filter(|t| !t.windows.is_empty() && !before.iter().any(|b| b.id == t.id && !b.windows.is_empty()))
 }
 
+/// A click uses the live foreground owner. Cached activation messages can
+/// trail a fast switch, and a restored window can still be marked minimized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    Launch,
+    Minimize(isize),
+    Raise(isize),
+}
+pub fn click(windows: &[isize], foreground: Option<isize>) -> Click {
+    let Some(&first) = windows.first() else { return Click::Launch };
+    let Some(active) = foreground.filter(|h| windows.contains(h)) else { return Click::Raise(first) };
+    // A second click cycles to the back. Even if the z order has not
+    // caught up, never choose the same window when another is available.
+    match windows.iter().rev().find(|&&h| h != active) {
+        Some(&h) => Click::Raise(h),
+        None => Click::Minimize(active),
+    }
+}
+
 /// The window of an app to bring forward when one of its messages is clicked: the one in use, or else the
 /// one that was used last. `windows` are front to back.
 pub fn to_show(windows: &[isize], active: isize) -> Option<isize> {
@@ -186,6 +205,15 @@ mod tests {
         let id = "steam://rungameid/10";
         assert!(same_steam_game("Shortcut", "Game", id, "Game"));
         assert!(!same_steam_game("Shortcut", "Other", id, "Game"));
+    }
+    #[test]
+    fn clicks_follow_the_live_foreground_even_if_the_list_is_stale() {
+        assert_eq!(click(&[], None), Click::Launch);
+        assert_eq!(click(&[7], None), Click::Raise(7));
+        assert_eq!(click(&[7], Some(9)), Click::Raise(7));
+        assert_eq!(click(&[7], Some(7)), Click::Minimize(7));
+        assert_eq!(click(&[7, 8, 9], Some(7)), Click::Raise(9));
+        assert_eq!(click(&[7, 8, 9], Some(9)), Click::Raise(8));
     }
     #[test]
     fn a_message_shows_the_window_in_use() {

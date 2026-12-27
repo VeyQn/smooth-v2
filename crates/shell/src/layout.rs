@@ -2,10 +2,10 @@
 use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
-use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island};
-use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
-use smooth_core::{rect, Rect};
+use desktop_bar_compose::painter::Shared;
+use desktop_bar_core::config::{Edge, Island};
+use desktop_bar_core::layout::{fit_apps, grow, row, Item, Placed};
+use desktop_bar_core::{rect, Rect};
 use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
@@ -26,6 +26,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
+        // Fractional DPI scaling can leave 51.99994 units in a 52-unit
+        // slot. Compare widths with a tolerance below one physical pixel.
+        let room = room + 0.001;
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
@@ -57,7 +60,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             Ordering::Equal => 0.5,
             Ordering::Greater => 0.0,
         };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        // Use the whole screen before dropping neighbours. A wide panel on
+        // either side used to push a short row away from the centre.
+        let expanded: Vec<_> = items.iter().map(|p| Item { kind: p.kind, w: if p.kind == i { s.0 } else { p.w } }).collect();
+        placed = row(&expanded, ctx.w, GAP);
+        if placed.first().is_some_and(|p| p.x < MARGIN) {
+            let visible = grow(&row(&items, ctx.w, GAP), i, s.0.min((ctx.w - MARGIN * 2.0).max(1.0)), hold, ctx.w, GAP, MARGIN);
+            placed = row(&visible.iter().map(|p| Item { kind: p.kind, w: p.w }).collect::<Vec<_>>(), ctx.w, GAP);
+        }
     }
     // Like everything next to a panel, it leaves when there is no room for both.
     placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
@@ -110,9 +120,9 @@ pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smooth_compose::Gfx;
+    use desktop_bar_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
@@ -125,9 +135,9 @@ mod tests {
         let original = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
-        let mut icon = smooth_platform::tray::Icon::default();
+        let mut icon = desktop_bar_platform::tray::Icon::default();
         icon.pin_key = "app:chat:1".into();
-        icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+        icon.image = Some(desktop_bar_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
         st.tray.push(icon);
         let shown = islands(&st, &sh, &mut ctx, None);
         assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
@@ -153,6 +163,8 @@ mod tests {
                 let (mut ctx, st) = screen(w, h);
                 let v = islands(&st, &sh, &mut ctx, grown);
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
+                let (left, right) = (v[0].1.x, w - v.last().unwrap().1.right());
+                assert!((left - right).abs() < 0.001, "{grown:?} on {w}: {left} vs {right}");
                 if let Some((i, s)) = grown {
                     let r = v.iter().find(|x| x.0 == i).unwrap().1;
                     assert_eq!((r.w, r.h), s);

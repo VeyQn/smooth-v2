@@ -18,7 +18,8 @@ pub struct Placed<K> {
 /// A row of islands, centred as a whole.
 pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     let total = items.iter().map(|i| i.w + gap).sum::<f32>() - gap;
-    let mut x = ((width - total) / 2.0).round();
+    // Snap the two outer edges only after scaling to physical pixels.
+    let mut x = (width - total) / 2.0;
     let mut out = Vec::with_capacity(items.len());
     for i in items {
         out.push(Placed { kind: i.kind, x, w: i.w });
@@ -136,6 +137,20 @@ mod tests {
             let last = p.last().unwrap();
             assert!(even(&p) && p.len() == items.len(), "{p:?}");
             assert!((p[0].x - (1920.0 - last.x - last.w)).abs() <= 1.0, "{p:?}");
+        }
+    }
+    #[test]
+    fn both_margins_match_after_display_scaling() {
+        for pixels in [1365, 1920, 2560, 3440, 3840] {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.64] {
+                let width = pixels as f32 / scale;
+                for n in 0..12 {
+                    let p = row(&[it('s', 195.0), it('p', 146.0), it('a', 52.0 + n as f32 * 42.0)], width, 8.0);
+                    let left = (p[0].x * scale).round();
+                    let right = pixels as f32 - ((p[2].x + p[2].w) * scale).round();
+                    assert!((left - right).abs() <= 1.0, "{pixels} @ {scale}: {left} vs {right}");
+                }
+            }
         }
     }
     #[test]

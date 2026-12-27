@@ -11,9 +11,9 @@ use crate::state::{Act, Field, What};
 use crate::surface::Place;
 use crate::ui::Role;
 use crate::win::{self, Ev};
-use smooth_core::config::Island;
-use smooth_core::Rect;
-use smooth_platform::util::{hwnd, id as handle};
+use desktop_bar_core::config::Island;
+use desktop_bar_core::Rect;
+use desktop_bar_platform::util::{hwnd, id as handle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -146,7 +146,6 @@ pub fn publish(a: &App) {
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
     let chosen = match a.panel() {
         Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
-        Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
         _ => None,
     };
@@ -164,7 +163,7 @@ pub fn announce(a: &App, text: &str) {
     if let Some(s) = a.screens.iter().find(|s| s.m.id == a.st.monitor) {
         let root: IRawElementProviderSimple = Root { win: s.input }.into();
         unsafe {
-            let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("smooth"));
+            let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from(desktop_bar_core::APP_ID));
         }
     }
 }
@@ -230,7 +229,7 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     }
     fn GetPropertyValue(&self, p: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match p {
-            UIA_NamePropertyId => VARIANT::from(smooth_core::APP),
+            UIA_NamePropertyId => VARIANT::from(desktop_bar_core::APP),
             UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(true),
             _ => VARIANT::default(),

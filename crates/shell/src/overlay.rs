@@ -1,20 +1,19 @@
 //! One screen: its two windows, the islands and whatever is open above them.
-use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
 use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
-use smooth_compose::parts::{Frame, Lens};
-use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
-use smooth_core::{rect, Rect};
-use smooth_motion::Motion;
-use smooth_platform::taskbar::Strip;
-use smooth_platform::util::Monitor;
-use smooth_platform::wins::Landing;
+use desktop_bar_compose::parts::{Frame, Lens};
+use desktop_bar_compose::play::{Carrier, Touch};
+use desktop_bar_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use desktop_bar_core::config::{Edge, Island};
+use desktop_bar_core::{rect, Rect};
+use desktop_bar_motion::Motion;
+use desktop_bar_platform::taskbar::Strip;
+use desktop_bar_platform::util::Monitor;
+use desktop_bar_platform::wins::Landing;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -29,6 +28,24 @@ pub struct Panel {
     pub monitor: isize,
     /// What it belongs to: an island, a button, the point of a click.
     pub from: Rect,
+}
+
+impl Panel {
+    /// Closing an expanded Start or Quick panel moves the row of apps. Use the
+    /// icon's new position, unless the click is still over that app or it is
+    /// in the overflow panel and has no button in the row.
+    fn follow_app<'a>(&mut self, row: Rect, buttons: impl Iterator<Item = (&'a Act, Rect)>) {
+        let What::Menu(Menu::App(id)) = &self.what else { return };
+        for (act, r) in buttons {
+            if matches!(act, Act::App(app) if app == id) {
+                let icon = r.offset(row.x, row.y);
+                if !icon.contains(self.from.x, self.from.y) {
+                    self.from = rect(icon.cx(), icon.cy(), 0.0, 0.0);
+                }
+                break;
+            }
+        }
+    }
 }
 
 /// A window taken from the bar by its picture, on its way to another place.
@@ -56,7 +73,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Start => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -89,6 +106,28 @@ pub struct Scene {
     pub middle: bool,
     pub news: bool,
 }
+
+/// Ignore brief changes in overlap while windows are moving or switching.
+/// Each screen has its own deadline so a busy screen cannot delay another.
+#[derive(Default)]
+pub struct AutoHide {
+    pub away: bool,
+    change_at: Option<Instant>,
+}
+impl AutoHide {
+    pub fn update(&mut self, now: Instant, away: bool, immediate: bool) -> Option<Instant> {
+        if self.away != away && !immediate {
+            let at = *self.change_at.get_or_insert(now + Duration::from_millis(120));
+            if now < at {
+                return Some(at);
+            }
+        }
+        self.away = away;
+        self.change_at = None;
+        None
+    }
+}
+
 impl Side {
     pub fn of(s: Scene) -> Side {
         match s {
@@ -104,6 +143,11 @@ impl Side {
             Side::Pill => i == Island::Pill,
             Side::Panel | Side::Gone => false,
         }
+    }
+    /// Game mode applies to the keyboard globally, but only the monitor
+    /// occupied by the game should lose its input window.
+    pub fn suspend_input(self, game: bool, full: bool) -> bool {
+        game && full && self == Side::Gone
     }
 }
 
@@ -160,20 +204,16 @@ pub struct Overlay {
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
-    /// Drag previews fading out after a drop, and when to remove them.
-    fading_drags: Vec<(ContainerVisual, Instant)>,
-    /// Only one screenshot can own the pill. Fading clipboard drags are independent.
-    shot_flight: Option<ContainerVisual>,
-    /// What is being dragged out of the stash.
-    held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
+    pub auto_hide: AutoHide,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
     /// What was out of sight goes to its new place unseen.
     unseen: bool,
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
+    input_hidden: bool,
     hide_at: Option<Instant>,
 }
 
@@ -189,7 +229,7 @@ impl Overlay {
         let scale = m.scale * st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
-        let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+        let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(desktop_bar_platform::util::hwnd(show), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
@@ -227,14 +267,13 @@ impl Overlay {
             cargo: None,
             target: None,
             leaving: vec![],
-            fading_drags: vec![],
-            shot_flight: None,
-            held: None,
             region: vec![],
             side: Side::Here,
+            auto_hide: AutoHide::default(),
             alone: false,
             unseen: false,
             kept_off: false,
+            input_hidden: false,
             hide_at: None,
         };
         win::visible(show, true);
@@ -255,6 +294,16 @@ impl Overlay {
     /// Pixels of the desktop as units of the interface on this screen.
     pub fn desktop_point(&self, sx: i32, sy: i32) -> (f32, f32) {
         self.point(sx - self.m.x, sy - self.m.y)
+    }
+
+    /// Windows may have moved either window while a monitor was asleep, even
+    /// when the final display configuration matches our cached geometry.
+    pub fn restore_bounds(&self) {
+        let m = &self.m;
+        win::place(self.show, m.x, m.y, m.w, m.h);
+        let (x, y, w, h) = self.input_bounds;
+        win::place(self.input, m.x + x, m.y + y, w, h);
+        win::region(self.input, (x, y), &self.region);
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
@@ -298,7 +347,7 @@ impl Overlay {
         }
         let height = (layout::STRIP * self.scale).round() as i32;
         let top = st.cfg.bar.edge == Edge::Top;
-        if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| smooth_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
+        if desktop_bar_platform::taskbar::work_area(self.m.id).is_some_and(|w| desktop_bar_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
             self.reserve(st, true);
         }
     }
@@ -319,7 +368,7 @@ impl Overlay {
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
-        let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        let (panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
@@ -335,7 +384,7 @@ impl Overlay {
         }
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
-                p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
+                p.1.x = (self.ctx.w - p.1.w) / 2.0;
             }
         }
         if let Some((i, x)) = shown.held {
@@ -405,6 +454,11 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
+        if let Some(menu) = &mut menu {
+            if let Some((_, row)) = self.bar.iter().find(|b| b.0 == Island::Apps) {
+                menu.follow_app(row.rect, row.page.out.spots.iter().map(|s| (&s.act, s.r)));
+            }
+        }
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let rect_of = |p: &Panel| {
@@ -607,7 +661,7 @@ impl Overlay {
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
         if v != self.region {
-            let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
+            let bounds = desktop_bar_core::layout::input_bounds(&v, self.m.w, self.m.h);
             if bounds != self.input_bounds {
                 win::place(self.input, self.m.x + bounds.0, self.m.y + bounds.1, bounds.2, bounds.3);
                 self.input_bounds = bounds;
@@ -720,31 +774,25 @@ impl Overlay {
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
     /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let x = from.unwrap_or(self.ctx.w / 2.0);
-        let dy = if st.cfg.bar.edge == Edge::Bottom { 76.0 } else { -76.0 } * self.scale;
+        let dy = if st.cfg.bar.edge == Edge::Bottom { layout::STRIP } else { -layout::STRIP } * self.scale;
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
-        let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
-        let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
+        let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((far(s.rect), &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
+        let (first, last) = list.iter().map(|l| l.0).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
-        for (i, s, c, on) in list {
-            let f = far(s.rect);
-            // Gathered under the pointer, from where they spread out.
-            let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
+        // Keep icons aligned with their hit targets horizontally. Moving the entire
+        // group together lets a partially hidden row reverse without resetting icons.
+        for (f, c, on) in list {
             let _ = if on {
                 let after = motion.wave(f - first);
-                if i == Island::Apps {
-                    let _ = s.page.emerge(&cx, x - s.rect.x, after);
-                }
-                // What grows from less swings further, so the place of the pointer stands out.
                 let near = (1.0 - f / 600.0).max(0.0);
-                c.enter(Away { x: pull, y: dy, scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out())
+                c.enter(dy, motion.emerge(near), after, motion.content_in())
             } else {
                 // The furthest go first, the last one is where the pointer was.
                 let after = motion.wave((last - f) * 0.4);
                 longest = longest.max(after);
-                c.leave(Away { x: pull * 0.6, y: dy, scale: 0.72 }, motion.sink(), after, motion.popover())
+                c.leave(dy, motion.sink(), after, motion.popover())
             };
         }
         longest + motion.popover()
@@ -803,75 +851,11 @@ impl Overlay {
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
     }
-    /// Would something of this size show here, with the pointer there on the desktop?
-    pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {
-        // As it leans, it takes a little more.
-        let (x, y, r) = (at.0 - self.m.x, at.1 - self.m.y, (w.max(h) * self.scale) as i32 + 40);
-        x > -r && x < self.m.w + r && y > -r && y < self.m.h + r
-    }
-    /// Something of the stash hangs on the pointer. Screens next to each other show their part of it.
-    pub fn hold(&mut self, motion: Motion, b: &Bitmap, size: (f32, f32), at: (i32, i32), lean: f32) -> Result<()> {
-        let k = self.scale;
-        if self.held.is_none() {
-            if !self.touches(size, at) {
-                return Ok(());
-            }
-            let (w, h) = ((size.0 * k).round(), (size.1 * k).round());
-            // By its lower part, so that the place it goes to can be seen.
-            let v = Held::new(&self.gfx, b, (w, h), (w / 2.0, h * 0.86), k, motion.follow())?;
-            self.panels.Children()?.InsertAtTop(&v.root)?;
-            self.held = Some(v);
-            // Over windows that stay on top as well.
-            self.raise();
-        }
-        let v = self.held.as_ref().unwrap();
-        v.at((at.0 - self.m.x) as f32, (at.1 - self.m.y) as f32)?;
-        v.lean(lean, motion.swing())
-    }
-    /// The button is up. What was held goes into the program below, or is gone at once.
-    pub fn let_go(&mut self, motion: Motion, gently: bool) {
-        let Some(v) = self.held.take() else { return };
-        let time = if gently { motion.popover() } else { Duration::ZERO };
-        if !time.is_zero() {
-            let _ = v.leave(motion.retreat(), time);
-        }
-        self.fading_drags.push((v.root, Instant::now() + time));
-    }
-    pub fn end_flight(&mut self) -> bool {
-        let Some(v) = self.shot_flight.take() else { return false };
-        let _ = self.panels.Children().and_then(|c| c.Remove(&v));
-        true
-    }
-    /// The picture of a screenshot flies from the pointer into the pill. Says when it is there; `None`
-    /// if it cannot go.
-    pub fn fly(&mut self, st: &State, motion: Motion, f: &Flight) -> Option<Duration> {
-        if st.pill() != Pill::Shot {
-            return None;
-        }
-        let (b, at) = (&f.picture, f.at);
-        let time = motion.flight();
-        let k = self.scale;
-        let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
-        let to = px(views::bar::shot_place(st)?.offset(pill.x, pill.y), k);
-        // As large as the pointer can hold, and all of it on the screen.
-        let w = (f.width * k).min(self.m.w as f32 / 3.0);
-        let h = w * to.h / to.w;
-        let on = |at: i32, size: f32, all: i32| (at as f32 - size / 2.0).clamp(12.0 * k, (all as f32 - size - 12.0 * k).max(12.0 * k));
-        let from = rect(on(at.0 - self.m.x, w, self.m.w), on(at.1 - self.m.y, h, self.m.h), w, h);
-        let v = smooth_compose::play::fly(&self.gfx, b, k, from, to, views::bar::SHOT_ROUND * k, f.fresh, time).ok()?;
-        self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
-        self.shot_flight = Some(v);
-        Some(time)
-    }
-    /// Something has landed in an island: it gives way for a moment.
-    pub fn land(&self, i: Island, motion: Motion) {
-        if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
-            let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
-        }
-    }
     /// For games: not even the thread at the edge stays.
-    pub fn vanish(&self, gone: bool) {
-        win::visible(self.input, !gone);
+    pub fn vanish(&mut self, gone: bool) {
+        if std::mem::replace(&mut self.input_hidden, gone) != gone {
+            win::visible(self.input, !gone);
+        }
     }
 
     /// Finish what was scheduled. Returns when to look again.
@@ -905,14 +889,6 @@ impl Overlay {
             self.thumbs.show(&list, 9.0 * self.scale);
         }
         soon(self.thumbs_at);
-        let panels = &self.panels;
-        self.fading_drags.retain(|(v, t)| {
-            if now >= *t {
-                let _ = panels.Children().and_then(|c| c.Remove(v));
-            }
-            now < *t
-        });
-        soon(self.fading_drags.iter().map(|f| f.1).min());
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
             win::visible(self.show, false);
@@ -935,7 +911,6 @@ impl Drop for Overlay {
         self.thumbs.clear();
         self.strip = None;
         crate::uia::forget(self.input);
-        crate::drop::refuse(self.input);
         win::destroy(self.input);
         win::destroy(self.show);
     }
@@ -968,6 +943,45 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 mod tests {
     use super::*;
     #[test]
+    fn transient_overlap_does_not_flicker_or_extend_the_hide_deadline() {
+        let mut hide = AutoHide::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        assert_eq!(hide.update(t, true, false), Some(at(120)));
+        assert_eq!(hide.update(at(40), false, false), None);
+        assert!(!hide.away);
+        assert_eq!(hide.update(at(60), true, false), Some(at(180)));
+        assert_eq!(hide.update(at(140), true, false), Some(at(180)));
+        assert_eq!(hide.update(at(180), true, false), None);
+        assert!(hide.away);
+        assert_eq!(hide.update(at(220), false, false), Some(at(340)));
+        assert_eq!(hide.update(at(250), true, false), None);
+        assert!(hide.away);
+        assert_eq!(hide.update(at(300), false, false), Some(at(420)));
+        assert_eq!(hide.update(at(420), false, false), None);
+        assert!(!hide.away);
+        assert_eq!(hide.update(at(430), true, true), None, "fullscreen needs the edge immediately");
+        assert!(hide.away);
+    }
+
+    #[test]
+    fn app_menu_follows_the_icon_when_start_closes() {
+        let act = Act::App("notes".into());
+        let other = Act::App("files".into());
+        let buttons = [(&other, rect(0.0, 0.0, 40.0, 40.0)), (&act, rect(42.0, 0.0, 40.0, 40.0))];
+        let click = rect(156.0, 735.0, 0.0, 0.0);
+        let mut menu = Panel { what: What::Menu(Menu::App("notes".into())), monitor: 1, from: click };
+        menu.follow_app(rect(100.0, 720.0, 112.0, 40.0), buttons.into_iter());
+        assert_eq!(menu.from, click);
+        let row = rect(360.0, 720.0, 112.0, 40.0);
+        menu.follow_app(row, buttons.into_iter());
+        assert_eq!(menu.from, rect(422.0, 740.0, 0.0, 0.0));
+        let mut overflow = Panel { what: What::Menu(Menu::App("other".into())), monitor: 1, from: click };
+        overflow.follow_app(row, buttons.into_iter());
+        assert_eq!(overflow.from, click);
+    }
+
+    #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
         let delay = Duration::from_millis(180);
@@ -987,16 +1001,26 @@ mod tests {
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
+            for what in [What::Start, What::Home] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
-            assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
+            assert_eq!(grows_from(&st, &What::Widget(Island::Memory)), None);
         }
+    }
+    #[test]
+    fn a_game_on_one_monitor_leaves_the_other_bar_interactive() {
+        let game = true;
+        assert!(Side::Gone.suspend_input(game, true));
+        assert!(!Side::Here.suspend_input(game, false));
+        assert!(!Side::Gone.suspend_input(game, false), "the hidden bar still needs its reveal strip");
+        assert!(!Side::Panel.suspend_input(game, true), "Alt+Tab needs the keyboard");
+        assert!(!Side::Here.suspend_input(game, true), "Start can open over a game");
+        assert!(!Side::Gone.suspend_input(false, true));
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {

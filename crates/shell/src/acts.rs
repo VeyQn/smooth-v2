@@ -5,13 +5,12 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
-use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
-use smooth_core::removal::Remove;
-use smooth_core::stash::StashKind;
-use smooth_core::store::{OwnEvent, Todo};
-use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use desktop_bar_core::edit::TextBox;
+use desktop_bar_core::i18n::tr;
+use desktop_bar_core::removal::Remove;
+use desktop_bar_core::store::{OwnEvent, Todo};
+use desktop_bar_core::{quickadd, Rect};
+use desktop_bar_platform::{apps, audio, clipboard, media, net, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -46,8 +45,6 @@ impl App {
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
             }
-            // It must not take the keyboard from whatever the screenshot is for.
-            Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -56,7 +53,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(desktop_bar_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -64,7 +61,18 @@ impl App {
 
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
-            Act::Launch(id) => self.launch(id, false),
+            Act::Launch(id) => {
+                // Start and search should surface an existing window, including
+                // single-instance apps which ignore a second launch.
+                let mut windows = self.windows_of(&id, at.monitor);
+                windows.retain(|&h| wins::exists(h));
+                if let Some(h) = desktop_bar_core::tasks::to_show(&windows, self.st.active) {
+                    self.close(false);
+                    wins::activate(h);
+                } else {
+                    self.launch(id, false);
+                }
+            }
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
@@ -125,6 +133,7 @@ impl App {
                 }
             }
             Act::Window(h) => {
+                self.cancel_launch_focus();
                 self.close(false);
                 wins::activate(h);
             }
@@ -167,29 +176,6 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
-            Act::Tab(t) => {
-                self.set_field(None);
-                self.st.tab = t;
-                self.dirty |= topic::VIEW;
-            }
-            Act::Paste(id) => self.paste(id),
-            Act::StashCopy(id) => self.copy_item(id),
-            Act::Sort(s) => self.sort_clips(s),
-            Act::Edit(p) => self.draw_on(p),
-            Act::StashPin(id) => {
-                if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
-                    i.pinned ^= true;
-                }
-                self.forget_pictures(vec![]);
-            }
-            Act::StashDelete(id) => {
-                let gone = self.st.stash.remove(id);
-                self.forget_pictures(gone);
-            }
-            Act::StashClear => {
-                let gone = self.st.stash.clear();
-                self.forget_pictures(gone);
-            }
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;
@@ -202,38 +188,9 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::Agent(id) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
-                    self.st.toast = None;
-                    self.dirty |= topic::NOTES;
-                }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
-                    self.act(Act::Url(link), at);
-                }
-            }
-            Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
-                self.dismiss(id);
-                match note {
-                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                    _ => {}
-                }
-            }
-            Act::NoteDismiss(id) => self.dismiss(id),
-            Act::NotesClear => {
-                self.to.notes(notify::Cmd::Clear);
-                self.st.notes.clear();
+            Act::CloseToast => {
                 self.st.toast = None;
-                self.dirty |= topic::NOTES;
-            }
-            Act::CopyCode => {
-                if let Some(c) = self.st.code.clone() {
-                    if self.copy(&c.digits) {
-                        self.st.code = Some(Code { copied: true, until: Instant::now() + Duration::from_millis(1800), ..c });
-                        self.dirty |= topic::PILL;
-                    }
-                }
+                self.dirty |= topic::PILL;
             }
 
             Act::Day(d) => {
@@ -291,7 +248,7 @@ impl App {
                     self.set_field(Some(Field::WifiPassword));
                     self.dirty |= topic::VIEW;
                 } else {
-                    self.st.wifi_ask = None;
+                    self.forget_password();
                     let _ = self.to.net.send(net::Cmd::Connect(ssid, None));
                 }
             }
@@ -344,10 +301,6 @@ impl App {
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
             }),
-            Act::ScreenDay(d) => {
-                self.st.screen_day = d.clamp(-59, 0);
-                self.dirty |= topic::VIEW | topic::SCREEN;
-            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -371,11 +324,6 @@ impl App {
                     self.say(tr("Copied"), &t);
                 }
             }
-            Act::Town(t) => {
-                self.st.drafts.insert(Field::Town, TextBox::default());
-                self.set_field(None);
-                self.set(|c| c.weather.town = Some(t));
-            }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
@@ -383,28 +331,6 @@ impl App {
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
-            }
-            Act::Claude(to) => {
-                let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
-                match &done {
-                    Ok(()) if to == Claude::Code => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
-                    Ok(()) => {}
-                    Err(e) => self.say(tr("That did not work"), e),
-                }
-                if done.is_ok() || to == Claude::Off {
-                    self.set(|c| c.ai.claude = to != Claude::Off);
-                }
-                self.after(Tick::Limits, 0);
-                self.st.claude_ready = crate::install::claude_ready();
-                self.dirty |= topic::VIEW | topic::LIMITS;
-            }
-            Act::LookForUpdate => self.look_for_update(),
-            Act::Update => {
-                if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
-                    self.st.update.stage = Stage::Fetching(0.0);
-                    self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
-                }
             }
             Act::ColorPicker => {
                 self.close(false);
@@ -431,41 +357,26 @@ impl App {
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str, monitor: isize) {
-        let w = self.windows_of(id, monitor);
-        let front = w.iter().position(|h| *h == self.st.active);
-        let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
-        let Some(first) = w.first().copied() else {
-            return self.launch(id.to_string(), false);
-        };
-        match front.filter(|_| !away) {
-            Some(i) if w.len() == 1 => {
+        use desktop_bar_core::tasks::{click, Click};
+        self.cancel_launch_focus();
+        let mut windows = self.windows_of(id, monitor);
+        windows.retain(|&h| wins::exists(h));
+        let front = wins::foreground();
+        let owner = if windows.contains(&front) { front } else { wins::root_owner(front) };
+        let active = (owner != 0 && !wins::minimized(owner)).then_some(owner);
+        match click(&windows, active) {
+            Click::Launch => self.launch(id.to_string(), false),
+            Click::Minimize(h) => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                wins::minimize(h);
             }
-            Some(_) => {
+            Click::Raise(h) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
-            }
-            None => {
-                self.close(false);
-                self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                wins::activate(h);
             }
         }
-    }
-    /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
-    fn show(&mut self, id: &str) {
-        // On whatever screen it is.
-        let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
-        let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
-            return self.launch(id.to_string(), false);
-        };
-        self.close(false);
-        self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
@@ -482,16 +393,6 @@ impl App {
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
-    }
-    fn dismiss(&mut self, id: u32) {
-        if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
-        }
-        if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
-            self.st.toast = None;
-        }
-        self.dirty |= topic::NOTES;
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
@@ -511,7 +412,7 @@ impl App {
         if self.run.hands_off {
             return true;
         }
-        clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
+        clipboard::write_text(self.link_host(), t)
     }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;
@@ -532,7 +433,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -569,72 +470,25 @@ impl App {
                 self.set_field(None);
                 self.dirty |= topic::VIEW;
             }
-            Field::Town => {
-                if let Some(t) = self.st.towns.first().cloned() {
-                    clear(self);
-                    self.set_field(None);
-                    self.set(|c| c.weather.town = Some(t));
-                }
-            }
-            Field::Calendar => {
-                let url = text.replacen("webcal://", "https://", 1);
-                if url.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
-                } else if url.starts_with("https://") {
-                    clear(self);
-                    self.set_field(None);
-                    self.set(|c| {
-                        if !c.feeds.calendars.contains(&url) {
-                            c.feeds.calendars.push(url)
-                        }
-                    });
-                }
-            }
-            Field::Limits => {
-                // Explorer copies paths in quotes.
-                let from = text.trim().trim_matches('"').to_string();
-                if from.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
-                } else if from.starts_with("https://") || std::path::Path::new(&from).is_file() {
-                    clear(self);
-                    self.set_field(None);
-                    self.set(|c| {
-                        if !c.ai.sources.contains(&from) {
-                            c.ai.sources.push(from)
-                        }
-                    });
-                } else if !from.is_empty() {
-                    self.say(tr("There is no such file"), &from);
-                }
-            }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Font => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
-        let Some(f) = self.st.field else { return };
-        let t = self.st.draft(f).trim().to_string();
-        match f {
-            Field::Name => self.set(|c| c.general.name = t),
-            Field::Font => self.set(|c| c.look.font = t),
-            Field::Github => {
-                // A pasted address of the profile is fine too.
-                let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
-                self.set(|c| c.feeds.github = name)
-            }
-            _ => {}
+        if self.st.field == Some(Field::Font) {
+            let font = self.st.draft(Field::Font).trim().to_string();
+            self.set(|c| c.look.font = font);
         }
     }
 
     /// The colour under the pointer, and the click that takes it.
-    pub fn picked(&mut self, p: Option<(smooth_core::color::Color, i32, i32, bool)>) {
+    pub fn picked(&mut self, p: Option<(desktop_bar_core::color::Color, i32, i32, bool)>) {
         self.shown.picker = None;
         self.dirty |= topic::VIEW;
         let Some((c, x, y, taken)) = p else { return };
         let hex = c.hex();
         if taken {
             self.copy(&hex);
-            self.keep(StashKind::Text(hex.clone()));
             self.say(tr("Copied"), &hex);
         } else {
             self.cursor_tip(hex, x, y);

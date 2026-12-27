@@ -4,9 +4,9 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
-use smooth_shapes::{rect, Rect};
+use desktop_bar_motion::{Animated, Spring};
+use desktop_bar_shapes::color::{Color, Palette};
+use desktop_bar_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -260,6 +260,11 @@ impl Glass {
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 
+    /// Bar islands have a rim only. Expanded panels can cast a shadow.
+    pub fn show_shadow(&self, show: bool) -> Result<()> {
+        self.shadow.SetIsVisible(show)
+    }
+
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
@@ -356,12 +361,6 @@ impl Glass {
             return Ok(());
         }
         go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
-    }
-    /// The point that stays while the glass grows, for expressions about it.
-    pub(crate) fn rest(&self, v: &Visual) -> Result<()> {
-        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(h!("Vector3(g.px, g.py, 0)"))?;
-        x.SetReferenceParameter(h!("g"), &self.props)?;
-        v.StartAnimation(h!("CenterPoint"), &x)
     }
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()

@@ -36,9 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo build --release --locked -p smooth-shell
-      - run: target\release\smooth.exe --version
+      - run: |
+          $env:RUSTFLAGS += " --remap-path-prefix=$env:USERPROFILE=/build"
+          cargo build --release --locked -p desktop-bar-shell
+      - run: target\release\desktop-bar.exe --version
       - uses: actions/upload-artifact@v4
         with:
-          name: smooth-x64
-          path: target/release/smooth.exe
+          name: desktop-bar-x64
+          path: target/release/desktop-bar.exe

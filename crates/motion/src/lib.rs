@@ -195,7 +195,7 @@ impl Motion {
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+        self.spring(23.0 + 4.0 * near, 0.88 - 0.12 * near)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
@@ -203,15 +203,11 @@ impl Motion {
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
-        self.time((far / 8.0).clamp(0.0, 120.0))
+        self.time((far / 20.0).clamp(0.0, 50.0))
     }
     /// Something small that was let go, or has just appeared.
     pub fn bounce(&self) -> Option<Spring> {
         self.spring(25.0, 0.42)
-    }
-    /// What hangs on the pointer swings back.
-    pub fn swing(&self) -> Option<Spring> {
-        self.spring(13.0, 0.5)
     }
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
@@ -224,14 +220,6 @@ impl Motion {
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
         self.time(420.0)
-    }
-    /// A picture on its way across the screen; not at all for those who like it calm.
-    pub fn flight(&self) -> Duration {
-        if self.style == Style::Calm {
-            Duration::ZERO
-        } else {
-            self.time(560.0)
-        }
     }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
@@ -304,8 +292,9 @@ mod tests {
     fn the_wave_starts_at_the_pointer() {
         let m = Motion::default();
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
-        assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
+        assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(51));
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
+        assert!(m.emerge(1.0).unwrap().overshoot() < 0.03);
     }
 
     #[test]

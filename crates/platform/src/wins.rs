@@ -2,8 +2,8 @@
 use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
-use smooth_core::layout::land;
-use smooth_core::{rect, Rect};
+use desktop_bar_core::layout::land;
+use desktop_bar_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -45,6 +45,35 @@ struct Owner {
 #[derive(Default)]
 pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
+    desktop: RefCell<Desktop>,
+}
+
+/// Win+D can lift the desktop over a game without minimizing it. Keep those
+/// windows in the task list, but ignore their bounds when deciding to hide a bar.
+#[derive(Default)]
+struct Desktop {
+    bounds: RECT,
+    behind: std::collections::HashSet<isize>,
+}
+impl Desktop {
+    fn snapshot(order: &[HWND]) -> Self {
+        unsafe {
+            let shell = GetShellWindow();
+            let mut r = RECT::default();
+            if shell.is_invalid() || !IsWindowVisible(shell).as_bool() || IsIconic(shell).as_bool() || cloaked(shell) || GetWindowRect(shell, &mut r).is_err() {
+                return Self::default();
+            }
+            Self::in_order(order, shell, r)
+        }
+    }
+    fn in_order(order: &[HWND], shell: HWND, bounds: RECT) -> Self {
+        let behind = order.iter().copied().skip_while(|&h| h != shell).skip(1).map(id).collect();
+        Self { bounds, behind }
+    }
+    fn hides(&self, h: isize, m: &crate::util::Monitor) -> bool {
+        let r = self.bounds;
+        self.behind.contains(&h) && r.left <= m.x && r.top <= m.y && r.right >= m.x + m.w && r.bottom >= m.y + m.h
+    }
 }
 
 fn class(h: HWND) -> String {
@@ -128,6 +157,9 @@ fn owner_of(h: HWND) -> Owner {
 }
 
 impl Lister {
+    pub fn behind_desktop(&self, h: isize, m: &crate::util::Monitor) -> bool {
+        self.desktop.borrow().hides(h, m)
+    }
     /// Front to back.
     pub fn list(&self) -> Vec<Win> {
         unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
@@ -138,6 +170,8 @@ impl Lister {
         unsafe {
             let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
         }
+        // Use the same z-order for coverage and task selection.
+        self.desktop.replace(Desktop::snapshot(&all));
         let mut owners = self.owners.borrow_mut();
         let out: Vec<Win> = all
             .into_iter()
@@ -201,22 +235,34 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+pub fn minimized(h: isize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() }
+}
 pub fn activate(h: isize) {
-    unsafe {
-        let w = hwnd(h);
-        // Windows refuses this for programs that run as administrator, but lets us switch to them,
-        // which brings them back as well.
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
-            crate::util::foreground(w);
-            SwitchToThisWindow(w, true);
+    if !exists(h) {
+        return;
+    }
+    if minimized(h) {
+        unsafe {
+            // Ask the owner to restore without blocking the shell. If the
+            // request was denied, Windows' normal switch can still unminimize it.
+            if !ShowWindowAsync(hwnd(h), SW_RESTORE).as_bool() {
+                SwitchToThisWindow(hwnd(h), true);
+                return;
+            }
         }
     }
     front(h);
 }
-/// Give it the keyboard, whatever state it is in.
+/// A hidden tool window can remain the last active popup for an app.
 pub fn front(h: isize) {
-    // Bring its open dialog, if there is one.
-    crate::util::foreground(unsafe { GetLastActivePopup(hwnd(h)) });
+    unsafe {
+        let owner = hwnd(h);
+        let popup = GetLastActivePopup(owner);
+        let dialog =
+            popup != owner && IsWindowVisible(popup).as_bool() && !IsIconic(popup).as_bool() && !cloaked(popup) && !overlay_style(WINDOW_EX_STYLE(GetWindowLongPtrW(popup, GWL_EXSTYLE) as u32));
+        crate::util::foreground(if dialog { popup } else { owner });
+    }
 }
 
 /// Let whoever wants to come to the front, as far as this is ours to give.
@@ -400,7 +446,7 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
         let w = hwnd(h);
-        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
             return None;
         }
         let mut pid = 0;
@@ -685,6 +731,19 @@ mod tests {
         for p in all {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
+    }
+    #[test]
+    fn show_desktop_only_hides_windows_under_it_on_the_screens_it_covers() {
+        let main = crate::util::Monitor { id: 1, name: String::new(), x: 0, y: 0, w: 1920, h: 1080, primary: true, scale: 1.0 };
+        let left = crate::util::Monitor { id: 2, x: -1920, primary: false, ..main.clone() };
+        let bounds = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let (app, shell, game) = (hwnd(10), hwnd(20), hwnd(30));
+        let desktop = Desktop::in_order(&[app, shell, game], shell, bounds);
+        assert!(desktop.hides(id(game), &main));
+        assert!(!desktop.hides(id(game), &left));
+        assert!(!desktop.hides(id(app), &main));
+        assert!(!Desktop::in_order(&[game, shell], shell, bounds).hides(id(game), &main));
+        assert!(!Desktop::in_order(&[app, game], shell, bounds).hides(id(game), &main));
     }
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {
