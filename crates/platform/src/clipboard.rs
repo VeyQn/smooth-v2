@@ -1,12 +1,15 @@
 //! Explicit copy and paste, plus an independent opt-in history listener.
 use crate::image::Pixels;
+use desktop_bar_core::stash::{is_shot, sensitive_text};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem as fs;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
+use windows::Win32::System::SystemServices::{IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_MASK};
 use windows::Win32::UI::Shell::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +63,16 @@ pub fn read_text(owner: isize) -> Option<String> {
 }
 
 pub fn write_text(owner: isize, text: &str) -> bool {
+    write_text_with_policy(owner, text, sensitive_text(text))
+}
+
+/// Explicitly copied login codes and passwords remain available for Ctrl+V,
+/// without requesting that Windows or another clipboard manager retain them.
+pub fn write_private_text(owner: isize, text: &str) -> bool {
+    write_text_with_policy(owner, text, true)
+}
+
+fn write_text_with_policy(owner: isize, text: &str, private: bool) -> bool {
     if text.contains('\0') {
         return false;
     }
@@ -72,13 +85,34 @@ pub fn write_text(owner: isize, text: &str) -> bool {
         if !ptr.is_null() {
             std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
             let _ = GlobalUnlock(g);
-            if EmptyClipboard().is_ok() && SetClipboardData(TEXT, Some(HANDLE(g.0))).is_ok() {
+            if prepare(private) && SetClipboardData(TEXT, Some(HANDLE(g.0))).is_ok() {
                 // Windows now owns this allocation.
                 return true;
             }
         }
         let _ = GlobalFree(Some(g));
         false
+    }
+}
+
+const CLOUD: PCWSTR = w!("CanUploadToCloudClipboard");
+const HISTORY: PCWSTR = w!("CanIncludeInClipboardHistory");
+const IGNORE: PCWSTR = w!("Clipboard Viewer Ignore");
+const EXCLUDE: PCWSTR = w!("ExcludeClipboardContentFromMonitorProcessing");
+
+/// Windows treats history and cloud sync as independent policies. Publish the
+/// policy first, so failure to write a flag cannot expose the payload.
+fn mark(private: bool, mut veto: impl FnMut(PCWSTR) -> bool) -> bool {
+    veto(CLOUD) && (!private || (veto(EXCLUDE) && veto(HISTORY) && veto(IGNORE)))
+}
+
+fn prepare(private: bool) -> bool {
+    unsafe {
+        EmptyClipboard().is_ok()
+            && mark(private, |name| {
+                let format = RegisterClipboardFormatW(name);
+                format != 0 && put(format, &0u32.to_le_bytes())
+            })
     }
 }
 
@@ -110,19 +144,140 @@ pub fn owner() -> isize {
     }
     unsafe { GetClipboardOwner() }.map_or(0, crate::util::id)
 }
-/// Used only by opt-in screenshot detection.
-pub fn owner_program() -> Option<String> {
-    let watch = WATCH.load(SeqCst);
-    if watch == 0 || !crate::keys::snip_tracking() || !changed(watch, unsafe { GetClipboardSequenceNumber() }, 0) {
-        return None;
+
+/// Check only the owning executable's name, under the same lock as the data.
+/// Some desktop password managers do not consistently publish a privacy flag.
+fn password_manager(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        name.strip_suffix(".exe").unwrap_or(&name),
+        "1password"
+            | "1password-helper"
+            | "1password.native-messaging-host"
+            | "bitwarden"
+            | "bitwarden.desktop"
+            | "keepass"
+            | "keepassxc"
+            | "keepassx"
+            | "keepassxc-proxy"
+            | "dashlane"
+            | "dashlaneplugin"
+            | "enpass"
+            | "proton pass"
+            | "protonpass"
+            | "keeperpasswordmanager"
+            | "keeperdesktop"
+            | "pwsafe"
+            | "passwordsafe"
+            | "nordpass"
+            | "lastpass"
+            | "lastpassapp"
+            | "roboform"
+            | "robotaskbaricon"
+            | "stickypassword"
+    )
+}
+
+fn local_syntax(path: &str) -> bool {
+    let Some(rest) = path.get(3..) else { return false };
+    path.as_bytes()[0].is_ascii_alphabetic()
+        && path.as_bytes()[1] == b':'
+        && matches!(path.as_bytes()[2], b'\\' | b'/')
+        && !rest.contains([':', '\0', '?', '*', '<', '>', '"', '|'])
+        && !rest.split(['\\', '/']).any(|part| part.ends_with(['.', ' ']))
+}
+
+fn device_mapping(drive: &str) -> Option<String> {
+    let mut buffer = [0; 1024];
+    let n = unsafe { fs::QueryDosDeviceW(&HSTRING::from(drive), Some(&mut buffer)) };
+    // The first string is the current mapping. Others may be obsolete.
+    let current = buffer[..n as usize].split(|c| *c == 0).next()?;
+    String::from_utf16(current).ok().filter(|s| !s.is_empty())
+}
+
+/// Resolve local SUBST aliases without following them into a remote drive.
+/// A physical volume maps directly to a single device name, unlike UNC
+/// redirectors whose mapping embeds a server path.
+fn checked_path(path: &str, mapping: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut path = path.replace('/', "\\");
+    for _ in 0..=26 {
+        if !local_syntax(&path) {
+            return None;
+        }
+        let device = mapping(&path[..2])?;
+        if let Some(target) = device.strip_prefix(r"\??\") {
+            if !local_syntax(target) || target.contains('/') {
+                return None;
+            }
+            path = format!("{}{}", target.trim_end_matches('\\'), &path[2..]);
+            continue;
+        }
+        let volume = device.strip_prefix(r"\Device\")?;
+        return (!volume.is_empty() && !volume.contains(['\\', '/'])).then_some(path);
     }
-    // An owner's executable is relevant only for copied images, never for text or file lists.
-    let has = |f| unsafe { IsClipboardFormatAvailable(f).is_ok() };
-    if has(TEXT) || has(CF_HDROP.0 as u32) || !(has(CF_DIB.0 as u32) || has(unsafe { RegisterClipboardFormatW(PNG) })) {
-        return None;
+    None
+}
+
+fn resident(attributes: u32) -> bool {
+    attributes & (fs::FILE_ATTRIBUTE_OFFLINE.0 | fs::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | fs::FILE_ATTRIBUTE_RECALL_ON_OPEN.0) == 0
+}
+
+/// None means Windows specifically reports that the name does not exist.
+fn resident_entry(path: &str) -> Option<bool> {
+    let name = HSTRING::from(path);
+    let attributes = unsafe { fs::GetFileAttributesW(&name) };
+    if attributes == fs::INVALID_FILE_ATTRIBUTES {
+        return match unsafe { GetLastError() } {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => None,
+            _ => Some(false),
+        };
     }
-    let h = unsafe { GetClipboardOwner() }.ok()?;
-    crate::util::process_path(crate::wins::pid(h))
+    if !resident(attributes) {
+        return Some(false);
+    }
+    if attributes & fs::FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+        return Some(true);
+    }
+    // Some locally available files in sync folders have a cloud tag. A
+    // junction, symbolic link or unknown reparse handler must never be followed.
+    unsafe {
+        let mut data = fs::WIN32_FIND_DATAW::default();
+        let Ok(search) = fs::FindFirstFileW(&name, &mut data) else { return Some(false) };
+        let _ = fs::FindClose(search);
+        Some(resident(data.dwFileAttributes) && data.dwReserved0 & !IO_REPARSE_TAG_CLOUD_MASK == IO_REPARSE_TAG_CLOUD)
+    }
+}
+
+fn check_entries(path: &str, destination: bool, mut check: impl FnMut(&str) -> Option<bool>) -> bool {
+    // Never query the next child until its parent has been checked.
+    let mut entry = path[..2].to_owned();
+    for part in path[3..].split('\\').filter(|s| !s.is_empty()) {
+        entry.push('\\');
+        entry.push_str(part);
+        match check(&entry) {
+            Some(true) => {}
+            Some(false) => return false,
+            None => return destination,
+        }
+    }
+    true
+}
+
+fn local(path: &str, destination: bool) -> bool {
+    let Some(path) = checked_path(path, device_mapping) else { return false };
+    let drive = HSTRING::from(&path[..3]);
+    let local = unsafe { !PathIsNetworkPathW(&drive).as_bool() && matches!(fs::GetDriveTypeW(&drive), 2 | 3 | 5 | 6) };
+    local && check_entries(&path, destination, resident_entry)
+}
+
+/// Check before each preview, paste or drag. Paths may have changed since capture.
+pub fn local_path(path: &str) -> bool {
+    local(path, false)
+}
+
+/// A virtual or prospective path. All existing ancestors must still be local.
+pub fn local_destination(path: &str) -> bool {
+    local(path, true)
 }
 /// Reject oversized lists instead of silently dropping some of the files.
 const MOST_FILES: u32 = 2_000;
@@ -168,6 +323,10 @@ fn changed(watch: u64, sequence: u32, last: u32) -> bool {
 }
 /// Check consent before opening the clipboard, again after waiting for its owner, and before returning.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
+    read_changed_with_source(owner, last).map(|(clip, _)| clip)
+}
+
+pub fn read_changed_with_source(owner: isize, last: &mut u32) -> Option<(Clip, String)> {
     let watch = WATCH.load(SeqCst);
     if watch == 0 {
         return None;
@@ -176,37 +335,90 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     if WATCH.load(SeqCst) != watch || !changed(watch, unsafe { GetClipboardSequenceNumber() }, *last) {
         return None;
     }
-    let clip = read_open()?;
+    let clip = read_open();
     *last = unsafe { GetClipboardSequenceNumber() };
-    (WATCH.load(SeqCst) == watch).then_some(clip)
+    if WATCH.load(SeqCst) == watch {
+        clip
+    } else {
+        None
+    }
 }
-fn read_open() -> Option<Clip> {
+
+fn history_allowed(value: &[u8]) -> bool {
+    value.get(..4) == Some(&1u32.to_le_bytes())
+}
+
+fn private_formats() -> bool {
     unsafe {
         let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")] {
-            if has(RegisterClipboardFormatW(name)) {
-                return None;
+        for name in [EXCLUDE, IGNORE, w!("application/x-kde-passwordManagerHint"), w!("application/x-qt-windows-mime;value=\"Clipboard Viewer Ignore\"")] {
+            let format = RegisterClipboardFormatW(name);
+            if format == 0 || has(format) {
+                return true;
             }
         }
-        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        if has(history) && bytes(history).is_none_or(|b| b.first() != Some(&1)) {
+        let history = RegisterClipboardFormatW(HISTORY);
+        if history == 0 {
+            return true;
+        }
+        if !has(history) {
+            return false;
+        }
+        let Ok(raw) = GetClipboardData(history) else { return true };
+        let g = HGLOBAL(raw.0);
+        if GlobalSize(g) < 4 {
+            return true;
+        }
+        let p = GlobalLock(g).cast::<u8>();
+        if p.is_null() {
+            return true;
+        }
+        let private = !history_allowed(std::slice::from_raw_parts(p, 4));
+        let _ = GlobalUnlock(g);
+        private
+    }
+}
+
+fn read_open() -> Option<(Clip, String)> {
+    if private_formats() {
+        return None;
+    }
+    unsafe {
+        let path = GetClipboardOwner().ok().and_then(|h| crate::util::process_path(crate::wins::pid(h))).unwrap_or_default();
+        if password_manager(&path) {
             return None;
         }
-        if has(CF_HDROP.0 as u32) {
+        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
+        // A single clipboard item can offer many formats. A secret in its
+        // text representation excludes the whole item, including any image.
+        let text = if has(TEXT) {
+            let t = text_in(HGLOBAL(GetClipboardData(TEXT).ok()?.0))?;
+            if sensitive_text(&t) {
+                return None;
+            }
+            Some(t).filter(|t| !t.trim().is_empty())
+        } else {
+            None
+        };
+        let from = if crate::keys::snip_tracking() { crate::util::file_stem(&path) } else { String::new() };
+        let png = RegisterClipboardFormatW(PNG);
+        let screenshot = is_shot(&from, None) && (has(png) || has(CF_DIB.0 as u32));
+        if !screenshot && has(CF_HDROP.0 as u32) {
             let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
             let paths = dropped(d);
-            return (!paths.is_empty()).then_some(Clip::Files(paths));
+            return (!paths.is_empty() && paths.iter().all(|s| local_path(s))).then_some((Clip::Files(paths), String::new()));
         }
-        if has(CF_UNICODETEXT.0 as u32) {
-            return text_in(HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0)).filter(|s| !s.trim().is_empty()).map(Clip::Text);
+        if !screenshot {
+            if let Some(t) = text {
+                return Some((Clip::Text(t), String::new()));
+            }
         }
         // The usual bitmap knows nothing of transparency.
-        let png = RegisterClipboardFormatW(PNG);
         if let Some(b) = has(png).then(|| bytes(png)).flatten().filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")) {
-            return Some(Clip::Png(b));
+            return Some((Clip::Png(b), from));
         }
         if has(CF_DIB.0 as u32) {
-            return dib(&bytes(CF_DIB.0 as u32)?).map(Clip::Image);
+            return dib(&bytes(CF_DIB.0 as u32)?).map(|p| (Clip::Image(p), from));
         }
         None
     }
@@ -303,9 +515,12 @@ pub fn write(owner: isize, c: &Clip) -> bool {
     if let Clip::Text(t) = c {
         return write_text(owner, t);
     }
+    if matches!(c, Clip::Files(paths) if paths.is_empty() || !paths.iter().all(|s|local_path(s))) {
+        return false;
+    }
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
-        if EmptyClipboard().is_err() {
+        if !prepare(false) {
             return false;
         }
         match c {
@@ -345,8 +560,94 @@ mod tests {
     fn no_background_clipboard_access() {
         assert!(!watching());
         assert_eq!(read_changed(0, &mut 0), None);
+        assert_eq!(read_changed_with_source(0, &mut 0), None);
         assert_eq!(read_text(0), None);
         assert!(!write_text(0, "test"));
+        assert!(!write_private_text(0, "example"));
+    }
+    #[test]
+    fn writes_opt_out_of_cloud_and_sensitive_writes_veto_history() {
+        let names = |private| {
+            let mut entries = vec![];
+            assert!(mark(private, |name| {
+                entries.push(unsafe { name.to_string().unwrap() });
+                true
+            }));
+            entries
+        };
+        assert_eq!(names(false), ["CanUploadToCloudClipboard"]);
+        assert_eq!(names(true), ["CanUploadToCloudClipboard", "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "Clipboard Viewer Ignore"]);
+        assert!(!mark(false, |_| false));
+        assert!(!mark(true, |name| unsafe { name.to_string().unwrap() } != "CanIncludeInClipboardHistory"));
+    }
+    #[test]
+    fn honor_history_flags_and_password_manager_sources() {
+        assert!(history_allowed(&1u32.to_le_bytes()));
+        assert!(!history_allowed(&0u32.to_le_bytes()));
+        assert!(!history_allowed(&[1]));
+        assert!(!history_allowed(&[1, 1, 0, 0]));
+        for manager in [r"C:\Apps\KeePassXC.exe", "BITWARDEN.EXE", "1Password", "Proton Pass.exe"] {
+            assert!(password_manager(manager));
+        }
+        for other in ["SnippingTool.exe", "Chrome.exe", r"C:\KeePass\other.exe"] {
+            assert!(!password_manager(other));
+        }
+    }
+    #[test]
+    fn reject_network_device_and_relative_paths_before_shell_access() {
+        for path in [r"\\host\share", r"\\?\C:\data", r"\\.\pipe\name", "//server/dir", "C:partial", "relative", r"Z:\dir\..\file", "c:/file:stream", ""] {
+            assert!(!local_syntax(path));
+        }
+        assert!(local_syntax(r"C:\Photos\image.png"));
+        assert!(local_syntax("d:/Trip/photo 1.jpg"));
+    }
+
+    #[test]
+    fn drive_aliases_must_end_on_a_local_volume() {
+        let mapping = |drive: &str| {
+            Some(
+                match drive {
+                    "C:" => r"\Device\HarddiskVolume1",
+                    "L:" => r"\??\C:\local",
+                    "M:" => r"\Device\LanmanRedirector\;M:12345\host\share",
+                    "N:" => r"\Device\Mup\host\share",
+                    "O:" => r"\??\UNC\host\share",
+                    "P:" => r"\??\M:\nested",
+                    "R:" => r"\??\R:\loop",
+                    _ => return None,
+                }
+                .to_owned(),
+            )
+        };
+        assert_eq!(checked_path("L:/sub/test.png", mapping).as_deref(), Some(r"C:\local\sub\test.png"));
+        for drive in ["M", "N", "O", "P", "R", "Z"] {
+            assert!(checked_path(&format!("{drive}:/test.png"), mapping).is_none());
+        }
+    }
+
+    #[test]
+    fn do_not_probe_beyond_links_or_missing_components() {
+        let path = r"C:\users\alias\file";
+        for destination in [false, true] {
+            for result in [Some(false), None] {
+                let mut visited = vec![];
+                let allowed = check_entries(path, destination, |entry| {
+                    visited.push(entry.to_string());
+                    if entry.ends_with("alias") {
+                        result
+                    } else {
+                        Some(true)
+                    }
+                });
+                assert_eq!(visited, [r"C:\users", r"C:\users\alias"]);
+                assert_eq!(allowed, destination && result.is_none());
+            }
+        }
+        assert!(check_entries(path, false, |_| Some(true)));
+        assert!(!resident(fs::FILE_ATTRIBUTE_OFFLINE.0));
+        assert!(!resident(fs::FILE_ATTRIBUTE_RECALL_ON_OPEN.0));
+        assert!(!resident(fs::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0));
+        assert!(resident(fs::FILE_ATTRIBUTE_ARCHIVE.0));
     }
     #[test]
     fn ignore_preexisting_clipboard_and_duplicate_changes() {

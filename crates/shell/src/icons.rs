@@ -20,9 +20,21 @@ pub fn search_key(key: &str) -> bool {
 /// Slow; runs on a worker thread. `window` is one of the app's, if it has any.
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix("preview:") {
+        if crate::private_store::managed_picture(p) {
+            return image::decode(&crate::private_store::picture(p)?, 256).ok();
+        }
+        if !desktop_bar_platform::clipboard::local_path(p) {
+            return None;
+        }
         return apps::preview(p, 256);
     }
     if let Some(p) = key.strip_prefix(BIG) {
+        if crate::private_store::managed_picture(p) {
+            return image::decode(&crate::private_store::picture(p)?, crate::jobs::BIG).ok();
+        }
+        if !desktop_bar_platform::clipboard::local_path(p) {
+            return None;
+        }
         return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix(FACE) {

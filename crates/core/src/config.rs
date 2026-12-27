@@ -56,7 +56,6 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
-choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -65,26 +64,6 @@ impl Size {
             Size::Normal => 1.0,
             Size::Large => 1.14,
             Size::Larger => 1.3,
-        }
-    }
-}
-
-impl Engine {
-    pub fn url(self, q: &str) -> String {
-        let base = match self {
-            Engine::Google => "https://www.google.com/search?q=",
-            Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
-            Engine::Bing => "https://www.bing.com/search?q=",
-            Engine::Brave => "https://search.brave.com/search?q=",
-        };
-        format!("{base}{}", crate::search::encode(q))
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Engine::Google => "Google",
-            Engine::DuckDuckGo => "DuckDuckGo",
-            Engine::Bing => "Bing",
-            Engine::Brave => "Brave",
         }
     }
 }
@@ -147,6 +126,8 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
+    /// Look only for verified Desktop Bar releases in this fork.
+    pub auto_update: bool,
     /// `auto`, or the code of one of the languages in `i18n`.
     pub language: String,
     pub name: String,
@@ -248,9 +229,7 @@ pub struct WeatherCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchCfg {
-    pub engine: Engine,
     pub files: bool,
-    pub web: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -292,7 +271,7 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
-    /// Files and https addresses with numbers of one's own.
+    /// Local JSON files with additional limits.
     pub sources: Vec<String>,
     pub number: Number,
     pub count: Count,
@@ -305,6 +284,7 @@ pub struct Ai {
 impl Default for General {
     fn default() -> Self {
         Self {
+            auto_update: true,
             language: crate::i18n::AUTO.into(),
             name: String::new(),
             size: Size::Normal,
@@ -370,7 +350,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: false, web: false, recent: false, all_apps: true }
+        Self { files: false, recent: false, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -443,6 +423,11 @@ impl Config {
         self.bar.order.contains(&Island::ScreenTime)
     }
     pub fn repair(&mut self) {
+        // Old preferences must never turn online providers back on.
+        self.feeds.github.clear();
+        self.feeds.calendars.clear();
+        self.ai.sources.retain(|s| s.as_bytes().get(1) == Some(&b':') && matches!(s.as_bytes().get(2), Some(b'/' | b'\\')));
+        self.bar.order.retain(|i| *i != Island::Github);
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
@@ -494,12 +479,35 @@ mod tests {
         let c = Config::default();
         assert!(c.home.media && c.home.spectrum);
         assert!(!c.feeds.clipboard && !c.alerts.shots && !c.screen_time());
-        assert!(!c.search.web && !c.search.files && !c.search.recent && !c.reads_notifications());
+        assert!(!c.search.files && !c.search.recent && !c.reads_notifications());
         assert!(c.weather.town.is_none() && c.feeds.github.is_empty() && c.feeds.calendars.is_empty());
         assert!(!c.ai.enabled() && c.alerts.agents == Agents::Off);
         let c = Config::parse("[home]\nmedia = false\n[bar]\norder = [\"screen-time\"]");
         assert!(!c.home.media && c.screen_time());
     }
+    #[test]
+    fn legacy_feeds_stay_off_and_updating_is_independent() {
+        let c = Config::parse(
+            r#"
+[general]
+auto_update = false
+[feeds]
+github = "profile"
+calendars = ["https://example.invalid/events"]
+clipboard = true
+[ai]
+sources = ["https://example.invalid/data", 'D:\local.json']
+[bar]
+order = ["github", "apps"]
+"#,
+        );
+        assert!(Config::default().general.auto_update);
+        assert!(!c.general.auto_update && c.feeds.clipboard);
+        assert!(c.feeds.github.is_empty() && c.feeds.calendars.is_empty());
+        assert!(!c.bar.order.contains(&Island::Github));
+        assert_eq!(c.ai.sources, [r"D:\local.json"]);
+    }
+
     #[test]
     fn round_trip() {
         let mut c = Config::default();

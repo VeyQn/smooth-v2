@@ -188,11 +188,22 @@ process means nothing. An app counts as gone when its entry is, and only then do
 
 ## Optional history and notification access
 
-The default configuration leaves history, notification access and external sources off. Enabling clipboard history registers
+The default configuration leaves history and notification access off. Enabling clipboard history registers
 the listener and records the clipboard sequence number. Earlier contents and duplicate notifications are skipped.
 The reader checks that the same opt-in is still active before opening the clipboard, after acquiring it and before returning
-the result. Supported exclusion markers suppress collection. Copied images are stored as PNG files. A separate screenshot
-setting enables shortcut timing and the temporary pill preview. Disabling that preview leaves clipboard history unchanged.
+the result. The Windows clipboard and OLE drop paths honor private formats and reject nonlocal file lists. The clipboard
+reader also skips known password managers. Text filters catch likely credentials but can miss secrets. Image contents
+are never checked for passwords. Copying a suggested login code sets Windows clipboard history and sync exclusions.
+
+The screenshot setting controls shortcut timing and the pill preview. Even if the Snipping Tool editor already has focus,
+the first image gets a preview. Recent edits of the same dimensions can replace an unpinned image from that editing session.
+The app uses OLE copy semantics to drag a file into a target. A canceled drag returns the thumbnail to the pill.
+
+Unpinned entries live in memory until exit or expiry, at most 72 hours after the last copy. The stash also enforces count
+and size limits. The serializer filters entries again so only eligible pins persist. The Windows account's DPAPI protection
+covers both `stash.dat` and pinned image bytes. The WIC encoder writes directly to memory. Drag, open, edit and reveal
+can export a plaintext PNG on demand. Export cleanup runs after 15 minutes, when an entry is forgotten and on exit.
+Removal is best effort because a receiving application can still hold the file open.
 
 Notifications in Home, notifications in the pill and login code suggestions each require access to the Windows notification
 list. The listener runs while any of these options is on. Desktop Bar keeps notifications in memory. Code detection is local
@@ -200,25 +211,31 @@ and temporary, and the clipboard history path rejects active code suggestions. S
 Screen time widget in the configured bar order as its switch and records daily time by foreground app. The optional recent
 files list comes from Windows when Start opens and is discarded when Start closes.
 
-## Feeds and AI sources
-
-Only submitted settings start feed requests. A submitted town search goes to Open-Meteo, and choosing a result enables
-forecast requests by coordinates. Weather and calendar subscriptions refresh every 30 minutes. Public GitHub contributions
-refresh hourly for the submitted username. The HTTPS reader disables cookies and automatic authentication and caps responses
-at 8 MiB. The calendar worker caches the last successful ICS download on disk and combines subscribed events with local entries
-for display. Only local entries have a deletion index.
+## Local usage sources
 
 The limits worker reads enabled sources such as local T3 Code caches, Codex session files, Claude app usage history and
-user-specified JSON files or HTTPS addresses. T3 Code agent alerts use a separate opt-in to read local thread state.
+user-specified local JSON files. T3 Code agent alerts use a separate opt-in to read local thread state.
 Selecting Claude Code installs a local status-line command in its settings. Desktop Bar saves the previous status-line
 value and restoration metadata in `claude-statusline.json`. The command writes only numeric percentages and reset times
 for the five-hour and seven-day usage windows to `claude.json`. Disconnect and uninstall restore the previous setting
 only if the command still belongs to Desktop Bar, preserving later edits.
 
+## Automatic updates
+
+The updater is the only built-in network client. It defaults to on, checks about a minute after launch and repeats daily.
+It requests the latest stable release of `k1ri2o/smooth-v2` through GitHub's HTTPS API. It only accepts a newer `vX.Y.Z`
+release and the asset named `desktop-bar.exe`. The download must match the exact byte count and SHA-256 digest in the
+release metadata. The executable's Windows product information must identify Desktop Bar and match the release version.
+This trusts the publisher's GitHub account. The update installs on exit and runs on the next launch.
+
+The WinHTTP client in `platform/web.rs` disables cookies, automatic authentication and automatic redirects.
+It caps metadata at 1 MiB and the executable at 40 MiB. The asset request uses a numeric GitHub asset ID and can
+follow one HTTPS redirect to a recognized GitHub release storage host. User data and configuration never supply a URL.
+
 ## Local data and testing
 
 The [README](../README.md) lists the local files and opt-in features. Invalid settings and lists can be saved as
 `.broken.toml` or `.bad` before recovery. The shell writes changes through temporary files and renames them in place.
-Disabling a history feature stops future collection. Existing history files and cached calendars can remain in the data folder.
+Disabling clipboard history stops new entries. Pinned items can remain in the data folder until explicitly deleted.
 
 See [development checks](../CONTRIBUTING.md) for trial mode, static rendering and test commands.

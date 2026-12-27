@@ -75,6 +75,15 @@ impl Pixels {
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
+// A small, compressed clipboard image can describe a huge output surface.
+// Apply the same byte limit as for GDI bitmaps before allocating any rows.
+fn decoded_length(w: u32, h: u32) -> Option<usize> {
+    if w.max(h) > u16::MAX as u32 {
+        return None;
+    }
+    let n = w.checked_mul(h)?.checked_mul(4)?;
+    (1..=512 << 20).contains(&n).then_some(n as usize)
+}
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {
         let (mut w, mut h) = (0, 0);
@@ -90,9 +99,12 @@ fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<
             s.Initialize(&src, w, h, WICBitmapInterpolationModeFant)?;
             src = s.cast()?;
         }
+        let len = decoded_length(w, h).ok_or(Error::from(E_INVALIDARG))?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        let mut bgra = Vec::new();
+        bgra.try_reserve_exact(len).map_err(|_| Error::from(E_OUTOFMEMORY))?;
+        bgra.resize(len, 0);
         c.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
         Ok(Pixels { w, h, bgra })
     }
@@ -128,13 +140,44 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     unsafe {
         let f = wic()?;
-        let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
-        let c = f.CreateFormatConverter()?;
-        c.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let s = f.CreateStream()?;
         s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        write_png(&f, &s, p)
+    }
+}
+
+/// Encode directly into memory so clipboard images can be protected before any disk write.
+pub fn png(p: &Pixels) -> Result<Vec<u8>> {
+    unsafe {
+        let s = StructuredStorage::CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        write_png(&wic()?, &s, p)?;
+        let mut stat = STATSTG::default();
+        s.Stat(&mut stat, STATFLAG_NONAME)?;
+        let size = u32::try_from(stat.cbSize).map_err(|_| Error::from(E_OUTOFMEMORY))?;
+        let mut bytes = Vec::<u8>::new();
+        bytes.try_reserve_exact(size as usize).map_err(|_| Error::from(E_OUTOFMEMORY))?;
+        bytes.resize(size as usize, 0);
+        s.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut read = 0;
+        s.Read(bytes.as_mut_ptr().cast(), size, Some(&mut read)).ok()?;
+        if read != size || size == 0 {
+            return Err(E_FAIL.into());
+        }
+        Ok(bytes)
+    }
+}
+
+fn write_png(f: &IWICImagingFactory, s: &IStream, p: &Pixels) -> Result<()> {
+    let stride = p.w.checked_mul(4).ok_or(Error::from(E_INVALIDARG))?;
+    if stride == 0 || p.h == 0 || stride.checked_mul(p.h).map(|n| n as usize) != Some(p.bgra.len()) {
+        return Err(E_INVALIDARG.into());
+    }
+    unsafe {
+        let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, stride, &p.bgra)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        e.Initialize(&s, WICBitmapEncoderNoCache)?;
+        e.Initialize(s, WICBitmapEncoderNoCache)?;
         let mut fr = None;
         e.CreateNewFrame(&mut fr, std::ptr::null_mut())?;
         let fr = fr.ok_or(Error::from(E_FAIL))?;
@@ -281,6 +324,28 @@ pub fn trim(p: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_size_rejects_overflow_and_excessive_output() {
+        assert_eq!(decoded_length(7680, 4320), Some(7680 * 4320 * 4));
+        assert_eq!(decoded_length(0, 50), None);
+        assert_eq!(decoded_length(u32::MAX, 2), None);
+        assert_eq!(decoded_length(65535, 65535), None);
+        assert_eq!(decoded_length(16_384, 16_384), None);
+    }
+
+    #[test]
+    fn in_memory_png_roundtrips_pixels_and_rejects_incomplete_rows() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let mut p = Pixels { w: 2, h: 2, bgra: vec![12, 50, 209, 255, 0, 0, 0, 0, 128, 0, 0, 128, 2, 1, 0, 255] };
+        let encoded = png(&p).unwrap();
+        assert!(encoded.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(decode(&encoded, 0).unwrap(), p);
+        p.bgra.pop();
+        assert_eq!(png(&p).unwrap_err().code(), E_INVALIDARG);
+        unsafe { CoUninitialize() };
+    }
+
     #[test]
     fn alpha_edges_are_premultiplied_once_and_empty_icons_fall_back() {
         let pixel = |channels: [u8; 4]| Pixels { w: 1, h: 1, bgra: channels.to_vec() };

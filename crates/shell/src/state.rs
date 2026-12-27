@@ -5,7 +5,7 @@ use desktop_bar_core::color::{Color, Palette};
 use desktop_bar_core::config::{Agents, AppsOn, Config, Island};
 use desktop_bar_core::date::{minutes, Date};
 use desktop_bar_core::edit::TextBox;
-use desktop_bar_core::feeds::{Town, Weather};
+use desktop_bar_core::feeds::Weather;
 use desktop_bar_core::ics::Event;
 use desktop_bar_core::stash::{Sort, Stash};
 use desktop_bar_core::store::{OwnEvent, ScreenTime, Todo};
@@ -80,12 +80,12 @@ pub enum Page {
     Alerts,
     Keys,
     Ai,
-    Feeds,
+    Clipboard,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Clipboard, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,9 +103,6 @@ pub enum Field {
     Agenda,
     Timer,
     WifiPassword,
-    Town,
-    Github,
-    Calendar,
     /// A file or address with limits.
     Limits,
     Name,
@@ -219,7 +216,6 @@ pub enum Act {
     Url(String),
     Reveal(String),
     Copy(String),
-    Town(Town),
     Set(Change),
     Autostart(bool),
     Claude(Claude),
@@ -364,7 +360,6 @@ pub struct State {
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
-    pub towns: Vec<Town>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
@@ -448,7 +443,6 @@ impl State {
             volume_until: None,
             tray: vec![],
             weather: None,
-            towns: vec![],
             events: vec![],
             own: vec![],
             todos: vec![],

@@ -15,7 +15,7 @@ From the folder containing `desktop-bar.exe`, run this command in PowerShell.
 .\desktop-bar.exe --try
 ```
 
-Trial mode leaves the Windows taskbar and keyboard shortcuts in place. Quit the trial before starting a normal session. Close any other taskbar replacement first.
+Trial mode leaves the Windows taskbar and keyboard shortcuts in place and skips automatic updates. Quit the trial before starting a normal session. Close any other taskbar replacement first.
 
 | Command | Effect |
 | --- | --- |
@@ -43,50 +43,60 @@ Under **Settings → Home panel**, turn off **Music spectrum** to keep playback 
 
 ## Privacy
 
-Desktop Bar has no analytics, automatic update checks or required account. It uses live Windows information for apps, windows, tray icons, system load and microphone or camera activity indicators. Enter a display name under **Settings → General** if you want a personal greeting.
+Desktop Bar needs no account and has no analytics. It reads Windows information locally to display apps, tray icons, system load and microphone or camera activity indicators. Automatic updates are its only built-in network requests. For offline use, turn off **Settings → Privacy → Automatic updates**.
 
-### Optional features
+### Clipboard and screenshots
+
+Clipboard history starts off. Turn on **Remember what I copy** during setup or under **Settings → Clipboard** to start a searchable history of new copies. This also enables **Stash** in Home and **Screenshots** in the center pill. You can adjust these independently, including how long the preview stays visible. Disabling the preview still lets history keep copied images.
+
+1. Take a screenshot with **Win+Shift+S** or **Print Screen** and let Windows copy it to the clipboard.
+2. Drag the thumbnail from the pill into an app that accepts files. Open the preview to copy, draw on, pin or delete the image.
+3. Press **Win+V** to find an earlier copy. **Enter** pastes it, **Ctrl+Enter** copies it, **Ctrl+P** pins or unpins it, and **Delete** removes it. Turn off **Win+V** in Clipboard settings to leave the shortcut to Windows.
+
+**Only pins survive a restart.** Unpinned entries stay in memory for up to 72 hours from the last copy or until you quit. Older entries may be discarded sooner to limit memory use. **Clear everything** leaves pins in place. Delete a pin individually to remove it. Copied files are references to local paths, so deleting an entry leaves the original file alone.
+
+Pinned history and its images are encrypted with Windows Data Protection (DPAPI) for your Windows account. Dragging, opening, editing or revealing an image creates a temporary, unencrypted PNG for other apps to use. Desktop Bar tries to remove exports after 15 minutes, when you clear the corresponding entries, or when you quit. An interrupted exit or an open file can delay cleanup. Apps you share an image with can keep their own copies.
+
+**Password detection can miss secrets.** Desktop Bar skips private clipboard formats, copies from known password managers, likely credentials and active login codes. It does not inspect images for sensitive text. Disable history before copying anything you cannot risk keeping. Windows clipboard history, cloud sync and Snipping Tool's own saved screenshots are managed separately by Windows.
+
+For a new Wi-Fi connection, Desktop Bar uses a temporary Windows profile and clears the password field when you submit or dismiss it. After a successful connection, it asks Windows to save the profile for your account. Desktop Bar keeps no Wi-Fi password database.
+
+### Automatic updates
+
+Updates are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about a minute after launch and then daily. A newer release must have a `vX.Y.Z` tag and a `desktop-bar.exe` asset. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version before installing it on exit. The new version runs the next time you start the bar. The previous executable stays alongside it as `desktop-bar.previous.exe`.
+
+GitHub receives a normal HTTPS request including your IP address. Desktop Bar sends no clipboard contents, search terms, settings or usage history. Links on the **About** page open the fork in your browser only when selected.
+
+### Other optional features
 
 These features start **off**. Open **Settings → Privacy** for the main switches and links to related settings.
 
 | Setting | What it accesses |
 | --- | --- |
-| Remember what I copy | Saves newly copied text, file paths and images, including screenshots, in a searchable local history. Enables Stash in Home and makes Win+V available. You can turn off Win+V under **Shortcuts**. |
-| Notifications → Screenshots | With clipboard history enabled, offers a temporary, draggable screenshot preview in the pill. |
 | Notifications | Separate switches let Home display Windows notifications, show new ones in the pill, or find login codes locally. Each needs notification access. The Home switch enables Win+N when the Windows key integration is active. |
 | Screen time | Adds a bar widget and saves daily foreground time by app on this PC. |
-| Start and search | Separate switches show recent files from Windows, search local files or add web results. Web queries go to your browser when you open a result. |
-| AI limits | Reads usage data from selected local sources such as Codex session files, T3 Code caches, the Claude app or a JSON file. See below for Claude Code and HTTPS sources. |
+| Start and search | Separate switches show recent files from Windows and search the local Windows index. |
+| AI limits | Reads selected local sources such as Codex session files, T3 Code caches, the Claude app or a JSON file. |
 | Notifications → Agents | Reads local T3 Code thread titles and status so you can open threads that need attention. |
 
-Login code suggestions are temporary. While a suggestion is active, Desktop Bar keeps the code and matching copies out of its history. A code you copy still goes to the Windows clipboard. Other clipboard contents can include sensitive data. Clearing Stash keeps pinned items, which you can delete individually.
+Login code suggestions are temporary. When you copy a suggested code, Desktop Bar places it on the Windows clipboard with flags requesting exclusion from history and cloud sync.
 
 Selecting **AI limits → Claude Code** replaces the Claude Code status line with a local Desktop Bar command. The command saves usage percentages and reset times for the five-hour and seven-day windows. Disconnecting or uninstalling restores the previous status line if the Desktop Bar command is still in place.
 
-### Online sources
-
-No feeds are configured by default. Once you add a source, Desktop Bar refreshes it in the background until you remove it.
-
-| Source | What goes online |
-| --- | --- |
-| Weather and accounts → Weather | Press Enter to send a town search to [Open-Meteo](https://open-meteo.com/). Choosing a town enables forecasts using its coordinates, refreshed every 30 minutes. |
-| Weather and accounts → GitHub | Press Enter to load public contributions for the username you entered. Refreshes hourly. |
-| Weather and accounts → Calendars | Downloads each calendar from its supplied HTTPS address every 30 minutes. Local calendar entries stay on this PC. |
-| AI limits → Something else | Desktop Bar fetches usage data from the HTTPS address you enter. A local JSON file works offline. |
-
 ### Local storage
 
-**Settings → Privacy → Open folder** opens `%LOCALAPPDATA%\DesktopBar`. Set `DESKTOP_BAR_HOME` to use a separate folder. Saved data is unencrypted. Keep private feed URLs and any access tokens in them out of shared copies of `config.toml`.
+**Settings → Privacy → Open folder** opens `%LOCALAPPDATA%\DesktopBar`. Set `DESKTOP_BAR_HOME` to use a separate folder. Other than pinned clipboard data, treat the files here as plain text. Keep the folder private.
 
 | Files | Contents |
 | --- | --- |
-| `config.toml`, `todos.json`, `events.json` | Preferences, pins, configured sources, to-dos and local calendar entries |
+| `config.toml`, `todos.json`, `events.json` | Preferences, pinned apps, to-dos and local calendar entries |
 | `taskbar.txt`, `timer.json` | Temporary taskbar and timer recovery state |
-| `stash.json`, `stash/`, `screen.json` | Optional clipboard history, copied images and per-app time |
-| `calendars/` | Cached copies of subscribed calendars |
+| `stash.dat`, `stash/` | Encrypted clipboard pins and pinned images |
+| `stash-exports/` | Temporary PNGs for opening, editing, revealing or dragging images |
+| `screen.json` | Optional daily per-app time |
 | `claude-statusline.json`, `claude.json` | Claude Code status-line backup and usage limits |
 
-Turning off history stops new entries. Previously saved files can remain. The uninstaller offers to remove local data.
+When history first opens after an upgrade from 0.8, Desktop Bar migrates eligible pins from `stash.json`, discards unpinned entries and removes the old index after a successful migration. Turning off history clears the current session and stops new entries. Remove saved pins individually before turning it off if you want to discard them. The uninstaller offers to remove local data.
 
 ## Build from source
 
@@ -102,4 +112,4 @@ See the [changes](CHANGELOG.md), [design notes](docs/DESIGN.md) and [development
 
 ## License
 
-Desktop Bar is distributed under [GNU GPL version 3](LICENSE). Weather data by [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [credits and component licenses](NOTICE.md) for the source of this fork and the licenses of the reusable crates.
+Desktop Bar is distributed under [GNU GPL version 3](LICENSE). See [credits and component licenses](NOTICE.md) for the source of this fork and the licenses of the reusable crates.

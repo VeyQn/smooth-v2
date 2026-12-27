@@ -51,12 +51,7 @@ pub fn draw(ui: &mut Ui) {
     let st = ui.st;
     let mut a = ui.p.area().inset(PAD, PAD);
     let top = a.cut_top(48.0);
-    let hint = match (st.cfg.search.files, st.cfg.search.web) {
-        (true, true) => tr("Search apps, files and the web"),
-        (true, false) => tr("Search apps and files"),
-        (false, true) => tr("Search apps and the web"),
-        (false, false) => tr("Search apps"),
-    };
+    let hint = if st.cfg.search.files { tr("Search apps and files") } else { tr("Search apps") };
     ui.field(top, Field::Search, hint, Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
     if searching(st) {

@@ -1,22 +1,19 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use desktop_bar_core::agents::Agent;
 use desktop_bar_core::color::Color;
-use desktop_bar_core::date::{self, Date};
-use desktop_bar_core::feeds::{self, Town, Weather};
 use desktop_bar_core::i18n::tr;
-use desktop_bar_core::ics::{self, Event};
 use desktop_bar_core::removal::Remove;
 use desktop_bar_core::stash::{is_shot, Picture, StashKind};
 use desktop_bar_core::usage::{self, Plan};
 use desktop_bar_platform as os;
 use desktop_bar_platform::image::Pixels;
-use desktop_bar_platform::util::{data_dir, hwnd, thread, to_local};
+use desktop_bar_platform::util::{data_dir, hwnd, thread};
 use desktop_bar_platform::Post;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -35,7 +32,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
-    Copied(Copied),
+    Copied(u64, Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -52,10 +49,7 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
-    Weather(Town, Option<Weather>),
-    Towns(String, Vec<Town>),
-    Events(Vec<String>, Vec<Event>),
-    Github(String, Vec<(Date, u8, u32)>),
+    Update(crate::update::Package),
     Limits(Box<desktop_bar_core::config::Ai>, Vec<Plan>, Found),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
@@ -120,6 +114,7 @@ impl Loader {
 }
 
 pub struct Copied {
+    pub png: Option<Vec<u8>>,
     pub kind: StashKind,
     pub picture: Option<Picture>,
     /// A small version of a screenshot, to show at once.
@@ -128,29 +123,28 @@ pub struct Copied {
 
 /// Reads what was copied, when told that something was. Programs may take their time to hand it over,
 /// and a big picture takes a while to save.
-pub fn clips(link: &Link) -> Sender<()> {
-    let (tx, rx) = channel::<()>();
+pub fn clips(link: &Link) -> Sender<u64> {
+    let (tx, rx) = channel::<u64>();
     let link = link.clone();
     thread("clipboard", move || {
         let mut sequence = 0;
-        while rx.recv().is_ok() {
-            // Of several in a row only the last is still there.
-            while rx.try_recv().is_ok() {}
+        while let Ok(mut epoch) = rx.recv() {
+            while let Ok(later) = rx.try_recv() {
+                epoch = later;
+            }
             // What we copied ourselves is already where it belongs.
             if os::clipboard::owner() == link.host {
                 continue;
             }
-            // Asked first: the program may be gone once its picture has been read.
-            let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { kind, picture: None, small: None });
-            let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
+            let plain = |kind| Some(Copied { kind, picture: None, small: None, png: None });
+            let c = os::clipboard::read_changed_with_source(0, &mut sequence).and_then(|(c, from)| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
-                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+                os::clipboard::Clip::Image(p) => keep_picture(&p, &from),
+                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, &from),
             });
             if let Some(c) = c {
-                link.send(Msg::Copied(c));
+                link.send(Msg::Copied(epoch, c));
             }
         }
     });
@@ -158,38 +152,21 @@ pub fn clips(link: &Link) -> Sender<()> {
 }
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;
-/// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
-/// folder of its own.
-fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
+/// Encode a clean PNG in memory. Only pinning commits a picture to local storage.
+fn keep_picture(p: &Pixels, from: &str) -> Option<Copied> {
     if !os::clipboard::watching() {
         return None;
     }
     let shot = is_shot(from, os::keys::since_snip());
-    let dir = data_dir().join("stash");
-    // The same picture gets the same name, so copying it twice keeps it once.
-    let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));
-    let own = dir.join(format!("{sum:016x}"));
-    // Versions before 0.4 had no folders.
-    let old = own.with_extension("png");
-    let there = || std::fs::read_dir(&own).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
-    let path = match Some(old).filter(|o| o.exists()).or_else(there) {
-        Some(p) => p,
-        None => {
-            std::fs::create_dir_all(&own).ok()?;
-            let what = if shot { tr("Screenshot") } else { tr("Picture") };
-            let path = own.join(format!("{what} {}.png", date::stamp(os::util::local_now())));
-            match png {
-                Some(b) => desktop_bar_core::store::write_atomic(&path, b).ok()?,
-                None => os::image::save_png(&path, p).ok()?,
-            }
-            path
-        }
-    };
+    let png = os::image::png(p).ok()?;
+    let what = if shot { tr("Screenshot") } else { tr("Picture") };
+    let path = crate::private_store::name(os::wins::icon_key(p), what)?;
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
     Some(Copied {
-        picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
+        picture: Some(Picture { w: p.w, h: p.h, bytes: png.len() as u64, shot }),
+        png: Some(png),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
-        kind: StashKind::Image(path.to_string_lossy().into_owned()),
+        kind: StashKind::Image(path),
     })
 }
 
@@ -315,63 +292,6 @@ pub fn files(link: &Link, query: String) {
     });
 }
 
-pub fn weather(link: &Link, t: &Town) {
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
-        t.lat, t.lon
-    );
-    let link = link.clone();
-    let town = t.clone();
-    thread("weather", move || link.send(Msg::Weather(town, os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
-}
-pub fn towns(link: &Link, name: &str) {
-    // It knows `zh`, but not `zh-tw`.
-    let lang = desktop_bar_core::i18n::language_code().split('-').next().unwrap_or("en");
-    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", desktop_bar_core::search::encode(name));
-    let link = link.clone();
-    let query = name.to_string();
-    thread("towns", move || link.send(Msg::Towns(query, os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
-}
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
-pub fn calendars(link: &Link, urls: Vec<String>) {
-    let link = link.clone();
-    thread("calendars", move || {
-        let today = Date::of(os::util::local_now());
-        let dir = data_dir().join("calendars");
-        let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
-        for u in &urls {
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = desktop_bar_core::store::write_atomic(&copy, t.as_bytes());
-                    t
-                }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
-            };
-            all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
-        }
-        all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(urls, all));
-    });
-}
-fn hash(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
-}
-pub fn github(link: &Link, user: &str) {
-    if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return;
-    }
-    let url = format!("https://github.com/users/{user}/contributions");
-    let link = link.clone();
-    let user = user.to_owned();
-    thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
-            link.send(Msg::Github(user, feeds::contributions(&t)));
-        }
-    });
-}
-
 /// Where the status line command leaves what Claude Code told it.
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
@@ -433,10 +353,7 @@ pub fn limits(link: &Link, cfg: &desktop_bar_core::config::Ai) {
             all.extend(t3);
         }
         for s in &cfg.sources {
-            let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
-                false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
-            };
+            let own = if os::clipboard::local_path(s) { std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default() } else { Default::default() };
             found.own.push(own.len());
             all.extend(own);
         }
@@ -453,18 +370,6 @@ pub fn limits(link: &Link, cfg: &desktop_bar_core::config::Ai) {
             link.send(Msg::Limits(Box::new(cfg), all, found));
         }
     });
-}
-/// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
-    static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
-    let mut kept = KEPT.lock().unwrap();
-    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
-        return k.2.clone();
-    }
-    let text = os::web::get(url).unwrap_or_default();
-    kept.retain(|k| k.0 != url);
-    kept.push((url.into(), Instant::now(), text.clone()));
-    text
 }
 type Dated = (std::time::SystemTime, PathBuf);
 /// In the folder of the Claude app: there is one for each edition of it.

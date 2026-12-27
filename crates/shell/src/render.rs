@@ -163,6 +163,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
         }
         "weather" => What::Weather,
+        "settings-clipboard-on" => {
+            st.cfg.feeds.clipboard = true;
+            st.cfg.home.stash = true;
+            st.cfg.alerts.shots = true;
+            What::Settings(Page::Clipboard)
+        }
         "about" => What::Settings(Page::About),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),

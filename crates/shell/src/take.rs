@@ -21,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 pub enum Load {
     Files(Vec<String>),
     Text(String),
+    /// An encrypted local image. Only a user-initiated drag needs a PNG.
+    Picture(String),
 }
 
 /// One of ours is under way, so our own windows do not want it.
@@ -56,12 +58,12 @@ pub fn start(link: &Link, load: Load) -> bool {
         // The button went down in one of our windows. Sharing the state of the input with that
         // thread lets this one take over the pointer.
         let shared = AttachThreadInput(me, ui, true).as_bool();
-        let done = drag(&load);
+        let done = ole.is_ok() && drag(&load).unwrap_or(false);
         if shared {
             let _ = AttachThreadInput(me, ui, false);
         }
         OURS.store(false, Relaxed);
-        link.send(Msg::Taken(done.unwrap_or(false)));
+        link.send(Msg::Taken(done));
         if ole.is_ok() {
             OleUninitialize();
         }
@@ -93,11 +95,19 @@ fn watch(link: &Link) {
 
 unsafe fn drag(load: &Load) -> Result<bool> {
     unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        if GetAsyncKeyState(button.0 as i32) >= 0 {
+            return Ok(false);
+        }
         let data = match load {
             Load::Files(f) => files(f)?,
             Load::Text(t) => text(t)?,
+            Load::Picture(p) => {
+                // Decode away from the bar thread. Never hand the protected blob to the target.
+                let png = crate::private_store::export(p).ok_or_else(|| Error::from(E_FAIL))?;
+                files(&[png])?
+            }
         };
-        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
         if GetAsyncKeyState(button.0 as i32) >= 0 {
             return Ok(false);
         }
@@ -130,6 +140,7 @@ unsafe fn text(t: &str) -> Result<IDataObject> {
         let g = GlobalAlloc(GMEM_MOVEABLE, b.len() * 2)?;
         let p = GlobalLock(g) as *mut u16;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return Err(E_OUTOFMEMORY.into());
         }
         std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
@@ -137,7 +148,45 @@ unsafe fn text(t: &str) -> Result<IDataObject> {
         let format = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: g }, ..Default::default() };
         // The object owns the memory from here on.
-        data.SetData(&format, &medium, true)?;
+        if let Err(error) = data.SetData(&format, &medium, true) {
+            let _ = GlobalFree(Some(g));
+            return Err(error);
+        }
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_objects_offer_windows_files_and_unicode_text() {
+        // Inspect standalone objects, without touching the clipboard or starting a drag.
+        let format = |cf: CLIPBOARD_FORMAT| FORMATETC { cfFormat: cf.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        unsafe {
+            OleInitialize(None).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let path = exe.to_str().unwrap().trim_start_matches(r"\\?\");
+            let mut file = files(&[path.into()]).unwrap().GetData(&format(CF_HDROP)).unwrap();
+            let drop = HDROP(file.u.hGlobal.0);
+            let count = DragQueryFileW(drop, u32::MAX, None);
+            let mut output = vec![0u16; DragQueryFileW(drop, 0, None) as usize + 1];
+            let n = DragQueryFileW(drop, 0, Some(&mut output)) as usize;
+            ReleaseStgMedium(&mut file);
+            assert_eq!(count, 1);
+            assert!(String::from_utf16(&output[..n]).unwrap().eq_ignore_ascii_case(path));
+
+            let sample = "drag café ☕";
+            let mut data = text(sample).unwrap().GetData(&format(CF_UNICODETEXT)).unwrap();
+            let handle = data.u.hGlobal;
+            let ptr = GlobalLock(handle).cast::<u16>();
+            assert!(!ptr.is_null());
+            let copy = PCWSTR(ptr).to_string().unwrap();
+            let _ = GlobalUnlock(handle);
+            ReleaseStgMedium(&mut data);
+            OleUninitialize();
+            assert_eq!(copy, sample);
+        }
     }
 }

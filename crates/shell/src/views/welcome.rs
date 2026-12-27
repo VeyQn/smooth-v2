@@ -19,21 +19,25 @@ pub fn draw(ui: &mut Ui, step: u8) {
     let next = foot.cut_right(140.0);
     match step {
         0 => {
-            a.cut_top(22.0);
+            a.cut_top(12.0);
             ui.text(tr("Welcome"), a.cut_top(36.0), 26.0, 600, c.text);
             a.cut_top(6.0);
             let h = ui.para(tr("Use the bar to open apps and switch windows. Select the pill in the middle for music, timers and your calendar."), a, 14.0, c.dim);
             a.cut_top(h + 20.0);
-            for (gl, t) in [
-                (g::KEYBOARD, tr("The Windows key opens Start and search")),
-                (g::SHIELD, tr("No account required. History is off by default.")),
-                (g::RESTART, tr("Quit at any time and your taskbar comes back")),
-            ] {
+            for (gl, t) in [(g::KEYBOARD, tr("The Windows key opens Start and search")), (g::RESTART, tr("Quit at any time and your taskbar comes back"))] {
                 let mut r = a.cut_top(30.0);
                 ui.p.icon(gl, r.cut_left(20.0), 15.0, c.accent);
                 r.cut_left(12.0);
                 ui.text(t, r, 13.5, 400, c.text);
             }
+            a.cut_top(8.0);
+            let r = a.cut_top(64.0);
+            ui.card(r);
+            let q = r.inset(16.0, 0.0);
+            let label = tr("Remember what I copy");
+            ui.text(label, rect(q.x, q.y + 8.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
+            ui.para(tr("Save copies and screenshots on this PC"), rect(q.x, q.y + 28.0, q.w - 60.0, 32.0), 12.0, c.dim);
+            ui.toggle(r, 16.0, 16.0, st.cfg.feeds.clipboard, label, Act::Set(Rc::new(super::settings::toggle_clipboard)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(1)));
         }
         1 => {

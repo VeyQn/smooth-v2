@@ -779,12 +779,6 @@ impl App {
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
-            Field::Town => {
-                // Only submitting the field authorizes a location search.
-                self.cancel(Tick::Towns);
-                self.st.towns.clear();
-                self.dirty |= topic::VIEW;
-            }
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             _ => {}

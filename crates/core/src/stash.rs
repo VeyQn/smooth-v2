@@ -1,4 +1,4 @@
-//! What was copied, newest first: texts, files, pictures, codes from messages.
+//! What was copied, newest first. Only safe, explicitly pinned items persist.
 use crate::color::Color;
 use crate::i18n::tr;
 use crate::search::fold;
@@ -34,6 +34,111 @@ pub enum StashKind {
         code: String,
         from: String,
     },
+}
+
+impl StashKind {
+    /// All paths into the stash, including drops and older saved entries, apply
+    /// the same rule. Never persist a transient notification code, even if pinned.
+    pub fn sensitive(&self) -> bool {
+        match self {
+            Self::Code { .. } => true,
+            Self::Text(t) => sensitive_text(t),
+            Self::Image(_) | Self::Files(_) => false,
+        }
+    }
+}
+
+/// A second line of defense for text copied from a source with no privacy
+/// marker. A plain password can look exactly like ordinary prose. Do not
+/// classify every number, e-mail address, code sample or URL as a secret.
+pub fn sensitive_text(text: &str) -> bool {
+    let text = text.trim();
+    let low = text.to_ascii_lowercase();
+    if low.contains("otpauth://") || low.contains("otpauth-migration://") || low.contains("-----begin ") && (low.contains("private key-----") || low.contains("private key block-----")) {
+        return true;
+    }
+    // Inspect only the userinfo part of a URI. A colon in the host or path
+    // (such as a port number), or an ordinary mail address, is unrelated.
+    if low.split("://").skip(1).any(|rest| {
+        let authority = rest.split(['/', '?', '#', ' ', '\n', '\r', '\t']).next().unwrap_or_default();
+        authority.rsplit_once('@').and_then(|(info, _)| info.split_once(':')).is_some_and(|(_, password)| !password.is_empty())
+    }) {
+        return true;
+    }
+    // Match individual keys in forms, connection strings, command lines,
+    // JSON and environment files. Do not log the field name or its value.
+    const KEYS: &[&str] = &[
+        "password",
+        "passwd",
+        "passphrase",
+        "passcode",
+        "pwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "api key",
+        "private_key",
+        "privatekey",
+        "client_secret",
+        "clientsecret",
+        "secret",
+        "secret_access_key",
+        "token",
+        "access_token",
+        "accesstoken",
+        "refresh_token",
+        "refreshtoken",
+        "id_token",
+        "auth_token",
+        "session_token",
+        "api_token",
+        "otp",
+        "totp",
+        "recovery code",
+    ];
+    if KEYS.iter().any(|key| {
+        low.match_indices(key).any(|(i, _)| {
+            if i > 0 && low.as_bytes()[i - 1].is_ascii_alphanumeric() {
+                return false;
+            }
+            let tail = &low[i + key.len()..];
+            let rest = tail.trim_start_matches(['\'', '"']).trim_start();
+            let value = rest
+                .strip_prefix(['=', ':', '：'])
+                .or_else(|| matches!(*key, "password" | "passphrase" | "passcode" | "pwd").then(|| rest.strip_prefix("is ")).flatten())
+                .or_else(|| (low[..i].ends_with("--") && tail.starts_with(char::is_whitespace)).then_some(rest));
+            value.is_some_and(|s| !s.trim_start().trim_start_matches(['\'', '"']).is_empty())
+        })
+    }) {
+        return true;
+    }
+    if low.contains("authorization:") || low.strip_prefix("bearer ").is_some_and(|s| s.len() >= 12 && !s.contains(char::is_whitespace)) {
+        return true;
+    }
+    // Avoid treating a postal code, ticket number or phone number as an OTP.
+    if text.len() <= 4096
+        && ["verification", "one-time", "one time", "login code", "security code", "2fa", "otp", "passcode", "验证码", "認証コード", "인증번호"].iter().any(|t| low.contains(t))
+        && crate::codes::find(text).is_some()
+    {
+        return true;
+    }
+    // Recognizable bearer tokens, including those pasted into a larger block.
+    if text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).filter(|s| s.len() >= 20).any(|token| {
+        ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "sk-proj-", "sk_live_", "rk_live_"].iter().any(|p| token.starts_with(p))
+            || token.starts_with("sk-") && token.len() >= 32
+            || token.starts_with("eyJ") && token.matches('.').count() == 2 && token.split('.').all(|s| s.len() >= 5)
+    }) {
+        return true;
+    }
+    // A compact, mixed-case generated password with a number and unusual
+    // punctuation. Avoid paths, links, UUIDs, mail addresses and ordinary filenames.
+    (8..=128).contains(&text.len())
+        && text.bytes().all(|b| b.is_ascii_graphic())
+        && !text.contains(['/', '\\', ':', '.'])
+        && text.bytes().any(|b| b.is_ascii_uppercase())
+        && text.bytes().any(|b| b.is_ascii_lowercase())
+        && text.bytes().any(|b| b.is_ascii_digit())
+        && (text.contains(['!', '$', '%', '^', '*', '~', '|']) || text.len() >= 10 && text.contains(['@', '&', '+', '=']))
 }
 
 /// What is known about a picture besides its name.
@@ -140,9 +245,8 @@ impl StashItem {
             _ => 0,
         }
     }
-    /// Something that is worthless in a few minutes, and nobody's business.
-    fn passing(&self) -> bool {
-        matches!(self.kind, StashKind::Code { .. }) && !self.pinned
+    fn persistent(&self) -> bool {
+        self.pinned && !self.kind.sensitive()
     }
     fn is_image(&self) -> bool {
         matches!(self.kind, StashKind::Image(_))
@@ -189,9 +293,9 @@ pub struct Stash {
     next: u64,
 }
 
-/// Login codes are never written down, unless somebody pinned one.
+/// Pending saves and old code paths must respect the same boundary as exit.
 fn lasting<S: Serializer>(items: &[StashItem], s: S) -> Result<S::Ok, S::Error> {
-    s.collect_seq(items.iter().filter(|i| !i.passing()))
+    s.collect_seq(items.iter().filter(|i| i.persistent()))
 }
 
 impl Stash {
@@ -201,9 +305,13 @@ impl Stash {
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
+    const SESSION_SECONDS: i64 = 72 * 60 * 60;
 
     /// The same thing copied again moves up. Returns image files that fell out.
     pub fn push(&mut self, kind: StashKind, at: i64, picture: Option<Picture>) -> Vec<String> {
+        if kind.sensitive() {
+            return vec![];
+        }
         let mut new = match self.items.iter().position(|x| x.kind == kind) {
             Some(i) => self.items.remove(i),
             None => {
@@ -240,11 +348,23 @@ impl Stash {
         self.items = keep;
         images(&gone)
     }
-    /// Older versions wrote login codes down. True if there were any.
+    /// Scrub sensitive entries from older versions, even if pinned. True
+    /// means the shell must rewrite the saved list.
     pub fn forget_codes(&mut self) -> bool {
         let n = self.items.len();
-        self.items.retain(|i| !i.passing());
+        self.items.retain(|i| !i.kind.sensitive());
         self.items.len() < n
+    }
+    /// Pins are the only history a subsequent session can restore.
+    pub fn pinned(&self) -> Self {
+        Self { items: self.items.iter().filter(|i| i.persistent()).cloned().collect(), next: self.next }
+    }
+    /// Maximum lifetime while running, measured from the last copy. Return
+    /// only our own picture entries, never a path from a copied file list.
+    pub fn expire(&mut self, now: i64) -> Vec<String> {
+        let (keep, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| i.pinned || now.saturating_sub(i.at) < Self::SESSION_SECONDS);
+        self.items = keep;
+        images(&gone)
     }
     /// Pinned things survive.
     pub fn clear(&mut self) -> Vec<String> {
@@ -393,17 +513,93 @@ mod tests {
         }
     }
     #[test]
-    fn login_codes_are_not_written_down() {
+    fn login_codes_are_not_saved_even_if_pinned() {
         let code = |c: &str| StashKind::Code { code: c.into(), from: "Bank".into() };
         let mut s = Stash::default();
         s.push(text("a"), 1, None);
         s.push(code("111222"), 2, None);
-        s.push(code("333444"), 3, None);
-        s.items[0].pinned = true;
+        assert_eq!(s.items.len(), 1);
+        s.items.push(StashItem { id: 7, at: 3, pinned: true, kind: code("333444"), picture: None });
+        s.items.push(StashItem { id: 8, at: 4, pinned: true, kind: text("password: example"), picture: None });
         let kept = serde_json::to_string(&s).unwrap();
-        assert!(!kept.contains("111222") && kept.contains("333444") && s.items.len() == 3, "{kept}");
-        assert_eq!(serde_json::from_str::<Stash>(&kept).unwrap().next, 3, "the next one gets a number of its own");
-        assert!(s.forget_codes() && !s.forget_codes() && s.items.len() == 2);
+        assert!(!kept.contains("111222") && !kept.contains("333444") && !kept.contains("password"));
+        assert!(s.pinned().items.is_empty());
+        assert!(s.forget_codes() && !s.forget_codes() && s.items.len() == 1);
+    }
+
+    #[test]
+    fn credentials_do_not_enter_the_list() {
+        for value in [
+            "DB_PASSWORD=sample",
+            "Password: demo",
+            "--password demo",
+            "account: example\npassphrase is three words",
+            "pwd=example",
+            r#"{"apiKey":"demo value"}"#,
+            "X-API-Key: demo",
+            "APP_SECRET=example",
+            "TOKEN=example",
+            "Authorization: Basic example",
+            "Bearer fake-example-only",
+            "otpauth://totp/Test",
+            "ssh://name:example@host.com",
+            "https://example.com?access_token=sample",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "another line\n-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            "Your verification code is 582 031",
+            "Your login code is 638419",
+            "Gx9!Yk2%tB8",
+            "P@ssw0rd!",
+        ] {
+            let mut stash = Stash::default();
+            stash.push(text(value), 1, None);
+            assert!(stash.items.is_empty(), "sensitive fixture was kept");
+        }
+    }
+
+    #[test]
+    fn ordinary_text_and_links_are_preserved() {
+        for value in [
+            "please change your password",
+            "password manager options",
+            "123456",
+            "+1 800 555 1234",
+            "ZIP code: 83714",
+            "https://example.com:443/Status?t=33",
+            "Name.Smith1@example.net",
+            "C:\\Photos\\Trip#3.png",
+            "🔐",
+            "2026-04-20",
+            "Project_Alpha-14",
+            "db_password_policy = true",
+            "A new blog post about API keys",
+            "the secret is in the sauce",
+            "my token is missing",
+            "New!Book3.epub",
+        ] {
+            assert!(!sensitive_text(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn only_pins_survive_a_restart_and_expiry_does_not_delete_original_files() {
+        let mut s = Stash::default();
+        s.push(text("kept"), 0, None);
+        s.items[0].pinned = true;
+        s.push(image("old"), 10, Some(SHOT));
+        s.push(StashKind::Files(vec![r"C:\original.txt".into()]), 10, None);
+        s.push(text("newer"), 11, None);
+        let mut restored: Stash = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(restored.items, s.pinned().items);
+        assert_eq!(restored.items.len(), 1);
+        restored.push(text("next"), 99, None);
+        assert_eq!(restored.items[0].id, 5);
+        assert!(s.expire(9 + 72 * 3600).is_empty());
+        assert_eq!(s.expire(10 + 72 * 3600), ["old.png"]);
+        assert_eq!(s.items.len(), 2);
+        assert!(s.expire(i64::MAX).is_empty());
+        assert_eq!(s.items.len(), 1);
+        assert!(s.items[0].pinned);
     }
     #[test]
     fn reads_what_older_versions_wrote() {

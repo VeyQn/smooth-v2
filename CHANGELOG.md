@@ -1,5 +1,17 @@
 # Changes
 
+## 0.9.0
+
+Modified on 2026-12-27 from version 0.8.2.
+
+- Add an opt-in clipboard switch to setup and dedicated Clipboard settings. Enabling it also turns on Stash and draggable screenshot previews. Keep the Win+V shortcut configurable.
+- Show the first snip even when the Snipping Tool editor has focus. Add a copy action to the preview and keep pinned images when editing.
+- Keep unpinned copies in memory for up to 72 hours or until exit. Protect saved pins and their images with Windows DPAPI. Clean up temporary PNGs used for sharing.
+- Respect private clipboard and drag formats, skip known password managers and filter likely credentials. Request that Windows exclude copied login codes from clipboard history and cloud sync. Detection can miss secrets.
+- Use a temporary Windows Wi-Fi profile for a new connection. Ask Windows to save it for the current user only after the connection succeeds.
+- Remove online feeds and web search. Keep the local calendar, file search, media controls, notifications and local usage sources.
+- Add automatic updates from [this fork's GitHub releases](https://github.com/k1ri2o/smooth-v2/releases). Verify the executable's size and SHA-256 digest against release metadata. Turn off updates in Privacy or About settings.
+
 ## 0.8.2
 
 Modified on 2026-12-27 from version 0.8.1.

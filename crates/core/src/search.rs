@@ -81,43 +81,8 @@ fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option
         .max()
 }
 
-/// `yt lofi` and friends. Returns the label and the address.
-pub fn shortcut(query: &str) -> Option<(&'static str, String)> {
-    let (key, rest) = query.trim().split_once(' ')?;
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    let (name, base) = match key.to_lowercase().as_str() {
-        "yt" => ("YouTube", "https://www.youtube.com/results?search_query="),
-        "gh" => ("GitHub", "https://github.com/search?q="),
-        "wiki" | "w" => ("Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
-        "maps" => ("Google Maps", "https://www.google.com/maps/search/"),
-        "so" => ("Stack Overflow", "https://stackoverflow.com/search?q="),
-        "crates" => ("crates.io", "https://crates.io/search?q="),
-        _ => return None,
-    };
-    Some((name, format!("{base}{}", encode(rest))))
-}
-
 pub fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-
-/// `example.com/x` typed into search is an address, `file.txt` is not.
-pub fn as_url(q: &str) -> Option<String> {
-    let q = q.trim();
-    if q.contains(char::is_whitespace) {
-        return None;
-    }
-    if ["https://", "http://"].iter().any(|s| q.get(..s.len()).is_some_and(|b| b.eq_ignore_ascii_case(s))) {
-        return (q.len() > 10).then(|| q.to_string());
-    }
-    let host = q.split(['/', '?', '#']).next()?;
-    let (host, port) = host.split_once(':').unwrap_or((host, "443"));
-    let tld = host.rsplit('.').next()?.to_ascii_lowercase();
-    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
-    (host.contains('.') && !host.starts_with('.') && !host.contains('@') && port.parse::<u16>().is_ok() && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
 }
 
 #[cfg(test)]
@@ -149,18 +114,7 @@ mod tests {
         }
     }
     #[test]
-    fn urls_and_shortcuts() {
-        assert_eq!(as_url("github.com/x").as_deref(), Some("https://github.com/x"));
-        assert_eq!(as_url("notes.txt"), None);
-        assert_eq!(as_url("hello world.com"), None);
-        for q in ["GITHUB.COM", "example.com:8443/x", "example.com?q=a.b", "example.com#top"] {
-            assert_eq!(as_url(q), Some(format!("https://{q}")));
-        }
-        assert_eq!(as_url("HTTPS://Example.com").as_deref(), Some("HTTPS://Example.com"));
-        for q in ["ola@example.com", "example.com:x", "example.com:", "example.com:99999", "notes.txt?a.com", ".com:80", "https://"] {
-            assert_eq!(as_url(q), None, "{q}");
-        }
-        assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
+    fn encodes_non_ascii() {
         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
     }
 }

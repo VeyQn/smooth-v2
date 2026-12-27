@@ -24,7 +24,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
-        Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Clipboard => (g::PASTE, tr("Clipboard")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -217,14 +217,38 @@ fn notification_access(l: &mut List) {
     l.toggle(tr("Offer login codes"), tr("Find codes in Windows notifications on this PC"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
 }
 
+pub(super) fn toggle_clipboard(c: &mut Config) {
+    c.feeds.clipboard ^= true;
+    if c.feeds.clipboard {
+        c.home.stash = true;
+        c.alerts.shots = true;
+    }
+}
+
+fn screenshots(l: &mut List) {
+    l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), l.ui.st.cfg.alerts.shots, |c| c.alerts.shots ^= true);
+}
+
+fn alert_duration(l: &mut List) {
+    l.pick(tr("For how long"), "", picks!(l.ui.st.cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+}
+
 fn clipboard(l: &mut List) {
     let cfg = &l.ui.st.cfg;
-    l.toggle(tr("Remember what I copy"), tr("Save clipboard history on this PC"), cfg.feeds.clipboard, |c| {
-        c.feeds.clipboard ^= true;
-        if c.feeds.clipboard {
-            c.home.stash = true;
+    l.section(tr("Clipboard"));
+    l.toggle(tr("Remember what I copy"), tr("Save copies and screenshots on this PC"), cfg.feeds.clipboard, toggle_clipboard);
+    if cfg.feeds.clipboard {
+        screenshots(l);
+        if cfg.alerts.shots {
+            alert_duration(l);
         }
-    });
+    }
+    l.note(tr("Unpinned items expire after 72 hours or when you quit. Pinned items stay on this PC."));
+    l.note(tr("Desktop Bar skips marked secrets and likely passwords. Detection can miss some."));
+}
+
+fn updates(l: &mut List) {
+    l.toggle(tr("Automatic updates"), "github.com/k1ri2o/smooth-v2", l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -292,7 +316,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Github)) {
                 island_toggle(l, i);
             }
             if cfg.bar.order.contains(&Island::Disk) {
@@ -336,31 +360,23 @@ fn rows(l: &mut List, p: Page) {
         Page::Search => {
             l.section(tr("Search"));
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
-            l.toggle(tr("Web search"), tr("Only web results you open go to your browser."), cfg.search.web, |c| c.search.web ^= true);
-            if cfg.search.web {
-                l.pick(
-                    tr("Search the web with"),
-                    "",
-                    picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
-                );
-            }
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
-            if cfg.search.web {
-                l.section(tr("Good to know"));
-                l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
-            }
+            l.section(tr("Good to know"));
+            l.note(tr("Type a sum to calculate it or “timer 10” to start a timer."));
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
             notification_access(l);
             if cfg.alerts.in_pill {
                 l.toggle(tr("Do not disturb"), if cfg.home.notifications { tr("New ones wait quietly in the home panel") } else { "" }, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-                l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+            }
+            if cfg.alerts.in_pill || (cfg.feeds.clipboard && cfg.alerts.shots) {
+                alert_duration(l);
             }
             if cfg.feeds.clipboard {
-                l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+                screenshots(l);
             } else {
                 l.button(tr("Screenshots"), tr("Needs “Remember what I copy”, under Privacy"), tr("Privacy"), Act::Open(What::Settings(Page::Privacy)));
             }
@@ -438,7 +454,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Connecting Claude Code replaces its status line until you disconnect or uninstall Desktop Bar."));
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
-                let name = if s.starts_with("https://") { short_url(s) } else { desktop_bar_platform::util::file_stem(s) };
+                let name = desktop_bar_platform::util::file_stem(s);
                 let sub = match st.found.own.get(i) {
                     Some(0) => tr("No limits in there").to_string(),
                     Some(n) => plural(*n as u64, "account with limits", "accounts with limits"),
@@ -447,7 +463,7 @@ fn rows(l: &mut List, p: Page) {
                 let gone = s.clone();
                 l.button(&name, &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.ai.sources.retain(|x| *x != gone))));
             }
-            l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
+            l.field(tr("Something else"), tr("Local JSON file"), Field::Limits, "C:\\…\\limits.json");
             l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             if !st.accounts.is_empty() {
                 l.section(tr("Accounts"));
@@ -476,64 +492,46 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
-        Page::Feeds => {
-            l.section(tr("Weather"));
-            match &cfg.weather.town {
-                Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
-                None => {
-                    l.field(tr("Town"), tr("Press Enter to search Open-Meteo"), Field::Town, tr("Search for a town"));
-                    for t in st.towns.iter().take(6) {
-                        l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
-                    }
-                }
-            }
-            l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
-            l.section(tr("Calendars"));
-            for (i, u) in cfg.feeds.calendars.iter().enumerate() {
-                l.button(
-                    &short_url(u),
-                    tr("Refreshes every half hour"),
-                    tr("Remove"),
-                    Act::Set(Rc::new(move |c| {
-                        if i < c.feeds.calendars.len() {
-                            c.feeds.calendars.remove(i);
-                        }
-                    })),
-                );
-            }
-            l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
-            l.section(tr("Accounts"));
-            if cfg.feeds.github.is_empty() {
-                l.field("GitHub", tr("Press Enter to load public contributions"), Field::Github, tr("User name"));
-            } else {
-                l.button("GitHub", &cfg.feeds.github, tr("Remove"), Act::Set(Rc::new(|c| c.feeds.github.clear())));
+        Page::Clipboard => {
+            clipboard(l);
+            if cfg.feeds.clipboard {
+                l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
+                l.toggle("Win+V", tr("What you copied, with pictures and a search"), cfg.general.clips_key, |c| c.general.clips_key ^= true);
+                l.button(tr("What you copied"), "", tr("Open"), Act::Open(What::Clips));
             }
         }
         Page::Privacy => {
+            clipboard(l);
+            if cfg.feeds.clipboard {
+                l.button(tr("Stash"), "Win+V", tr("Open settings"), Act::Open(What::Settings(Page::Clipboard)));
+            }
             l.section(tr("What stays here"));
             l.note(tr("Settings, to-dos and calendar entries are saved on this PC."));
-            clipboard(l);
             island_toggle(l, Island::ScreenTime);
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(desktop_bar_platform::util::data_dir().to_string_lossy().into_owned()));
+            l.button(tr("AI limits"), "", tr("Open settings"), Act::Open(What::Settings(Page::Ai)));
             l.section(tr("Notifications"));
             notification_access(l);
             l.section(tr("What goes online"));
-            l.toggle(tr("Web search"), tr("Only web results you open go to your browser."), cfg.search.web, |c| c.search.web ^= true);
-            l.button(tr("Weather and accounts"), "", tr("Open settings"), Act::Open(What::Settings(Page::Feeds)));
-            l.button(tr("AI limits"), "", tr("Open settings"), Act::Open(What::Settings(Page::Ai)));
+            updates(l);
         }
         Page::About => {
             l.section(desktop_bar_core::APP);
             l.row(tr("Version"), env!("CARGO_PKG_VERSION"), 0.0);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
+            updates(l);
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+            l.section("GitHub");
+            l.button(tr("Releases"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2/releases".into()));
+            l.button(tr("Source code"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2".into()));
+            l.button(tr("Report an issue"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2/issues".into()));
         }
     }
 }
 
-/// Limits from anywhere, in the format of `usage::own`.
+/// Limits from a local JSON file, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
 fn accent(l: &mut List) {
@@ -568,16 +566,4 @@ fn accent(l: &mut List) {
         };
         l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
     }
-}
-
-fn short_url(u: &str) -> String {
-    let host = u.split_once("://").map_or(u, |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("");
-    format!("{host}/…")
-}
-
-#[test]
-fn saved_feeds_display_only_the_host() {
-    assert_eq!(short_url("https://user:pass@example.org/private/calendar.ics?token=value"), "example.org/…");
-    assert_eq!(short_url("https://example.org:8443?key=hidden"), "example.org:8443/…");
-    assert_eq!(short_url("https://example.org#hidden"), "example.org/…");
 }

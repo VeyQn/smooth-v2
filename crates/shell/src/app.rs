@@ -63,11 +63,8 @@ pub enum Tick {
     Switcher,
     Apps,
     Files,
-    Towns,
     Rescan,
-    Weather,
-    Calendars,
-    Github,
+    Updates,
     Limits,
     Agents,
     Save,
@@ -172,7 +169,7 @@ pub struct Services {
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
-    pub clips: Sender<()>,
+    pub clips: Sender<u64>,
     pub loader: Loader,
     pub window_icons: Sender<Vec<crate::window_groups::Request>>,
 }
@@ -278,6 +275,8 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
+    pending_update: Option<crate::update::Package>,
+    clipboard_epoch: u64,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -301,8 +300,15 @@ impl App {
         let mut st = State::new(cfg, look);
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
+        let mut stash_error = false;
         if st.cfg.feeds.clipboard {
-            st.stash = store::load(&file("stash.json"));
+            match crate::private_store::load() {
+                Ok(pins) => st.stash = pins,
+                Err(_) => {
+                    st.cfg.feeds.clipboard = false;
+                    stash_error = true;
+                }
+            }
         }
         if st.cfg.screen_time() {
             st.screen = store::load(&file("screen.json"));
@@ -380,12 +386,10 @@ impl App {
             apps_again: vec![],
             pins_were: vec![],
             quit: false,
+            pending_update: None,
+            clipboard_epoch: 0,
         };
         a.tidy();
-        if a.st.stash.forget_codes() {
-            a.unsaved.stash = true;
-            a.after(Tick::Save, 1000);
-        }
         a.look();
         a.windows();
         a.build()?;
@@ -401,10 +405,16 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        if a.st.cfg.general.auto_update && !run.trial && !run.hands_off {
+            a.after(Tick::Updates, 60_000);
+        }
         a.arrived();
+        if stash_error {
+            a.say(tr("Stash"), tr("That did not work"));
+        }
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -596,6 +606,14 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::Minute => {
+                if self.st.cfg.feeds.clipboard {
+                    let n = self.st.stash.items.len();
+                    let gone = self.st.stash.expire(util::now());
+                    if self.st.stash.items.len() != n {
+                        self.forget_pictures(gone);
+                    }
+                    crate::private_store::clean_exports();
+                }
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
@@ -701,12 +719,6 @@ impl App {
                     jobs::files(&self.link, q);
                 }
             }
-            Tick::Towns => {
-                let q = self.st.draft(Field::Town).trim().to_string();
-                if q.chars().count() >= 2 {
-                    jobs::towns(&self.link, &q);
-                }
-            }
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
@@ -716,23 +728,10 @@ impl App {
                 let _ = self.to.net.send(cmd);
                 self.after(Tick::Rescan, 10_000);
             }
-            Tick::Weather => {
-                if let Some(t) = &self.st.cfg.weather.town {
-                    jobs::weather(&self.link, t);
-                    self.after(Tick::Weather, 30 * 60_000);
-                }
-            }
-            Tick::Calendars => {
-                let urls = self.st.cfg.feeds.calendars.clone();
-                if !urls.is_empty() {
-                    jobs::calendars(&self.link, urls);
-                    self.after(Tick::Calendars, 30 * 60_000);
-                }
-            }
-            Tick::Github => {
-                if !self.st.cfg.feeds.github.is_empty() {
-                    jobs::github(&self.link, &self.st.cfg.feeds.github);
-                    self.after(Tick::Github, 60 * 60_000);
+            Tick::Updates => {
+                if !self.run.trial && !self.run.hands_off && self.st.cfg.general.auto_update && self.pending_update.is_none() {
+                    crate::update::check(&self.link);
+                    self.after(Tick::Updates, 24 * 60 * 60_000);
                 }
             }
             Tick::Limits if !self.st.cfg.ai.enabled() => (),
@@ -808,7 +807,7 @@ impl App {
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
-                    let _ = self.to.clips.send(());
+                    let _ = self.to.clips.send(self.clipboard_epoch);
                 }
             }
             Ev::Settings(what) => {
@@ -829,9 +828,6 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
-                    self.later(t, 8000);
-                }
                 let _ = self.to.net.send(net::Cmd::Refresh);
                 self.power();
                 self.refresh_power();
@@ -880,6 +876,7 @@ impl App {
 
     fn snipping(&mut self, h: isize) {
         if self.snip.begin(h) {
+            self.sketch = None;
             self.cancel(Tick::Reveal);
             self.after(Tick::Snipping, 90);
             if lower_snipping_toolbar(self.st.cfg.bar.edge, self.run.trial) {
@@ -1110,8 +1107,11 @@ impl App {
                 }
                 self.dirty |= topic::STATS;
             }
-            Msg::Copied(_) if !st.cfg.feeds.clipboard => (),
-            Msg::Copied(c) => self.copied(c),
+            Msg::Copied(epoch, c) => {
+                if st.cfg.feeds.clipboard && epoch == self.clipboard_epoch {
+                    self.copied(c);
+                }
+            }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::WindowIcons(results) => {
@@ -1197,30 +1197,10 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
-            Msg::Weather(t, _) if st.cfg.weather.town.as_ref() != Some(&t) => (),
-            Msg::Weather(_, w) => match w {
-                Some(w) => {
-                    st.weather = Some(w);
-                    self.dirty |= topic::WEATHER;
+            Msg::Update(package) => {
+                if st.cfg.general.auto_update && !self.run.trial && !self.run.hands_off {
+                    self.pending_update = Some(package);
                 }
-                // Perhaps there is no network yet.
-                None => self.later(Tick::Weather, 60_000),
-            },
-            Msg::Towns(query, v) => {
-                if st.draft(Field::Town).trim() == query && st.cfg.weather.town.is_none() {
-                    st.towns = v;
-                    self.dirty |= topic::VIEW;
-                }
-            }
-            Msg::Events(urls, _) if st.cfg.feeds.calendars != urls => (),
-            Msg::Events(_, v) => {
-                st.events = v;
-                self.dirty |= topic::AGENDA;
-            }
-            Msg::Github(user, _) if st.cfg.feeds.github != user => (),
-            Msg::Github(_, v) => {
-                st.github = v;
-                self.dirty |= topic::GITHUB;
             }
             Msg::Limits(cfg, _, _) if *cfg != st.cfg.ai => (),
             Msg::Limits(_, accounts, found) => {
@@ -1880,7 +1860,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2261,7 +2241,26 @@ impl App {
                 }
             }
         }
+        if was.general.auto_update != now.general.auto_update {
+            self.pending_update = None;
+            self.cancel(Tick::Updates);
+            if now.general.auto_update {
+                self.after(Tick::Updates, 60_000);
+            }
+        }
         if was.feeds.clipboard != now.feeds.clipboard {
+            self.clipboard_epoch = self.clipboard_epoch.wrapping_add(1);
+            if now.feeds.clipboard {
+                match crate::private_store::load() {
+                    Ok(pins) => self.st.stash = pins,
+                    Err(_) => {
+                        self.st.cfg.feeds.clipboard = false;
+                        self.take_over();
+                        self.say(tr("Stash"), tr("That did not work"));
+                        return;
+                    }
+                }
+            }
             for s in &self.screens {
                 if now.feeds.clipboard {
                     crate::drop::accept(s.input);
@@ -2269,17 +2268,15 @@ impl App {
                     crate::drop::refuse(s.input);
                 }
             }
-            if now.feeds.clipboard {
-                self.st.stash = store::load(&file("stash.json"));
-                if self.st.stash.forget_codes() {
-                    self.unsaved.stash = true;
-                }
-            } else {
+            if !now.feeds.clipboard {
                 self.save();
                 if !self.unsaved.stash {
                     self.st.stash = Default::default();
+                } else {
+                    self.st.stash = self.st.stash.pinned();
                 }
                 self.forget_clips();
+                crate::private_store::end_session();
             }
         }
         if was.alerts != now.alerts || was.feeds.clipboard != now.feeds.clipboard {
@@ -2293,15 +2290,6 @@ impl App {
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
-        }
-        if was.weather.town != now.weather.town {
-            self.st.weather = None;
-            self.st.towns.clear();
-            self.later(Tick::Weather, 0);
-        }
-        if was.feeds.calendars != now.feeds.calendars {
-            self.st.events.clear();
-            self.later(Tick::Calendars, 0);
         }
         if now.reads_notifications() != self.to.notes.is_some() {
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
@@ -2317,11 +2305,6 @@ impl App {
             self.st.accounts.clear();
             self.st.found = Default::default();
             self.after(Tick::Limits, 0);
-        }
-        if was.feeds.github != now.feeds.github {
-            self.st.drafts.remove(&Field::Github);
-            self.st.github.clear();
-            self.later(Tick::Github, 0);
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();
@@ -2352,7 +2335,7 @@ impl App {
             ok &= store::save(&file("events.json"), &st.own).is_ok();
         }
         if u.stash {
-            ok &= store::save(&file("stash.json"), &st.stash).is_ok();
+            ok &= crate::private_store::save(&st.stash).is_ok();
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
@@ -2374,12 +2357,20 @@ impl App {
         keys::set_snip_tracking(false);
         tray::set_balloons(false);
         self.save();
+        if self.st.cfg.feeds.clipboard {
+            crate::private_store::end_session();
+        }
         audio::stop_listening();
         keys::stop();
         tray::stop();
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
+            if self.st.cfg.general.auto_update && !self.run.hands_off {
+                if let Some(package) = self.pending_update.take() {
+                    let _ = crate::update::install(&package);
+                }
+            }
         }
     }
 

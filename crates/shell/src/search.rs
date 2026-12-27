@@ -105,12 +105,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
-    let words: Vec<&str> = q.split_whitespace().collect();
     if let Some(s) = quickadd::timer(q) {
         v.push(hit(&format!("{} {}", tr("Timer"), desktop_bar_core::i18n::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
-    }
-    if let Some((name, url)) = search::shortcut(q).filter(|_| st.cfg.search.web) {
-        v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
     for a in &st.apps {
         if let Some(s) = search::score(q, &a.name) {
@@ -155,13 +151,6 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             }
         }
     }
-    if st.cfg.search.web {
-        if let Some(u) = search::as_url(q) {
-            v.push(hit(q, tr("Open in the browser"), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(u), 940));
-        }
-        let e = st.cfg.search.engine;
-        v.push(hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
-    }
     sort(&mut v);
     v
 }
@@ -189,18 +178,14 @@ mod tests {
     }
     #[test]
     fn the_obvious_answer_comes_first() {
-        let mut st = state();
-        st.cfg.search.web = true;
+        let st = state();
         let first = |q: &str| results(&st, q)[0].title.clone();
         assert_eq!(first("notep"), "Notepad");
         assert_eq!(first("2+2*3"), "8");
         assert_eq!(first("timer 10"), "Timer 10m");
         assert_eq!(first("таймер 10"), "Timer 10m");
         assert_eq!(first("таймер 1ч 30м"), "Timer 1h 30m");
-        assert_eq!(first("yt lofi beats"), "YouTube: lofi beats");
-        assert_eq!(first("rust-lang.org"), "rust-lang.org");
         assert_eq!(first("shut"), "Shut down");
-        assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
     }
     #[test]
@@ -259,14 +244,12 @@ mod tests {
         assert!(history(&st));
     }
     #[test]
-    fn web_actions_require_an_explicit_opt_in() {
+    fn web_actions_stay_off_even_with_old_settings() {
         let mut st = state();
         let web = |s: &State, q| results(s, q).iter().any(|h| matches!(&h.act, Act::Url(u) if u.starts_with("https://")));
         for q in ["zzzz", "yt music", "example.org"] {
-            st.cfg.search.web = false;
+            st.cfg = desktop_bar_core::config::Config::parse("[search]\nweb = true");
             assert!(!web(&st, q));
-            st.cfg.search.web = true;
-            assert!(web(&st, q));
         }
     }
     #[test]

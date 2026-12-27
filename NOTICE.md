@@ -14,6 +14,6 @@ The following components retain their original copyright notices and may also be
 
 The tray protocol implementation draws on documentation from [ManagedShell](https://github.com/cairoshell/ManagedShell) (Apache 2.0).
 
-The optional weather feature uses data by [Open-Meteo](https://open-meteo.com/) under the [Creative Commons Attribution 4.0 International license](https://creativecommons.org/licenses/by/4.0/). Desktop Bar selects forecast intervals, rounds displayed values and converts temperatures to Fahrenheit when requested.
+The optional forecasts in version 0.8 used data by [Open-Meteo](https://open-meteo.com/) under the [Creative Commons Attribution 4.0 International license](https://creativecommons.org/licenses/by/4.0/). That version selected forecast intervals, rounded displayed values and optionally converted temperatures to Fahrenheit. Version 0.9 removes the weather service.
 
 Windows is a trademark of Microsoft. This project is independent of Microsoft.

@@ -1,9 +1,10 @@
 //! What was copied: keeping it, choosing from it, putting it where the user was writing, and offering
 //! a screenshot in the pill.
-use crate::app::{file, App, Tick};
+use crate::app::{App, Tick};
 use crate::icons::BIG;
 use crate::jobs::Copied;
 use crate::overlay::Slot;
+use crate::private_store;
 use crate::state::*;
 use crate::surface::Place;
 use crate::take::{self, Load};
@@ -15,7 +16,7 @@ use desktop_bar_core::config::Island;
 use desktop_bar_core::edit::TextBox;
 use desktop_bar_core::i18n::tr;
 use desktop_bar_core::rect;
-use desktop_bar_core::stash::{is_shot, Picture, Sort, StashKind};
+use desktop_bar_core::stash::{is_shot, Picture, Sort, StashItem, StashKind};
 use desktop_bar_platform::image::Pixels;
 use desktop_bar_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
@@ -63,11 +64,23 @@ const LARGE: usize = 12;
 /// A verification code belongs to the temporary prompt, including a copy made
 /// by another application while the prompt is visible.
 fn remember(item: &StashKind, code: Option<&Code>) -> bool {
+    if item.sensitive() {
+        return false;
+    }
     match item {
         StashKind::Code { .. } => false,
         StashKind::Text(t) => code.is_none_or(|c| t.trim() != c.digits),
-        _ => true,
+        StashKind::Files(files) => !files.is_empty() && files.iter().all(|f| clipboard::local_path(f)),
+        StashKind::Image(p) => private_store::managed_picture(p),
     }
+}
+
+/// A snip can put its first image on the clipboard with the editor already
+/// in front. Only further edits in this same session may replace a version.
+fn edited_version(last: Option<&StashItem>, sketch: Option<u64>, kind: &StashKind, picture: Option<Picture>, now: i64) -> Option<u64> {
+    let last = last.filter(|i| Some(i.id) == sketch && !i.pinned && i.shot() && &i.kind != kind)?;
+    let (before, after) = (last.picture?, picture?);
+    (after.shot && (before.w, before.h) == (after.w, after.h) && (0..=30).contains(&now.saturating_sub(last.at))).then_some(last.id)
 }
 
 impl App {
@@ -91,22 +104,27 @@ impl App {
         if !self.st.cfg.feeds.clipboard || !remember(&c.kind, self.st.code.as_ref()) {
             return;
         }
+        if let (StashKind::Image(path), Some(bytes)) = (&c.kind, c.png) {
+            private_store::remember(path, bytes);
+        }
         let shot = c.picture.is_some_and(|p| p.shot);
         // Its editor copies after every stroke. Only the last version is worth keeping.
-        let front = wins::foreground();
-        let editing = shot && self.st.wins.iter().any(|w| w.hwnd == front && is_shot(&w.exe, None));
-        if let Some(old) = self.sketch.take().filter(|_| editing) {
-            if self.st.stash.items.first().is_some_and(|i| i.id == old && !i.pinned && i.kind != c.kind) {
-                let gone = self.st.stash.remove(old);
-                self.forget_pictures(gone);
-            }
+        let editing = shot && {
+            let front = wins::foreground();
+            self.st.wins.iter().any(|w| w.hwnd == front && is_shot(&w.exe, None))
+        };
+        let old = edited_version(self.st.stash.items.first(), self.sketch.take().filter(|_| editing), &c.kind, c.picture, util::now());
+        if let Some(old) = old {
+            let gone = self.st.stash.remove(old);
+            self.forget_pictures(gone);
         }
         self.keep_as(c.kind, c.picture);
         let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
         if editing {
             self.sketch = Some(id);
-        } else if let Some(p) = c.small.filter(|_| shot) {
-            self.offer(id, p);
+        }
+        if let Some(p) = c.small.filter(|_| shot) {
+            self.offer(id, p, old.is_none());
         }
     }
     pub fn keep(&mut self, k: StashKind) {
@@ -119,31 +137,32 @@ impl App {
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
         let gone = self.st.stash.push(k, util::now(), p);
         self.forget_pictures(gone);
+        if self.st.stash.items.first().is_some_and(|item| item.pinned) {
+            self.unsaved.stash = true;
+            self.after(Tick::Save, 500);
+        }
     }
     /// The list has changed, and these pictures are no longer in it.
     pub fn forget_pictures(&mut self, gone: Vec<String>) {
-        let ours = file("stash");
         for p in gone {
-            let path = std::path::Path::new(&p);
-            if path.starts_with(&ours) {
-                let mut icons = self.st.icons.borrow_mut();
-                icons.remove(&format!("preview:{p}"));
-                icons.remove(&format!("{BIG}{p}"));
-                let _ = std::fs::remove_file(path);
-                // Its folder goes with it; one that is not empty stays by itself.
-                if let Some(dir) = path.parent().filter(|d| *d != ours) {
-                    let _ = std::fs::remove_dir(dir);
-                }
+            if self.st.stash.items.iter().any(|i| matches!(&i.kind, StashKind::Image(f) if f == &p)) {
+                continue;
             }
+            for key in [format!("preview:{p}"), format!("{BIG}{p}")] {
+                self.st.icons.borrow_mut().remove(&key);
+                self.st.wanted.borrow_mut().remove(&key);
+            }
+            private_store::forget(&p);
         }
         if self.st.shot.is_some_and(|s| self.st.stash.get(s.id).is_none()) {
             self.drop_shot();
         }
+        if self.sketch.is_some_and(|id| self.st.stash.get(id).is_none()) {
+            self.sketch = None;
+        }
         if self.panel() == Some(&What::Clips) {
             self.list_clips();
         }
-        self.unsaved.stash = true;
-        self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
     /// Large pictures come in one by one while somebody goes through the list.
@@ -250,14 +269,18 @@ impl App {
 
     /// Put it on the clipboard, if it is still there.
     fn put(&mut self, k: &StashKind) -> bool {
+        if !self.st.cfg.feeds.clipboard || !remember(k, self.st.code.as_ref()) {
+            return false;
+        }
         // Automatic checks leave the user's clipboard alone.
         if self.run.hands_off {
             return true;
         }
         let clip = match k {
-            StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
+            StashKind::Code { .. } => return false,
+            StashKind::Text(t) => Some(clipboard::Clip::Text(t.clone())),
             StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
-            StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
+            StashKind::Image(p) => private_store::picture(p).map(clipboard::Clip::Png),
         };
         match clip {
             Some(c) => clipboard::write(self.link_host(), &c),
@@ -318,7 +341,7 @@ impl App {
 
     // A screenshot on offer.
 
-    fn offer(&mut self, id: u64, p: Pixels) {
+    fn offer(&mut self, id: u64, p: Pixels, fresh: bool) {
         if !self.st.cfg.feeds.clipboard || !self.st.cfg.alerts.shots || self.game {
             return;
         }
@@ -337,8 +360,8 @@ impl App {
         if self.panel() == Some(&What::Shot) {
             self.close(false);
         }
-        let away = !self.motion.flight().is_zero();
-        let until = now + Duration::from_secs(self.st.cfg.alerts.seconds as u64) + self.motion.flight();
+        let away = fresh && !self.motion.flight().is_zero();
+        let until = now + Duration::from_secs(self.st.cfg.alerts.seconds as u64) + if away { self.motion.flight() } else { Duration::ZERO };
         self.st.shot = Some(Shot { id, until, away });
         self.flight = away.then(|| Flight { picture: b, at: self.pointer(), width: 230.0, fresh: true });
         self.dirty |= topic::PILL | topic::NOTES;
@@ -397,25 +420,34 @@ impl App {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
     pub fn draw_on(&mut self, path: String) {
+        if !self.st.cfg.feeds.clipboard || !private_store::managed_picture(&path) {
+            return;
+        }
         self.expect();
         self.close(false);
         self.drop_shot();
         util::thread("edit", move || {
-            apps::draw_on(&path);
+            if let Some(plain) = private_store::export(&path) {
+                apps::draw_on(&plain);
+            }
         });
     }
 
     // Dragging it into another program.
 
     pub fn take_out(&mut self, id: u64, scale: f32) {
-        if !self.st.cfg.feeds.clipboard {
+        if !self.st.cfg.feeds.clipboard || self.taking.is_some() {
             return;
         }
         let Some(item) = self.st.stash.get(id).cloned() else { return };
+        if !remember(&item.kind, self.st.code.as_ref()) {
+            return;
+        }
         let load = match &item.kind {
-            StashKind::Text(t) | StashKind::Code { code: t, .. } => Load::Text(t.clone()),
+            StashKind::Code { .. } => return,
+            StashKind::Text(t) => Load::Text(t.clone()),
             StashKind::Files(f) => Load::Files(f.clone()),
-            StashKind::Image(p) => Load::Files(vec![p.clone()]),
+            StashKind::Image(p) => Load::Picture(p.clone()),
         };
         // What hangs on the pointer: the picture, or a scrap with the text or the name on it.
         let face = item.face().and_then(|p| [BIG, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
@@ -529,6 +561,21 @@ mod tests {
         let code = Code { digits: "123456".into(), from: String::new(), copied: false, until: Instant::now() + Duration::from_secs(30) };
         assert!(!remember(&StashKind::Code { code: code.digits.clone(), from: String::new() }, None));
         assert!(!remember(&StashKind::Text(" 123456 ".into()), Some(&code)));
+        assert!(!remember(&StashKind::Text("password: ExampleForTestsOnly!41".into()), None));
         assert!(remember(&StashKind::Text("A different note".into()), Some(&code)));
+    }
+
+    #[test]
+    fn only_recent_same_size_edits_replace_an_unpinned_capture() {
+        let shape = Picture { w: 1920, h: 1080, shot: true, ..Default::default() };
+        let mut last = StashItem { id: 4, at: 100, pinned: false, kind: StashKind::Image("old".into()), picture: Some(shape) };
+        let image = StashKind::Image("new".into());
+        assert_eq!(edited_version(Some(&last), None, &image, Some(shape), 101), None, "new capture with the editor active");
+        assert_eq!(edited_version(Some(&last), Some(4), &image, Some(shape), 101), Some(4));
+        assert_eq!(edited_version(Some(&last), Some(4), &last.kind, Some(shape), 102), None);
+        assert_eq!(edited_version(Some(&last), Some(4), &image, Some(Picture { w: 500, ..shape }), 102), None);
+        assert_eq!(edited_version(Some(&last), Some(4), &image, Some(shape), 145), None);
+        last.pinned = true;
+        assert_eq!(edited_version(Some(&last), Some(4), &image, Some(shape), 102), None);
     }
 }

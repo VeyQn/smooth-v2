@@ -15,21 +15,6 @@ use desktop_bar_platform::{apps, audio, clipboard, media, net, notify, power, ta
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
-/// Accept a user name or a GitHub profile. Never send a different site's path,
-/// a query string, or other pasted text to the contribution lookup.
-fn github_user(text: &str) -> Option<&str> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Some("");
-    }
-    let profile = ["https://github.com/", "https://www.github.com/", "github.com/"].into_iter().find_map(|prefix| text.strip_prefix(prefix));
-    let name = match profile {
-        Some(path) => path.split(['?', '#']).next()?.trim_end_matches('/'),
-        None => text.strip_prefix('@').unwrap_or(text),
-    };
-    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(name)
-}
-
 /// Where an action was started.
 #[derive(Clone, Copy)]
 pub struct At {
@@ -222,12 +207,16 @@ impl App {
             Act::StashPin(id) => {
                 if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
                     i.pinned ^= true;
+                    self.unsaved.stash = true;
                 }
                 self.forget_pictures(vec![]);
+                self.save();
             }
             Act::StashDelete(id) => {
+                self.unsaved.stash |= self.st.stash.get(id).is_some_and(|i| i.pinned);
                 let gone = self.st.stash.remove(id);
                 self.forget_pictures(gone);
+                self.save();
             }
             Act::StashClear => {
                 let gone = self.st.stash.clear();
@@ -275,7 +264,7 @@ impl App {
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone().filter(|c| self.st.cfg.alerts.codes && c.until > Instant::now()) {
-                    if self.copy(&c.digits) {
+                    if !self.run.hands_off && clipboard::write_private_text(self.link_host(), &c.digits) {
                         self.st.code = Some(Code { copied: true, until: Instant::now() + Duration::from_millis(1800), ..c });
                         self.dirty |= topic::PILL;
                     }
@@ -400,24 +389,25 @@ impl App {
                 self.expect();
                 self.close(false);
                 util::thread("open", move || {
-                    util::open(&u);
+                    if let Some(path) = crate::private_store::for_open(u) {
+                        util::open(&path);
+                    }
                 });
             }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                util::thread("open", move || {
+                    if let Some(path) = crate::private_store::for_open(p) {
+                        util::reveal(&path);
+                    }
+                });
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
                     self.close(true);
-                    self.say(tr("Copied"), &t);
+                    self.say(tr("Copied"), if desktop_bar_core::stash::sensitive_text(&t) { "" } else { &t });
                 }
-            }
-            Act::Town(t) => {
-                self.st.drafts.insert(Field::Town, TextBox::default());
-                self.set_field(None);
-                self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
@@ -564,7 +554,7 @@ impl App {
 
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
-        let text = self.st.draft(f).trim().to_string();
+        let text = if f == Field::WifiPassword { self.st.drafts.remove(&f).map(|d| d.text).unwrap_or_default() } else { self.st.draft(f).trim().to_string() };
         let clear = |a: &mut App| {
             a.st.drafts.insert(f, TextBox::default());
             a.dirty |= topic::EDIT;
@@ -601,41 +591,16 @@ impl App {
             }
             Field::WifiPassword => {
                 if let Some(ssid) = self.st.wifi_ask.take() {
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
+                    let _ = self.to.net.send(net::Cmd::Connect(ssid, Some(text)));
                 }
                 clear(self);
                 self.set_field(None);
                 self.dirty |= topic::VIEW;
             }
-            Field::Town => {
-                if let Some(t) = self.st.towns.first().cloned() {
-                    clear(self);
-                    self.set_field(None);
-                    self.set(|c| c.weather.town = Some(t));
-                } else if text.chars().count() >= 2 {
-                    self.after(Tick::Towns, 0);
-                }
-            }
-            Field::Calendar => {
-                let url = text.replacen("webcal://", "https://", 1);
-                if url.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
-                } else if url.starts_with("https://") {
-                    clear(self);
-                    self.set_field(None);
-                    self.set(|c| {
-                        if !c.feeds.calendars.contains(&url) {
-                            c.feeds.calendars.push(url)
-                        }
-                    });
-                }
-            }
             Field::Limits => {
                 // Explorer copies paths in quotes.
                 let from = text.trim().trim_matches('"').to_string();
-                if from.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
-                } else if from.starts_with("https://") || std::path::Path::new(&from).is_file() {
+                if clipboard::local_path(&from) && std::path::Path::new(&from).is_file() {
                     clear(self);
                     self.set_field(None);
                     self.set(|c| {
@@ -647,18 +612,10 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Github => {
-                let Some(name) = github_user(&text) else {
-                    return self.say(tr("That did not work"), tr("User name"));
-                };
-                clear(self);
-                self.set(|c| c.feeds.github = name.to_owned());
-                self.set_field(None);
-            }
             Field::Name | Field::Font => self.set_field(None),
         }
     }
-    /// Local display settings take effect on blur. Online lookups require explicit submission.
+    /// Local display settings take effect on blur.
     pub fn commit_field(&mut self) {
         let Some(f) = self.st.field else { return };
         let t = self.st.draft(f).trim().to_string();
@@ -691,20 +648,5 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn github_lookup_only_uses_a_deliberately_entered_profile() {
-        assert_eq!(github_user("  @first-last "), Some("first-last"));
-        assert_eq!(github_user("https://github.com/example/?tab=overview"), Some("example"));
-        assert_eq!(github_user(" "), Some(""));
-        assert_eq!(github_user("https://other.invalid/name"), None);
-        assert_eq!(github_user("name@example.invalid"), None);
-        assert_eq!(github_user("https://github.com/user/repo"), None);
     }
 }
