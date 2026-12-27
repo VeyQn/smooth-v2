@@ -104,6 +104,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar-full" => return Some(vec![]),
+        "downloads-circle" => What::Island(Island::Downloads),
         "home" => What::Home,
         "month" => {
             st.month = true;

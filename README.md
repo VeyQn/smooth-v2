@@ -37,7 +37,7 @@ Each settings folder runs one bar. Opening the shortcut again brings up settings
 
 ### Downloads
 
-Click the circular down arrow next to your apps. Drag a file or folder from the menu to another app to offer a copy. The original stays in Downloads. Click a document or media file to open it. Click the folder icon beside an item to select it in Explorer. Installers, scripts, shortcuts and unknown types are selected in Explorer when clicked.
+Click the down arrow above the outlined tray next to your apps. Drag a file or folder from the menu to another app to offer a copy. The original stays in Downloads. Click a document or media file to open it. Click the folder icon beside an item to select it in Explorer. Installers, scripts, shortcuts and unknown types are selected in Explorer when clicked.
 
 The menu shows the 100 most recent matches. Typing searches filenames throughout the top level of your Windows Downloads folder. Use **Open Downloads folder** for the complete list. The menu refreshes while open and skips partial, hidden and online-only items. It reads directory metadata locally, draws file badges from extensions and keeps no download history. Clipboard history can stay off.
 

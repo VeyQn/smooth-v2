@@ -14,8 +14,13 @@ const ROW: f32 = 56.0;
 const GROUP: f32 = 28.0;
 
 pub fn circle(ui: &mut Ui, r: Rect) {
-    ui.p.stroke(r.center(22.0, 22.0), 11.0, 1.7, ui.c.accent.mix(ui.c.text, 0.25));
-    ui.p.icon(DOWNLOAD, r.center(18.0, 18.0), 13.0, ui.c.text);
+    let (x, y) = r.center_point();
+    let p = &ui.p;
+    let ink = ui.c.text;
+    let hue = ui.c.accent.mix(ink, 0.16);
+    p.polyline(&[(x, y - 10.0), (x, y + 2.75)], 2.6, ink);
+    p.polyline(&[(x - 5.0, y - 1.75), (x, y + 3.25), (x + 5.0, y - 1.75)], 2.6, ink);
+    p.polyline(&[(x - 9.0, y + 3.0), (x - 9.0, y + 7.0), (x - 8.5, y + 8.5), (x - 7.0, y + 9.0), (x + 7.0, y + 9.0), (x + 8.5, y + 8.5), (x + 9.0, y + 7.0), (x + 9.0, y + 3.0)], 2.3, hue);
 }
 
 pub fn size(ctx: Ctx) -> (f32, f32) {

@@ -277,6 +277,22 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// Connected segments with round caps and joins, in logical pixels.
+    pub fn polyline(&self, points: &[(f32, f32)], width: f32, col: Color) {
+        if points.len() < 2 || width <= 0.0 || col.a <= 0.0 {
+            return;
+        }
+        let path = self.path(|s| unsafe {
+            s.BeginFigure(v2(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for &(x, y) in &points[1..] {
+                s.AddLine(v2(x, y));
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(path), Some(b)) = (path, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&path, &b, width, &self.gfx.shared.round) }
+        }
+    }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {
