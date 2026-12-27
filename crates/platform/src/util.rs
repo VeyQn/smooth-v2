@@ -421,6 +421,19 @@ pub fn give_back() {
     }
 }
 
+/// Ask Windows to reclaim resident pages after a burst of allocation.
+/// This is an idle hint, not a working-set limit. Skip OS versions that
+/// cannot report the private working set, and ignore shared DLL pages.
+pub fn release_idle_pages(threshold: usize) -> bool {
+    use windows::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
+    let mut info = PROCESS_MEMORY_COUNTERS_EX2::default();
+    info.cb = size_of_val(&info) as u32;
+    unsafe {
+        let process = GetCurrentProcess();
+        K32GetProcessMemoryInfo(process, std::ptr::addr_of_mut!(info).cast(), info.cb).as_bool() && info.PrivateWorkingSetSize >= threshold && K32EmptyWorkingSet(process).as_bool()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -9,7 +9,7 @@ use desktop_bar_platform::{
     wins::{self, Win},
 };
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
 
@@ -17,8 +17,25 @@ use std::time::{Duration, Instant};
 pub struct Request {
     window: isize,
     serial: u64,
+    previous: Option<u64>,
 }
 pub struct Answer(Request, Option<(u64, Pixels)>);
+
+// Preserve the original artwork's identity even when a small profile badge
+// disappears in the bar-sized copy. Only changed pixels cross the thread boundary.
+fn prepare_icon(p: Pixels, previous: Option<u64>) -> Option<(u64, Pixels)> {
+    const MAX_SIDE: u32 = 96;
+    let key = wins::icon_key(&p);
+    if previous == Some(key) {
+        return None;
+    }
+    let side = p.w.max(p.h);
+    if side <= MAX_SIDE {
+        return Some((key, p));
+    }
+    let scale = |n| (n * MAX_SIDE + side / 2) / side;
+    Some((key, p.shrink(scale(p.w), scale(p.h))))
+}
 
 /// A slow or unresponsive application must never stall keyboard handling.
 /// Return each batch together, so siblings are compared at the same time.
@@ -30,7 +47,7 @@ pub fn reader(link: &Link) -> Sender<Vec<Request>> {
             let results = batch
                 .into_iter()
                 .map(|req| {
-                    let pixels = wins::icon(req.window).map(|p| (wins::icon_key(&p), p));
+                    let pixels = wins::icon(req.window).and_then(|p| prepare_icon(p, req.previous));
                     Answer(req, pixels)
                 })
                 .collect();
@@ -54,6 +71,8 @@ struct Entry {
 pub struct WindowGroups {
     serial: u64,
     entries: HashMap<isize, Entry>,
+    // Share CPU pixels and GPU uploads without keeping closed windows' art alive.
+    artwork: HashMap<u64, Weak<Bitmap>>,
     // Keep the original launcher attached to the same icon when focus moves.
     primary: HashMap<String, u64>,
     main_id: HashMap<String, String>,
@@ -112,6 +131,7 @@ impl WindowGroups {
     pub fn request(&mut self, windows: &[Win], now: Instant) -> (Vec<Request>, bool) {
         let live: HashSet<_> = windows.iter().map(|w| w.hwnd).collect();
         self.entries.retain(|h, _| live.contains(h));
+        self.artwork.retain(|_, image| image.strong_count() != 0);
         let mut new = false;
         let mut requests = vec![];
         for w in windows {
@@ -126,7 +146,7 @@ impl WindowGroups {
                 e.serial = self.serial;
                 e.pending = true;
                 e.check = now + if fresh { Duration::from_millis(1100) } else { Duration::from_secs(12) };
-                requests.push(Request { window: w.hwnd, serial: e.serial });
+                requests.push(Request { window: w.hwnd, serial: e.serial, previous: e.key });
             }
         }
         (requests, new)
@@ -141,7 +161,12 @@ impl WindowGroups {
             if let Some((key, p)) = result {
                 if e.key != Some(key) {
                     e.key = Some(key);
-                    e.icon = Some(Bitmap::new(p.w, p.h, p.bgra));
+                    let icon = self.artwork.entry(key).or_default();
+                    e.icon = Some(icon.upgrade().filter(|b| b.w == p.w && b.h == p.h && b.bgra == p.bgra).unwrap_or_else(|| {
+                        let bitmap = Bitmap::new(p.w, p.h, p.bgra);
+                        *icon = Rc::downgrade(&bitmap);
+                        bitmap
+                    }));
                     changed = true;
                 }
             }
@@ -235,6 +260,42 @@ mod tests {
     }
     fn answer(r: Request, key: u64) -> Answer {
         Answer(r, Some((key, Pixels { w: 1, h: 1, bgra: vec![0, 0, key as u8, 255] })))
+    }
+
+    #[test]
+    fn downsizing_does_not_merge_distinct_icons() {
+        let mut original = Pixels { w: 192, h: 96, bgra: vec![255; 192 * 96 * 4] };
+        original.bgra[0] = 0;
+        let key = wins::icon_key(&original);
+        assert!(prepare_icon(original.clone(), Some(key)).is_none());
+        let (first, small) = prepare_icon(original.clone(), None).unwrap();
+        assert_eq!(key, first);
+        assert_eq!((small.w, small.h), (96, 48));
+        original.bgra.swap(0, 4);
+        let (second, similar) = prepare_icon(original, Some(first)).unwrap();
+        assert_eq!(small, similar);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn profiles_share_artwork_until_the_last_window_closes() {
+        let mut groups = WindowGroups::default();
+        let list = [win(1, "Chrome"), win(2, "Chrome.UserData.Profile3")];
+        let now = Instant::now();
+        let (requests, _) = groups.request(&list, now);
+        assert!(groups.accept(vec![answer(requests[0], 7), answer(requests[1], 7)]));
+        let owners = groups.assign(&list, APPS, &[], &[]);
+        assert_ne!(owners[&1], owners[&2]);
+        let first = groups.entries[&1].icon.as_ref().unwrap();
+        assert!(Rc::ptr_eq(first, groups.entries[&2].icon.as_ref().unwrap()));
+        let image = Rc::downgrade(first);
+        let (refresh, _) = groups.request(&list[1..], now + Duration::from_secs(2));
+        assert_eq!(refresh[0].previous, Some(7));
+        assert!(!groups.accept(vec![Answer(refresh[0], None)]));
+        assert!(image.upgrade().is_some());
+        groups.request(&[], now + Duration::from_secs(3));
+        assert!(image.upgrade().is_none());
+        assert!(groups.artwork.is_empty());
     }
 
     #[test]

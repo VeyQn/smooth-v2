@@ -588,3 +588,4 @@ Notification history = Historie oznámení
 Pop-ups only on Desktop Bar = Bannery jen na Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Dočasně skryje bannery aplikací ve Windows. Historie a systémová upozornění zůstanou zapnuté.
 Connecting… = Připojování…
+Drop to recycle = Pustit do koše

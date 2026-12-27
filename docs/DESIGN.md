@@ -21,6 +21,12 @@ shell    state, views, input, and the loop that ties them together
 
 `compose` knows nothing about the shell, `platform` draws nothing, and `core` has no Windows in it.
 
+## Idle memory
+
+The shell shares matching window artwork while keeping original icon hashes for window grouping. It keeps a separate budget for inactive app icons and releases GPU uploads before evicting the least recently drawn copies. A clipboard preview and a drag can share a compressed PNG without cloning it.
+
+After startup, panel closure or image activity, a delayed cleanup drops inactive images, trims Direct2D and DXGI resources and asks the heap to return freed memory. It skips active drags, open panels and fullscreen displays. If the private working set remains large, Windows can also reclaim resident pages. This request is rate-limited to once in three minutes and has no periodic timer. It does not limit committed memory or discard clipboard entries.
+
 ## One screen
 
 Each monitor has a pair of windows covering it. The display window shows the tree of visuals and lets clicks pass through.

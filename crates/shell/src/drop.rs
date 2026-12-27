@@ -1,6 +1,6 @@
 //! Files and text dragged onto the bar from other programs.
+use crate::landing::Zone;
 use crate::win::{push, Ev};
-use desktop_bar_core::Rect;
 use desktop_bar_platform::clipboard;
 use desktop_bar_platform::util::hwnd;
 use std::cell::{Cell, RefCell};
@@ -18,10 +18,10 @@ use windows::Win32::UI::Shell::*;
 thread_local! {
     // OLE callbacks run on the window's thread, including during a drag
     // loop. They cannot borrow App. Expose only the current drop rectangle.
-    static BINS: RefCell<HashMap<isize, Rect>> = RefCell::new(HashMap::new());
+    static BINS: RefCell<HashMap<isize, (Zone, bool)>> = RefCell::new(HashMap::new());
 }
 
-pub fn bin_area(win: isize, area: Option<Rect>) {
+pub fn bin_area(win: isize, area: Option<(Zone, bool)>) {
     BINS.with_borrow_mut(|bins| match area {
         Some(r) => {
             bins.insert(win, r);
@@ -32,8 +32,9 @@ pub fn bin_area(win: isize, area: Option<Rect>) {
     });
 }
 
-fn over_bin(win: isize, pt: POINTL) -> bool {
-    BINS.with_borrow(|bins| bins.get(&win).is_some_and(|r| r.contains(pt.x as f32, pt.y as f32)))
+/// A busy bin still owns its button. Never route that drop into Stash.
+fn bin_ready(win: isize, pt: POINTL) -> Option<bool> {
+    BINS.with_borrow(|bins| bins.get(&win).filter(|(r, _)| r.contains(pt.x, pt.y)).map(|(_, ready)| *ready))
 }
 
 #[implement(IDropTarget)]
@@ -42,6 +43,7 @@ struct Target {
     /// Whether there is anything we can keep in what is being dragged.
     good: Cell<bool>,
     can_recycle: Cell<bool>,
+    hidden: Cell<bool>,
     /// Draws the dragged picture under the pointer, as Explorer does.
     helper: Option<IDropTargetHelper>,
 }
@@ -137,17 +139,33 @@ fn incoming(d: &IDataObject) -> Option<(Vec<String>, Option<String>)> {
 }
 
 impl Target {
+    // Only suppress the Shell drag picture while the live bin is under
+    // the pointer. A small paper badge takes its place. Never change the
+    // source data object, or leak the hidden state to the next target.
+    fn picture(&self, hide: bool) {
+        if self.hidden.get() == hide {
+            return;
+        }
+        if let Some(h) = &self.helper {
+            if unsafe { h.Show(!hide) }.is_ok() {
+                self.hidden.set(hide);
+            }
+        }
+    }
     fn drag(&self, pt: &POINTL) {
         // The usual edge handler knows when a fullscreen app owns the
         // display. Let it reveal an auto-hidden bin without enabling Stash.
-        if self.good.get() || self.can_recycle.get() {
-            push(Ev::Drag(self.win, Some((pt.x, pt.y))));
+        let files = self.can_recycle.get();
+        if !files && !self.good.get() {
+            return;
         }
+        self.picture(files && bin_ready(self.win, *pt) == Some(true));
+        push(Ev::Drag(self.win, Some((pt.x, pt.y, files))));
     }
     fn effect(&self, pt: POINTL) -> DROPEFFECT {
         // Do not signal MOVE. The drag source must never delete anything
         // after a drop, even if the user cancels our confirmation.
-        let allowed = if over_bin(self.win, pt) { self.can_recycle.get() } else { self.good.get() };
+        let allowed = bin_ready(self.win, pt).map_or(self.good.get(), |ready| ready && self.can_recycle.get());
         if allowed {
             DROPEFFECT_COPY
         } else {
@@ -168,7 +186,11 @@ impl IDropTarget_Impl for Target_Impl {
                 let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, *out);
             }
         }
-        self.drag(pt);
+        if self.good.get() || self.can_recycle.get() {
+            self.drag(pt);
+        } else {
+            push(Ev::DragRejected);
+        }
         Ok(())
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
@@ -182,6 +204,7 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
+        self.picture(false);
         if let Some(h) = &self.helper {
             unsafe {
                 let _ = h.DragLeave();
@@ -194,14 +217,15 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
+        self.picture(false);
         let hovering = self.good.replace(false);
-        let bin = over_bin(self.win, *pt);
+        let bin = bin_ready(self.win, *pt);
         let can_recycle = self.can_recycle.replace(false);
         unsafe { *out = DROPEFFECT_NONE };
         if let Some(d) = d.as_ref() {
             // Even a rejected drop over the bin must never reach Stash.
-            let data = if !bin && hovering { incoming(d) } else { None };
-            let paths = if bin && can_recycle && allows_history(d) { files(d) } else { vec![] };
+            let data = if bin.is_none() && hovering { incoming(d) } else { None };
+            let paths = if bin == Some(true) && can_recycle && allows_history(d) { files(d) } else { vec![] };
             if !paths.is_empty() || data.is_some() {
                 unsafe { *out = DROPEFFECT_COPY };
             }
@@ -230,7 +254,7 @@ impl IDropTarget_Impl for Target_Impl {
 pub fn accept(win: isize) {
     unsafe {
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-        let t: IDropTarget = Target { win, good: Cell::new(false), can_recycle: Cell::new(false), helper }.into();
+        let t: IDropTarget = Target { win, good: Cell::new(false), can_recycle: Cell::new(false), hidden: Cell::new(false), helper }.into();
         let _ = RegisterDragDrop(hwnd(win), &t);
     }
 }
@@ -249,11 +273,16 @@ mod tests {
     #[test]
     fn bin_target_uses_exact_button_on_its_own_monitor_without_stash() {
         let pt = POINTL { x: -200, y: 45 };
-        let t = Target { win: 42, good: Cell::new(false), can_recycle: Cell::new(true), helper: None };
-        bin_area(42, Some(desktop_bar_core::rect(-220.0, 15.0, 50.0, 50.0)));
+        let t = Target { win: 42, good: Cell::new(false), can_recycle: Cell::new(true), hidden: Cell::new(false), helper: None };
+        let zone = Zone { shaft: desktop_bar_core::rect(-220.0, 15.0, 50.0, 50.0), pad: None };
+        bin_area(42, Some((zone, true)));
         assert_eq!(t.effect(pt), DROPEFFECT_COPY);
         assert_eq!(t.effect(POINTL { x: -170, y: 45 }), DROPEFFECT_NONE);
-        assert!(!over_bin(41, pt));
+        assert_eq!(bin_ready(41, pt), None);
+        t.good.set(true);
+        bin_area(42, Some((zone, false)));
+        assert_eq!(t.effect(pt), DROPEFFECT_NONE);
+        bin_area(42, Some((zone, true)));
         t.can_recycle.set(false);
         t.good.set(true);
         assert_eq!(t.effect(pt), DROPEFFECT_NONE);
@@ -271,9 +300,18 @@ mod tests {
             let path = exe.to_str().unwrap().trim_start_matches(r"\\?\");
             let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).unwrap();
             let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
-            let t: IDropTarget = Target { win: 43, good: Cell::new(false), can_recycle: Cell::new(false), helper: None }.into();
-            bin_area(43, Some(desktop_bar_core::rect(10.0, 10.0, 40.0, 40.0)));
-            let pt = POINTL { x: 30, y: 30 };
+            let t: IDropTarget = Target { win: 43, good: Cell::new(false), can_recycle: Cell::new(false), hidden: Cell::new(false), helper: None }.into();
+            let zone = Zone { shaft: desktop_bar_core::rect(10.0, 0.0, 40.0, 58.0), pad: Some(desktop_bar_core::rect(4.0, 58.0, 160.0, 44.0)) };
+            bin_area(43, Some((zone, true)));
+            // Land beside the icon, in the expanded target.
+            let pt = POINTL { x: 115, y: 74 };
+            let mut refused = DROPEFFECT_MOVE;
+            t.DragEnter(&data, MODIFIERKEYS_FLAGS(0), pt, &mut refused).unwrap();
+            assert_eq!(refused, DROPEFFECT_NONE);
+            t.DragLeave().unwrap();
+            while let Some(e) = crate::win::next() {
+                assert!(matches!(e, Ev::DragRejected | Ev::Drag(43, _)));
+            }
             let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
             t.DragEnter(&data, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap();
             assert_eq!(effect, DROPEFFECT_COPY);
@@ -282,7 +320,7 @@ mod tests {
             let mut count = 0;
             while let Some(event) = crate::win::next() {
                 match event {
-                    Ev::BinDrop(43, 30, 30, files) if files.len() == 1 && files[0].eq_ignore_ascii_case(path) => count += 1,
+                    Ev::BinDrop(43, 115, 74, files) if files.len() == 1 && files[0].eq_ignore_ascii_case(path) => count += 1,
                     Ev::Drag(43, _) => {}
                     _ => panic!("A bin drop produced an unrelated event"),
                 }

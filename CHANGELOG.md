@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.1
+
+Modified on 2026-12-27 from version 0.10.0.
+
+- Drop local files on a larger Recycle Bin target. The lid lifts, the preview shrinks and a checkmark shows when a drop is ready. Confirmation is still required.
+- Distinguish empty and full bins and center the combined usage rings.
+- Share icon artwork and compressed screenshots, close a leak during app discovery, and release offscreen thumbnails and graphics resources after use. Memory usage still depends on the current workload.
+
 ## 0.10.0
 
 Modified on 2026-12-27 from version 0.9.7.

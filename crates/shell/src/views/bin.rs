@@ -2,6 +2,8 @@
 use crate::bin::Action;
 use crate::state::{Act, State};
 use crate::ui::{bytes, g, Ctx, Kind, Ui};
+use desktop_bar_compose::Painter;
+use desktop_bar_core::color::{rgb, Color, Palette};
 use desktop_bar_core::date::{minutes, Date};
 use desktop_bar_core::i18n::{month, tr};
 use desktop_bar_core::{rect, Rect};
@@ -11,21 +13,103 @@ const UNDO: char = '\u{E7A7}';
 const ROW: f32 = 58.0;
 
 pub fn circle(ui: &mut Ui, r: Rect) {
-    let p = &ui.p;
+    basket(ui.p, r, ui.c, ui.st.bin.summary.count > 0);
+    lid(ui.p, r, ui.c, ui.st.bin.summary.count > 0);
+}
+
+// Paint the two parts separately so the lid can pivot independently on a drag.
+pub fn basket(p: &Painter, r: Rect, c: Palette, full: bool) {
     let (x, y) = r.center_point();
-    let c = ui.c;
-    let accent = c.accent.mix(c.text, 0.16);
-    let full = ui.st.bin.summary.count > 0;
-    let dy = if full { -1.0 } else { 0.0 };
+    let (light, shade) = if c.dark { (rgb(0xf8faff), rgb(0x99a4b6)) } else { (rgb(0x66748b), rgb(0x1d2637)) };
+    let tint = if full { c.accent } else { shade };
+    let top = light.mix(tint, if full { 0.42 } else { 0.04 });
+    let foot = shade.mix(tint, if full { 0.74 } else { 0.0 });
+    // Shoulders, gently tapered walls and a rounded foot.
+    p.polygon(
+        &[
+            (x - 8.25, y - 4.0),
+            (x + 8.25, y - 4.0),
+            (x + 7.1, y + 7.5),
+            (x + 6.85, y + 8.55),
+            (x + 6.25, y + 9.4),
+            (x + 5.35, y + 9.9),
+            (x + 4.35, y + 10.1),
+            (x - 4.35, y + 10.1),
+            (x - 5.35, y + 9.9),
+            (x - 6.25, y + 9.4),
+            (x - 6.85, y + 8.55),
+            (x - 7.1, y + 7.5),
+        ],
+        top,
+        foot,
+    );
+    for i in [-1.0, 0.0, 1.0] {
+        let groove = |dy| [(x + i * 3.9, y - 0.9 + dy), (x + i * 3.35, y + 6.3 + dy)];
+        p.polyline(&groove(0.55), 1.8, Color::WHITE.alpha(0.32));
+        p.polyline(&groove(0.0), 1.85, c.solid.alpha(0.82));
+    }
     if full {
-        p.fill_gradient(rect(x - 5.5, y - 2.0, 11.0, 11.0), 2.0, &[(0.0, accent), (1.0, c.accent)], false);
+        // Two paper corners peeking out from under the tilted lid.
+        p.polygon(&[(x - 7.0, y - 4.0), (x - 6.5, y - 8.5), (x + 0.5, y - 6.6), (x + 1.3, y - 4.0)], rgb(0xffdc8c), rgb(0xff9c50));
+        p.polygon(&[(x - 4.7, y - 4.0), (x - 1.0, y - 7.1), (x + 5.0, y - 5.7), (x + 6.0, y - 4.0)], Color::WHITE, rgb(0xcdddfc));
     }
-    p.polyline(&[(x - 7.5, y - 3.0), (x - 6.5, y + 8.0), (x - 6.0, y + 9.5), (x - 4.5, y + 10.0), (x + 4.5, y + 10.0), (x + 6.0, y + 9.5), (x + 6.5, y + 8.0), (x + 7.5, y - 3.0)], 2.0, c.text);
-    for offset in [-2.0, 2.0] {
-        p.fill(rect(x + offset - 0.8, y, 1.6, 6.5), 0.8, if full { c.on_accent } else { accent });
+}
+
+pub fn lid(p: &Painter, r: Rect, c: Palette, full: bool) {
+    let (x, y) = r.center_point();
+    let a = if full { 0.16_f32 } else { 0.0 };
+    let (s, cos) = a.sin_cos();
+    let point = |dx: f32, dy: f32| (x + dx * cos - dy * s, y - 6.65 + dx * s + dy * cos - if full { 2.15 } else { 0.0 });
+    let steel = if c.dark { rgb(0xeff4ff) } else { rgb(0x374359) };
+    p.polyline(&[point(-3.8, 0.0), point(-3.25, -2.4), point(-2.6, -2.95), point(2.6, -2.95), point(3.25, -2.4), point(3.8, 0.0)], 1.95, steel);
+    p.polyline(&[point(-8.8, 0.0), point(8.8, 0.0)], 2.75, steel);
+    p.polyline(&[point(-8.65, -0.65), point(8.65, -0.65)], 0.85, Color::WHITE.alpha(if c.dark { 0.88 } else { 0.28 }));
+}
+
+/// A small folded page represents the files without extracting private names or previews.
+pub fn paper(p: &Painter, r: Rect) {
+    let (x, y) = r.center_point();
+    p.polygon(&[(x - 11.0, y - 8.25), (x - 2.0, y - 10.7), (x + 4.5, y + 6.4), (x - 6.3, y + 9.0)], rgb(0x98d8ff), rgb(0x508ae8));
+    p.polygon(
+        &[
+            (x - 5.5, y - 10.0),
+            (x + 3.5, y - 10.0),
+            (x + 9.0, y - 4.5),
+            (x + 9.0, y + 8.5),
+            (x + 8.4, y + 9.75),
+            (x + 7.5, y + 10.0),
+            (x - 5.5, y + 10.0),
+            (x - 6.75, y + 9.5),
+            (x - 7.0, y + 8.5),
+            (x - 7.0, y - 8.5),
+            (x - 6.5, y - 9.6),
+        ],
+        Color::WHITE,
+        rgb(0xe0ecff),
+    );
+    p.polygon(&[(x + 3.5, y - 10.0), (x + 9.0, y - 4.5), (x + 3.5, y - 4.5)], rgb(0xb5d1fb), rgb(0x7fabe7));
+    for (dy, w) in [(0.0, 10.0), (3.4, 7.0)] {
+        p.fill(rect(x - 4.0, y + dy, w, 1.5), 0.75, rgb(0x6391d2));
     }
-    p.fill(rect(x - 10.0, y - 7.0 + dy, 20.0, 2.0), 1.0, c.text);
-    p.fill(rect(x - 4.0, y - 10.0 + dy, 8.0, 2.0), 1.0, accent);
+}
+
+pub fn hint(p: &Painter, r: Rect, c: Palette, active: bool) {
+    use desktop_bar_compose::{Align, TextStyle};
+    let base = c.solid.alpha(1.0);
+    let tone = base.mix(c.accent, if active { 0.25 } else { 0.05 });
+    p.fill_gradient(r, 18.0, &[(0.0, tone), (1.0, base.mix(c.accent, if active { 0.14 } else { 0.015 }))], false);
+    p.stroke(r, 18.0, if active { 1.8 } else { 1.0 }, if active { c.accent } else { c.accent.mix(c.solid, 0.53) });
+    let mut inner = r.inset(10.0, 0.0);
+    inner.cut_left(33.0);
+    let mark = inner.cut_right(19.0);
+    if active {
+        p.circle(mark.cx(), mark.cy(), 9.0, c.accent);
+        p.icon(g::CHECK, mark, 10.5, c.on_accent);
+    } else {
+        p.circle(mark.cx(), mark.cy(), 3.0, c.accent);
+    }
+    let label = if active { tr("Drop to recycle") } else { tr("Recycle Bin") };
+    p.text(label, inner, TextStyle { size: 12.5, weight: 600, align: Align::Left, color: c.text, wrap: false });
 }
 
 pub fn size(ctx: Ctx) -> (f32, f32) {

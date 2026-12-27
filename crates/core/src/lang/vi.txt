@@ -591,3 +591,4 @@ Notification history = Lịch sử thông báo
 Pop-ups only on Desktop Bar = Chỉ hiện thông báo trên Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Tạm ẩn biểu ngữ thông báo của ứng dụng Windows. Lịch sử và cảnh báo hệ thống vẫn bật.
 Connecting… = Đang kết nối…
+Drop to recycle = Thả vào Thùng rác

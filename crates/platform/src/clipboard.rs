@@ -18,7 +18,7 @@ pub enum Clip {
     Files(Vec<String>),
     Image(Pixels),
     /// A picture as a PNG file has it, with whatever is transparent in it.
-    Png(Vec<u8>),
+    Png(std::sync::Arc<Vec<u8>>),
 }
 
 struct Open;
@@ -415,7 +415,7 @@ fn read_open() -> Option<(Clip, String)> {
         }
         // The usual bitmap knows nothing of transparency.
         if let Some(b) = has(png).then(|| bytes(png)).flatten().filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")) {
-            return Some((Clip::Png(b), from));
+            return Some((Clip::Png(b.into()), from));
         }
         if has(CF_DIB.0 as u32) {
             return dib(&bytes(CF_DIB.0 as u32)?).map(|p| (Clip::Image(p), from));

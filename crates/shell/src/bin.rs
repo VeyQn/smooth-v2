@@ -27,9 +27,15 @@ pub struct Bin {
     pub busy: bool,
     pub generation: u64,
     pending: bool,
+    capture: Option<isize>,
+    drag: Option<(isize, i32, i32)>,
 }
 
 impl Bin {
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some() || self.capture.is_some()
+    }
+
     pub fn clear(&mut self) {
         self.items = None;
         self.failed = false;
@@ -117,20 +123,87 @@ impl App {
         }
     }
 
+    pub fn bin_capture(&mut self, h: isize, on: bool) {
+        if on {
+            if self.st.bin.busy || !self.st.cfg.bar.shows(Island::Bin) {
+                return;
+            }
+            self.st.bin.capture = Some(h);
+            self.bin_pointer();
+        } else if self.st.bin.capture == Some(h) {
+            self.st.bin.capture = None;
+            // Some OLE sources release capture just before calling Drop.
+            // Keep the hit region until that last callback can be delivered.
+            self.later(Tick::BinDrag, 110);
+        }
+    }
+
+    pub fn bin_pointer(&mut self) {
+        if self.st.bin.capture.is_some_and(|h| !desktop_bar_platform::wins::exists(h)) {
+            self.st.bin.capture = None;
+            self.later(Tick::BinDrag, 110);
+            return;
+        }
+        let internal = self.taking.as_ref().is_some_and(|t| t.files);
+        if self.st.bin.capture.is_none() && !internal {
+            self.finish_drag(None);
+            return;
+        }
+        let p = self.pointer();
+        self.offer_bin(Some(p));
+        // Only OLE captures need polling. Our own previews already tell us
+        // about motion on the compositor's clock.
+        if self.st.bin.capture.is_some() {
+            self.after(Tick::BinDrag, 35);
+        }
+    }
+
+    fn offer_bin(&mut self, pointer: Option<(i32, i32)>) {
+        let file = self.st.bin.drag;
+        let armed = file.is_some() || self.st.bin.capture.is_some() || self.taking.as_ref().is_some_and(|t| t.files);
+        for s in &mut self.screens {
+            let active = file.filter(|v| v.0 == s.input).map(|(_, x, y)| (x, y));
+            let allowed = armed && !self.covered.contains(&s.m.id) && !self.st.bin.busy;
+            s.bin_feedback(&self.st, self.motion, allowed, active.or(pointer), active.is_some(), false);
+        }
+    }
+
+    pub fn drag_bin(&mut self, h: isize, at: Option<(i32, i32, bool)>) {
+        match at {
+            Some((x, y, true)) => {
+                self.st.bin.drag = Some((h, x, y));
+                self.offer_bin(Some((x, y)));
+            }
+            Some((_, _, false)) => {
+                // A text-only or protected object does not get a file target.
+                self.finish_drag(None);
+            }
+            None if self.st.bin.drag.is_some_and(|v| v.0 == h) => {
+                self.st.bin.drag = None;
+                self.offer_bin(None);
+            }
+            None => {}
+        }
+    }
+
+    pub fn finish_drag(&mut self, landed: Option<isize>) {
+        if self.st.bin.drag.is_some() || landed.is_some() {
+            self.later(Tick::Trim, 5000);
+        }
+        self.st.bin.drag = None;
+        self.st.bin.capture = None;
+        self.cancel(Tick::BinDrag);
+        for s in &mut self.screens {
+            s.bin_feedback(&self.st, self.motion, false, None, false, landed == Some(s.input));
+        }
+    }
+
     pub fn bin_drop(&mut self, h: isize, x: i32, y: i32, files: Vec<String>) {
-        // A drop callback is queued. Recheck the actual topmost button in
-        // case a panel or a game appeared before the app read the event.
-        if self.run.hands_off || self.st.bin.busy || files.is_empty() {
-            return;
-        }
-        let Some(s) = self.screens.iter().find(|s| s.input == h) else { return };
-        if self.covered.contains(&s.m.id) {
-            return;
-        }
-        let (px, py) = s.desktop_point(x, y);
-        let Some((slot, Some(place))) = s.hit(&self.st, px, py) else { return };
-        let Some((button, area)) = s.spot(slot, place) else { return };
-        if area.contains(px, py) && matches!(button.act, crate::state::Act::Toggle(What::Widget(Island::Bin))) {
+        // Recheck the same geometry OLE advertised before removing the
+        // temporary region. A game, panel or monitor change can invalidate it.
+        let accept = !self.st.bin.busy && !files.is_empty() && self.screens.iter().any(|s| s.input == h && !self.covered.contains(&s.m.id) && s.accepts_bin(&self.st, x, y));
+        self.finish_drag(accept.then_some(h));
+        if accept && !self.run.hands_off {
             self.close(false);
             self.bin_work(move || recycle::recycle_with_confirmation(&files));
         }

@@ -588,3 +588,4 @@ Notification history = Benachrichtigungsverlauf
 Pop-ups only on Desktop Bar = Pop-ups nur in Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Blendet Windows-App-Banner vorübergehend aus. Verlauf und Systemwarnungen bleiben aktiv.
 Connecting… = Verbindung wird hergestellt…
+Drop to recycle = In den Papierkorb

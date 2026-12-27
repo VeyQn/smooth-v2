@@ -1405,14 +1405,15 @@ impl App {
 
     // Dragging from other programs.
 
-    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
+    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32, bool)>) {
+        self.drag_bin(h, at);
         let stash = self.st.cfg.feeds.clipboard && !crate::take::OURS.load(Relaxed);
         if !stash && !self.st.cfg.bar.shows(Island::Bin) {
             return;
         }
         let Some(n) = self.index(h) else { return };
         match at {
-            Some((sx, sy)) => {
+            Some((sx, sy, _)) => {
                 self.last = (sx, sy);
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);

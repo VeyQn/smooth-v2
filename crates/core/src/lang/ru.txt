@@ -587,3 +587,4 @@ Notification history = Журнал уведомлений
 Pop-ups only on Desktop Bar = Баннеры только в Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Временно скрывает баннеры приложений Windows. История и системные оповещения остаются включёнными.
 Connecting… = Подключение…
+Drop to recycle = Отпустите для удаления в корзину

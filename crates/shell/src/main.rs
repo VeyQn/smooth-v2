@@ -13,6 +13,7 @@ mod icons;
 mod input;
 mod install;
 mod jobs;
+mod landing;
 mod layout;
 mod overlay;
 mod pick;

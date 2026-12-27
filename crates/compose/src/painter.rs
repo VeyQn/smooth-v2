@@ -3,9 +3,10 @@
 use crate::gfx::Gfx;
 use desktop_bar_shapes::color::Color;
 use desktop_bar_shapes::{rect, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -53,6 +54,13 @@ pub struct Shared {
 
 /// The size of a line of text, by its text, size and weight.
 type Widths = HashMap<(String, u32, u16), (f32, f32)>;
+
+// The bar repeatedly measures short labels, clocks and percentages.
+// Paragraphs and wrapped text have no business in this long-lived cache.
+const WIDTH_LIMIT: usize = 512;
+fn width_key(text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Option<(String, u32, u16)> {
+    (wrap.is_none() && text.len() <= 192).then(|| (text.to_owned(), (size * 100.0) as u32, weight))
+}
 
 impl Shared {
     pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
@@ -139,21 +147,27 @@ impl Shared {
     }
     /// Width and height of one line, or of a wrapped paragraph.
     pub fn measure(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> (f32, f32) {
-        let key = (text.to_string(), (size * 100.0) as u32, weight);
-        if let Some(m) = self.widths.borrow().get(&key).filter(|_| wrap.is_none()) {
-            return *m;
+        let key = width_key(text, size, weight, wrap);
+        if let Some(m) = key.as_ref().and_then(|k| self.widths.borrow().get(k).copied()) {
+            return m;
         }
         let mut m = DWRITE_TEXT_METRICS::default();
         let Ok(()) = self.layout(text, size, weight, wrap).and_then(|l| unsafe { l.GetMetrics(&mut m) }) else { return (0.0, 0.0) };
         let out = (m.widthIncludingTrailingWhitespace, m.height);
-        if wrap.is_none() {
+        if let Some(key) = key {
             let mut w = self.widths.borrow_mut();
-            if w.len() > 2000 {
+            if w.len() >= WIDTH_LIMIT {
                 w.clear();
             }
             w.insert(key, out);
         }
         out
+    }
+    pub(crate) fn trim(&self) {
+        let mut widths = self.widths.borrow_mut();
+        if widths.len() > 128 {
+            *widths = Widths::new();
+        }
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
@@ -182,12 +196,20 @@ pub struct Bitmap {
     /// Premultiplied BGRA.
     pub bgra: Vec<u8>,
     gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
+    drawn: Cell<Instant>,
 }
 
 impl Bitmap {
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
-        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
+        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None), drawn: Cell::new(Instant::now()) })
+    }
+    pub fn last_drawn(&self) -> Instant {
+        self.drawn.get()
+    }
+    /// A warm icon only needs its CPU pixels. The next draw can upload them again.
+    pub fn release_upload(&self) {
+        self.gpu.borrow_mut().take();
     }
 }
 
@@ -277,6 +299,26 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// Closed, antialiased silhouette with a vertical two-stop fill.
+    pub fn polygon(&self, points: &[(f32, f32)], top: Color, bottom: Color) {
+        if points.len() < 3 {
+            return;
+        }
+        let (mut lo, mut hi) = (points[0].1, points[0].1);
+        let path = self.path(|s| unsafe {
+            s.BeginFigure(v2(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for &(x, y) in &points[1..] {
+                lo = lo.min(y);
+                hi = hi.max(y);
+                s.AddLine(v2(x, y));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(brush)) = (path, self.gradient(&[(0.0, top), (1.0, bottom)], (0.0, lo), (0.0, hi))) {
+            unsafe { self.dc.FillGeometry(&g, &brush, None) }
+        }
+    }
+
     /// Connected segments with round caps and joins, in logical pixels.
     pub fn polyline(&self, points: &[(f32, f32)], width: f32, col: Color) {
         if points.len() < 2 || width <= 0.0 || col.a <= 0.0 {
@@ -407,17 +449,26 @@ impl<'a> Painter<'a> {
         }
     }
     fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
+        b.drawn.set(Instant::now());
         let gen = self.gfx.generation();
         if let Some((g, x)) = b.gpu.borrow().as_ref() {
             if *g == gen {
                 return Some(x.clone());
             }
         }
-        let made = unsafe {
+        let made = self.upload_pixels(b.w, b.h, &b.bgra)?;
+        *b.gpu.borrow_mut() = Some((gen, made.clone()));
+        Some(made)
+    }
+    fn upload_pixels(&self, w: u32, h: u32, bgra: &[u8]) -> Option<ID2D1Bitmap1> {
+        if bgra.len() != (w as usize).checked_mul(h as usize)?.checked_mul(4)? {
+            return None;
+        }
+        unsafe {
             self.dc.CreateBitmap(
-                D2D_SIZE_U { width: b.w, height: b.h },
-                Some(b.bgra.as_ptr() as _),
-                b.w * 4,
+                D2D_SIZE_U { width: w, height: h },
+                Some(bgra.as_ptr() as _),
+                w.checked_mul(4)?,
                 &D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                     dpiX: 96.0,
@@ -426,9 +477,7 @@ impl<'a> Painter<'a> {
                 },
             )
         }
-        .ok()?;
-        *b.gpu.borrow_mut() = Some((gen, made.clone()));
-        Some(made)
+        .ok()
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
@@ -482,8 +531,7 @@ impl<'a> Painter<'a> {
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
-        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
-        if let Some(img) = self.upload(&b) {
+        if let Some(img) = self.upload_pixels(w, h, bgra) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }
     }
@@ -494,5 +542,17 @@ impl Drop for Painter<'_> {
         while !self.clips.is_empty() {
             self.unclip();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths_cache_short_bar_labels_but_skip_long_or_wrapped_text() {
+        assert!(width_key("10:15", 13.0, 600, None).is_some());
+        assert!(width_key(&"x".repeat(4096), 13.0, 600, None).is_none());
+        assert!(width_key("preview", 13.0, 600, Some(250.0)).is_none());
     }
 }

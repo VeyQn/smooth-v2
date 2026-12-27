@@ -590,3 +590,4 @@ Notification history = 通知歷程記錄
 Pop-ups only on Desktop Bar = 只在 Desktop Bar 顯示彈出通知
 Temporarily hide Windows app banners. History and system alerts stay on. = 暫時隱藏 Windows 應用程式通知橫幅。保留通知歷程記錄和系統警示。
 Connecting… = 正在連線…
+Drop to recycle = 放開以移至資源回收筒

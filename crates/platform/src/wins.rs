@@ -827,6 +827,8 @@ pub fn hide_bubble(h: isize) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
+    /// OLE owns the pointer. Only the capture window identity is observed.
+    OleCapture(isize, bool),
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
     List,
     /// The Windows clipping overlay has appeared.
@@ -847,6 +849,7 @@ pub enum Change {
 const MOVES: Duration = Duration::from_millis(50);
 
 thread_local! {
+    static CAPTURE: Cell<isize> = const { Cell::new(0) };
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -860,6 +863,21 @@ pub fn watch(post: Post<Change>) {
             return;
         }
         let what = match ev {
+            EVENT_SYSTEM_CAPTURESTART => {
+                if class(h) == "CLIPBRDWNDCLASS" {
+                    CAPTURE.set(id(h));
+                    tell(Change::OleCapture(id(h), true));
+                }
+                return;
+            }
+            EVENT_SYSTEM_CAPTUREEND => {
+                // OLE can destroy this window before the queued event arrives.
+                if id(h) == CAPTURE.get() {
+                    CAPTURE.set(0);
+                    tell(Change::OleCapture(id(h), false));
+                }
+                return;
+            }
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
                 Change::Foreground
@@ -930,6 +948,7 @@ pub fn watch(post: Post<Change>) {
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
         ] {

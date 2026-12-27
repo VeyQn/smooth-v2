@@ -15,7 +15,7 @@ use std::{
     io::{self, Write},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use windows::{
@@ -134,8 +134,9 @@ fn sweep(dir: &Path, keep: impl Fn(&Path) -> bool) {
 
 struct Session {
     root: PathBuf,
-    // Compressed PNGs. Stash limits the count and combined byte size.
-    memory: HashMap<String, Vec<u8>>,
+    // Preview, drag and paste can share one compressed image without
+    // copying the full PNG or holding the session lock during decoding.
+    memory: HashMap<String, Arc<Vec<u8>>>,
     disk: HashSet<String>,
 }
 
@@ -189,7 +190,7 @@ impl Session {
         Ok((session, pins))
     }
 
-    fn picture(&self, p: &str) -> Option<Vec<u8>> {
+    fn picture(&self, p: &str) -> Option<Arc<Vec<u8>>> {
         relative(&self.root.join("stash"), Path::new(p))?;
         if let Some(data) = self.memory.get(p) {
             return Some(data.clone());
@@ -197,7 +198,7 @@ impl Session {
         if !self.disk.contains(p) {
             return None;
         }
-        dpapi(&fs::read(p).ok()?, false).ok().filter(|b| b.starts_with(PNG))
+        dpapi(&fs::read(p).ok()?, false).ok().filter(|b| b.starts_with(PNG)).map(Arc::new)
     }
 
     fn save(&mut self, stash: &Stash) -> io::Result<()> {
@@ -279,12 +280,12 @@ pub fn name(key: u64, label: &str) -> Option<String> {
 pub fn remember(p: &str, bytes: Vec<u8>) {
     if let Some(s) = SESSION.lock().unwrap().as_mut() {
         if !s.disk.contains(p) && bytes.starts_with(PNG) {
-            s.memory.insert(p.to_owned(), bytes);
+            s.memory.insert(p.to_owned(), Arc::new(bytes));
         }
     }
 }
 
-pub fn picture(p: &str) -> Option<Vec<u8>> {
+pub fn picture(p: &str) -> Option<Arc<Vec<u8>>> {
     SESSION.lock().ok()?.as_ref()?.picture(p)
 }
 
@@ -351,7 +352,8 @@ mod tests {
         let img = root.join(r"stash\0123456789abcdef\Screenshot 1.png");
         let p = img.to_str().unwrap();
         let data = [PNG, b"synthetic image"].concat();
-        s.memory.insert(p.into(), data.clone());
+        s.memory.insert(p.into(), Arc::new(data.clone()));
+        assert!(Arc::ptr_eq(&s.picture(p).unwrap(), &s.picture(p).unwrap()));
         stash.push(StashKind::Text("ephemeral example".into()), 1, None);
         stash.push(StashKind::Image(p.into()), 2, None);
         s.save(&stash).unwrap();
@@ -369,13 +371,13 @@ mod tests {
         assert_eq!(stash.items.len(), 2);
         assert!(stash.items.iter().all(|i| i.pinned));
         assert!(!Path::new(&out).exists());
-        assert_eq!(s.picture(p).unwrap(), data);
+        assert_eq!(s.picture(p).unwrap().as_slice(), data);
         for i in &mut stash.items {
             i.pinned = false;
         }
         s.save(&stash).unwrap();
         assert!(!img.exists() && !root.join("stash.dat").exists());
-        assert_eq!(s.picture(p).unwrap(), data);
+        assert_eq!(s.picture(p).unwrap().as_slice(), data);
         assert!(Session::open(root.clone()).unwrap().1.items.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
@@ -407,7 +409,7 @@ mod tests {
         assert!(!root.join("stash.json").exists() && !stale.exists());
         assert_eq!(pins.items.len(), 1);
         assert_eq!(fs::read(other).unwrap(), PNG);
-        assert_eq!(s.picture(safe.to_str().unwrap()).unwrap(), PNG);
+        assert_eq!(s.picture(safe.to_str().unwrap()).unwrap().as_slice(), PNG);
         assert!(!fs::read(safe).unwrap().starts_with(PNG));
         fs::remove_dir_all(root).unwrap();
     }

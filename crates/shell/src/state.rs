@@ -347,6 +347,7 @@ pub struct State {
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<desktop_bar_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
+    pub icon_sweep: Option<Instant>,
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
@@ -453,6 +454,7 @@ impl State {
             taskbar_pins: vec![],
             shortcuts: vec![],
             icons: Default::default(),
+            icon_sweep: None,
             wanted: Default::default(),
             track: None,
             players: vec![],

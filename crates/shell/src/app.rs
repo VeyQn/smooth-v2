@@ -47,6 +47,7 @@ pub enum Tick {
     LookAgain,
     Downloads,
     Bin,
+    BinDrag,
     Snipping,
     Cover,
     Strip,
@@ -227,6 +228,7 @@ pub struct App {
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
+    last_reclaim: Option<Instant>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
@@ -389,6 +391,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            last_reclaim: None,
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
@@ -475,6 +478,7 @@ impl App {
         a.power();
         let now = Instant::now();
         a.after(Tick::Bin, 1000);
+        a.after(Tick::Trim, 12_000);
         for t in [Tick::Minute, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
@@ -673,6 +677,38 @@ impl App {
         }
     }
 
+    /// One delayed pass after startup or an allocation-heavy interaction.
+    /// Closing a panel or finishing a drag schedules the next opportunity.
+    fn trim_idle(&mut self) {
+        if self.shown.panel.is_some()
+            || self.shown.menu.is_some()
+            || self.shown.picker.is_some()
+            || self.shown.held.is_some()
+            || self.shown.cargo.is_some()
+            || self.taking.is_some()
+            || self.st.bin.dragging()
+            || self.st.bin.busy
+            || self.snip.active()
+            || self.st.shot.is_some()
+            || self.game
+            || !self.covered.is_empty()
+        {
+            return;
+        }
+        self.thin_out();
+        self.gfx.trim();
+        util::give_back();
+
+        // Windows can keep initialization and imaging pages resident after
+        // the caches are gone. Avoid repeated faults when reopening panels.
+        if self.last_reclaim.is_none_or(|last| last.elapsed() >= Duration::from_secs(180)) {
+            let threshold = if self.last_reclaim.is_none() { 26 } else { 36 };
+            if util::release_idle_pages(threshold * 1024 * 1024) {
+                self.last_reclaim = Some(Instant::now());
+            }
+        }
+    }
+
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::NotificationWatch => {
@@ -803,6 +839,7 @@ impl App {
             Tick::Downloads => self.refresh_downloads(),
             Tick::InputLanguage => self.input_language(),
             Tick::Bin => self.refresh_bin(),
+            Tick::BinDrag => self.bin_pointer(),
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
@@ -838,13 +875,7 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
-            Tick::Trim => {
-                if self.shown.panel.is_none() {
-                    self.thin_out();
-                    self.gfx.trim();
-                    util::give_back();
-                }
-            }
+            Tick::Trim => self.trim_idle(),
             Tick::TrayClick => {
                 self.tray_click = None;
                 let ours = self.screens.iter().any(|s| s.input == wins::foreground());
@@ -946,9 +977,13 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
+            Ev::Drop(h, files, text) => {
+                self.finish_drag(None);
+                self.dropped(h, files, text)
+            }
             Ev::BinDrop(h, x, y, files) => self.bin_drop(h, x, y, files),
             Ev::Drag(h, at) => self.dragged(h, at),
+            Ev::DragRejected => self.finish_drag(None),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
         }
@@ -1170,6 +1205,7 @@ impl App {
             Msg::Notes(epoch, _) if !st.cfg.reads_notifications() || epoch != self.notes_epoch => (),
             Msg::Notes(_, e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
+            Msg::Windows(wins::Change::OleCapture(h, on)) => self.bin_capture(h, on),
             Msg::Windows(wins::Change::Snipping(h)) => self.snipping(h),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1235,13 +1271,10 @@ impl App {
                 }
             }
             Msg::Icon(k, p) => {
-                // A late thumbnail must not recreate a closed search.
-                if (crate::icons::search_key(&k) || k.starts_with(crate::icons::BIG) || k.starts_with(FACE)) && !st.icons.borrow().contains_key(&k) {
+                // A late result must not repopulate a closed or evicted view.
+                // Every loader request reserves its key before it is sent.
+                if !st.icons.borrow().contains_key(&k) {
                     return;
-                }
-                // Whatever is still in use will be asked for again.
-                if st.icons.borrow().len() > 500 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
@@ -1941,7 +1974,7 @@ impl App {
                 self.at(Tick::Look, at);
             }
             let s = &self.screens[n];
-            let away = s.auto_hide.away;
+            let away = s.auto_hide.away && (full || !s.bin_hovering());
             // It does not leave from under the pointer, except for something that is full screen.
             if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);

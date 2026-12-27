@@ -43,7 +43,7 @@ Scroll over Apps to reach more icons or search the overflow. Right-click a pin t
 
 ### Recycle Bin
 
-Click the bin for recent items, restore an item or open the full Windows Recycle Bin. Drag local files or folders onto the bin to review a request to recycle them. Cancel to keep the originals. Emptying the bin uses the Windows confirmation dialog.
+Click the bin for recent items, restore an item or open the full Windows Recycle Bin. Drag local files or folders toward the bin. When the lid lifts, release on the bin or the **Drop to recycle** target to review a request to recycle them. Cancel to keep the originals. Emptying the bin uses the Windows confirmation dialog.
 
 ### Quick settings and notifications
 

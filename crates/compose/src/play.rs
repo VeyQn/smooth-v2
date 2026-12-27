@@ -132,6 +132,16 @@ impl Held {
     pub fn lean(&self, degrees: f32, spring: Option<Spring>) -> Result<()> {
         go(&self.body, h!("RotationAngleInDegrees"), None, degrees, spring, Duration::ZERO)
     }
+    pub fn restore_size(&self) -> Result<()> {
+        scale(&self.root, None, 1.0, None, Duration::ZERO)?;
+        fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)
+    }
+    /// Hand off to a small, stationary file badge beside the bin. The drag
+    /// continues to follow the pointer so it can reverse on the way out.
+    pub fn compact(&self, small: bool, motion: desktop_bar_motion::Motion) -> Result<()> {
+        scale(&self.root, None, if small { 0.1 } else { 1.0 }, motion.follow(), Duration::ZERO)?;
+        fade(&self.root, None, if small { 0.0 } else { 1.0 }, if small { motion.content_out() } else { motion.content_in() }, Duration::ZERO)
+    }
     /// It goes into what it was dropped on.
     pub fn leave(&self, spring: Option<Spring>, time: Duration) -> Result<()> {
         scale(&self.body, None, 0.35, spring, Duration::ZERO)?;

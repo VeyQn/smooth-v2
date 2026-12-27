@@ -63,7 +63,8 @@ pub enum Ev {
     /// Another instance was started with this request.
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
-    Drag(isize, Option<(i32, i32)>),
+    Drag(isize, Option<(i32, i32, bool)>),
+    DragRejected,
     Drop(isize, Vec<String>, Option<String>),
     BinDrop(isize, i32, i32, Vec<String>),
     /// A screen reader or another tool wants something from the place with this number.
@@ -92,7 +93,7 @@ pub const STRIP: u32 = WM_APP + 2;
 
 pub fn push(e: Ev) {
     QUEUE.with_borrow_mut(|q| {
-        if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) = (&e, q.back()) {
+        if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) | (Ev::Drag(a, Some(_)), Some(Ev::Drag(b, Some(_)))) = (&e, q.back()) {
             if a == b {
                 q.pop_back();
             }

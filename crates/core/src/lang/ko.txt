@@ -589,3 +589,4 @@ Notification history = 알림 기록
 Pop-ups only on Desktop Bar = Desktop Bar에만 팝업 표시
 Temporarily hide Windows app banners. History and system alerts stay on. = Windows 앱 배너를 일시적으로 숨깁니다. 기록과 시스템 경고는 계속 유지됩니다.
 Connecting… = 연결 중…
+Drop to recycle = 놓아서 휴지통으로 이동

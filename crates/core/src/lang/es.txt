@@ -590,3 +590,4 @@ Notification history = Historial de notificaciones
 Pop-ups only on Desktop Bar = Avisos solo en Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Oculta temporalmente los banners de las apps de Windows. Se mantienen el historial y las alertas del sistema.
 Connecting… = Conectando…
+Drop to recycle = Soltar en la papelera

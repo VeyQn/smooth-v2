@@ -588,3 +588,4 @@ Notification history = Historique des notifications
 Pop-ups only on Desktop Bar = Bannières dans Desktop Bar uniquement
 Temporarily hide Windows app banners. History and system alerts stay on. = Masque temporairement les bannières des applications Windows. L’historique et les alertes système restent actifs.
 Connecting… = Connexion…
+Drop to recycle = Déposer dans la corbeille

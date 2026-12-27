@@ -123,6 +123,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "downloads-circle" => What::Island(Island::Downloads),
+        "ai-circle" => What::Island(Island::Ai),
         "bin" | "bin-empty" | "bin-circle" | "bin-circle-empty" => {
             if name.ends_with("empty") {
                 st.bin.items = Some(Vec::new());

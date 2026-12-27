@@ -423,6 +423,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Downloads => return f.add(H, super::downloads::circle),
         Island::Bin => return f.add(H, super::bin::circle),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        // The merged rings occupy one square, before the padding for text widgets.
+        Island::Ai if st.cfg.ai.detail == Detail::Rings && on_bar(st).next().is_some() => {
+            return f.add(H, |ui, r| {
+                for (i, (_, w)) in on_bar(st).take(3).enumerate() {
+                    let v = w.used / 100.0;
+                    ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, st.cfg.ai.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                }
+            });
+        }
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -530,18 +539,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
-            if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
-                // One small thing, quiet until a limit is nearly used up. The rest is a click away.
-                f.x += (f.h - 24.0) / 2.0;
-                f.add(24.0, |ui, r| {
-                    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
-                        let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
-                    }
-                });
-                f.x += (f.h - 24.0) / 2.0;
-                return;
-            }
             for (p, w) in on_bar(st) {
                 let v = w.used / 100.0;
                 let shown = cfg.shown(v);
@@ -991,6 +988,38 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merged_rings_keep_one_square_even_in_compact_groups() {
+        use super::*;
+        use desktop_bar_core::arrange::Zone;
+        use desktop_bar_core::usage::{Plan as Account, Window};
+        let sh = desktop_bar_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        for dark in [true, false] {
+            let look = desktop_bar_platform::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None };
+            let mut st = State::new(Default::default(), look);
+            st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+            st.cfg.ai.detail = Detail::Rings;
+            let mut group = Plan::default();
+            group.place(Island::Downloads, Zone::Center, 0);
+            group.place(Island::Ai, Zone::Center, 1);
+            group.set_joined(Island::Ai, true);
+            for name in ["A", "B", "C"] {
+                let window = Window { label: name.into(), used: 5.0, resets_at: 0, length: 0 };
+                st.accounts.push(Account { id: name.into(), name: name.into(), maker: name.into(), windows: vec![window], ..Default::default() });
+                // A stray 10px leading text inset made the old island 50px
+                // wide, placing its rings 5px to the right of center.
+                assert_eq!(natural(&st, &sh, ctx, Island::Ai), (H, H));
+                for width in [Width::Normal, Width::Small] {
+                    group.set_width(Island::Ai, width);
+                    assert_eq!(widths(&st, &sh, ctx, Island::Downloads, &group), (2.0 * H, 2.0 * H));
+                }
+            }
+            st.cfg.ai.detail = Detail::Names;
+            assert!(natural(&st, &sh, ctx, Island::Ai).0 > H);
+        }
+    }
+
     #[test]
     fn compact_status_preserves_both_device_indicators_and_volume() {
         use super::*;

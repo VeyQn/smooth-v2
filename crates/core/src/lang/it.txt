@@ -587,3 +587,4 @@ Notification history = Cronologia notifiche
 Pop-ups only on Desktop Bar = Avvisi solo su Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Nasconde temporaneamente i banner delle app di Windows. La cronologia e gli avvisi di sistema restano attivi.
 Connecting… = Connessione…
+Drop to recycle = Rilascia nel Cestino

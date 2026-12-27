@@ -219,6 +219,9 @@ pub struct Overlay {
     shot_flight: Option<ContainerVisual>,
     /// What is being dragged out of the stash.
     held: Option<Held>,
+    bin_armed: bool,
+    bin_zone: Option<(Rect, crate::landing::Zone)>,
+    bin_hint: Option<crate::landing::Feedback>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
     pub auto_hide: AutoHide,
@@ -293,6 +296,9 @@ impl Overlay {
             fading_drags: vec![],
             shot_flight: None,
             held: None,
+            bin_armed: false,
+            bin_zone: None,
+            bin_hint: None,
             region: vec![],
             side: Side::Here,
             auto_hide: AutoHide::default(),
@@ -732,6 +738,105 @@ impl Overlay {
         [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
     }
 
+    /// Visible physical rectangles only. Do not route files to a hidden
+    /// button, including when a different panel has grown across it.
+    fn bin_rects(&self, st: &State) -> Option<(Rect, crate::landing::Zone)> {
+        use crate::landing::{overlaps, zone};
+        if self.kept_off || self.side != Side::Here || self.input_hidden || !st.cfg.bar.shows(Island::Bin) {
+            return None;
+        }
+        let k = self.scale;
+        let icon = self.bar.iter().filter(|(_, s)| matches!(s.what, What::Island(_))).find_map(|(_, s)| {
+            let b = s.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Widget(Island::Bin))))?;
+            Some(px(b.r.offset(s.rect.x, s.rect.y), k))
+        })?;
+        let mut obstacles = Vec::new();
+        for s in self.bar.iter().map(|v| &v.1).filter(|s| !matches!(s.what, What::Island(_))).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
+            let other = px(s.rect, k);
+            if overlaps(icon, other) {
+                return None;
+            }
+            obstacles.push(other);
+        }
+        let width = self.bin_armed.then(|| {
+            for (_, s) in self.bar.iter().filter(|(_, s)| matches!(s.what, What::Island(_))) {
+                let r = px(s.rect, k);
+                if !overlaps(icon, r) {
+                    obstacles.push(r);
+                    continue;
+                }
+                // Left and right siblings of a grouped bin keep their own spots.
+                if r.x < icon.x {
+                    obstacles.push(rect(r.x, r.y, icon.x - r.x, r.h));
+                }
+                if r.right() > icon.right() {
+                    obstacles.push(rect(icon.right(), r.y, r.right() - icon.right(), r.h));
+                }
+            }
+            let width = |s| self.gfx.shared.measure(desktop_bar_core::i18n::tr(s), 12.5, 600, None).0;
+            (width("Drop to recycle").max(width("Recycle Bin")).ceil() + 70.0).clamp(156.0, 280.0)
+        });
+        let z = zone(icon, (self.m.w, self.m.h), st.cfg.bar.edge == Edge::Bottom, k, width, &obstacles);
+        Some((icon, z))
+    }
+
+    pub fn bin_hovering(&self) -> bool {
+        self.bin_hint.as_ref().is_some_and(|v| v.hot)
+    }
+    pub fn accepts_bin(&self, st: &State, x: i32, y: i32) -> bool {
+        self.bin_rects(st).is_some_and(|(_, z)| z.contains(x - self.m.x, y - self.m.y))
+    }
+
+    fn end_bin_hint(&mut self, motion: Motion, landed: bool) {
+        if let Some(mut old) = self.bin_hint.take() {
+            let time = old.leave(landed, motion).unwrap_or_default();
+            self.fading_drags.push((old.root, Instant::now() + time));
+            if old.hot && !landed {
+                if let Some(held) = &self.held {
+                    let _ = held.compact(false, motion);
+                }
+            }
+        }
+    }
+
+    /// Pre-arm the extra strip during an OLE capture, but only paint when
+    /// close to the bin. The lid opens *only* after OLE accepted the format.
+    pub fn bin_feedback(&mut self, st: &State, motion: Motion, armed: bool, at: Option<(i32, i32)>, files: bool, landed: bool) {
+        if !armed {
+            self.end_bin_hint(motion, landed);
+        }
+        if std::mem::replace(&mut self.bin_armed, armed) != armed {
+            self.mask(st);
+        }
+        let Some(((sx, sy), (icon, z))) = at.zip(self.bin_zone).filter(|_| armed) else {
+            self.end_bin_hint(motion, false);
+            return;
+        };
+        let (x, y) = (sx - self.m.x, sy - self.m.y);
+        let hot = files && z.contains(x, y);
+        let k = self.scale;
+        let close = x >= 0 && x < self.m.w && y >= 0 && y < self.m.h && (x as f32 - icon.cx()).abs() < 190.0 * k && (y as f32 - icon.cy()).abs() < 158.0 * k;
+        if !hot && (!close || z.pad.is_none()) {
+            self.end_bin_hint(motion, false);
+            return;
+        }
+        let look = crate::landing::Look { icon, pad: z.pad, full: st.bin.summary.count > 0, palette: st.pal };
+        if self.bin_hint.as_ref().is_none_or(|v| v.look != look) {
+            self.end_bin_hint(motion, false);
+            let Ok(v) = crate::landing::Feedback::new(&self.gfx, look, k, motion) else { return };
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&v.root)).is_err() {
+                return;
+            }
+            self.bin_hint = Some(v);
+        }
+        if let Some(v) = self.bin_hint.as_mut().filter(|v| v.hot != hot) {
+            let _ = v.hover(hot, motion);
+            if let Some(held) = &self.held {
+                let _ = held.compact(hot, motion);
+            }
+        }
+    }
+
     /// Take clicks exactly where there is glass.
     fn mask(&mut self, st: &State) {
         let k = self.scale;
@@ -742,12 +847,24 @@ impl Overlay {
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
-        // The bin may share a pill. Give OLE only its own button in desktop pixels.
-        let bin = self.bar.iter().filter(|(i, s)| self.side.shows(*i) && matches!(s.what, What::Island(_))).find_map(|(_, s)| {
-            let b = s.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Widget(Island::Bin))))?;
-            Some(px(b.r.offset(s.rect.x, s.rect.y), k).offset(self.m.x as f32, self.m.y as f32))
-        });
-        crate::drop::bin_area(self.input, bin);
+        let bin = self.bin_rects(st);
+        // A fullscreen transition or layout change invalidates both the
+        // animated visual and hit testing in this same update.
+        if bin != self.bin_zone {
+            if let Some(old) = self.bin_hint.take() {
+                let _ = self.panels.Children().and_then(|c| c.Remove(&old.root));
+                if let Some(held) = &self.held {
+                    let _ = held.restore_size();
+                }
+            }
+            self.bin_zone = bin;
+        }
+        crate::drop::bin_area(self.input, bin.map(|(_, z)| (z.offset(self.m.x as f32, self.m.y as f32), !st.bin.busy)));
+        if let Some((_, z)) = bin.filter(|_| self.bin_armed) {
+            for r in std::iter::once(z.shaft).chain(z.pad) {
+                v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+            }
+        }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {
             let r = px(r, k);
@@ -970,6 +1087,9 @@ impl Overlay {
             // By its lower part, so that the place it goes to can be seen.
             let v = Held::new(&self.gfx, b, (w, h), (w / 2.0, h * 0.86), k, motion.follow())?;
             self.panels.Children()?.InsertAtTop(&v.root)?;
+            if self.bin_hint.as_ref().is_some_and(|v| v.hot) {
+                let _ = v.compact(true, motion);
+            }
             self.held = Some(v);
             // Over windows that stay on top as well.
             self.raise();

@@ -33,6 +33,7 @@ pub struct Pasting {
 }
 /// On the pointer, on its way into another program.
 pub struct Taking {
+    pub files: bool,
     /// Downloads have no clipboard identity and never affect a pending shot.
     stash_id: Option<u64>,
     /// What hangs on the pointer, and how large.
@@ -59,8 +60,6 @@ const LINGER: Duration = Duration::from_millis(2500);
 const AGAIN: Duration = Duration::from_secs(5);
 /// The Snipping Tool tells about its screenshot too.
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
-/// How many large pictures stay in memory while the list is open.
-const LARGE: usize = 12;
 
 /// A verification code belongs to the temporary prompt, including a copy made
 /// by another application while the prompt is visible.
@@ -107,6 +106,7 @@ impl App {
         }
         if let (StashKind::Image(path), Some(bytes)) = (&c.kind, c.png) {
             private_store::remember(path, bytes);
+            self.later(Tick::Trim, 8000);
         }
         let shot = c.picture.is_some_and(|p| p.shot);
         // Its editor copies after every stroke. Only the last version is worth keeping.
@@ -168,13 +168,8 @@ impl App {
     }
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
-        let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = matches!(self.panel(), Some(What::Clips | What::Shot));
-        let mut icons = self.st.icons.borrow_mut();
-        let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
-        if !open && n > 0 || n > LARGE {
-            icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
-        }
+        let previous = self.st.icon_sweep.replace(Instant::now());
+        crate::icons::prune(&self.st, self.panel(), previous);
     }
 
     // The list.
@@ -414,6 +409,7 @@ impl App {
             }
             self.dirty |= topic::PILL | topic::NOTES;
             self.thin_out();
+            self.later(Tick::Trim, 5000);
         }
     }
     /// Is this the Snipping Tool telling what the pill already shows?
@@ -506,11 +502,14 @@ impl App {
             self.stop_flight();
             self.dirty |= topic::PILL;
         }
-        self.taking = Some(Taking { stash_id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
+        self.taking =
+            Some(Taking { files: matches!(load, Load::Files(_)), stash_id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
         self.aside();
         self.hang();
         if self.run.hands_off || !take::start(&self.link, load) {
             self.taken(false);
+        } else if self.taking.as_ref().is_some_and(|t| t.files) {
+            self.bin_pointer();
         }
     }
     /// The pointer goes somewhere with it.
@@ -532,6 +531,9 @@ impl App {
             self.aside();
         }
         self.hang();
+        if self.taking.as_ref().is_some_and(|t| t.files) {
+            self.bin_pointer();
+        }
     }
     /// The pointer has stopped.
     pub fn level(&mut self) {
@@ -550,6 +552,7 @@ impl App {
     pub fn taken(&mut self, yes: bool) {
         let Some(t) = self.taking.take() else { return };
         self.cancel(Tick::Level);
+        self.finish_drag(None);
         let shot = self.st.shot.filter(|s| Some(s.id) == t.stash_id);
         // A screenshot nobody wanted returns to the pill.
         let back = t.face.filter(|_| shot.is_some() && !yes && !self.motion.flight().is_zero());

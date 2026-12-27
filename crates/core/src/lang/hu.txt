@@ -588,3 +588,4 @@ Notification history = Értesítési előzmények
 Pop-ups only on Desktop Bar = Felugró értesítések csak a Desktop Baron
 Temporarily hide Windows app banners. History and system alerts stay on. = Ideiglenesen elrejti a Windows alkalmazások értesítési szalagjait. Az előzmények és a rendszerjelzések megmaradnak.
 Connecting… = Kapcsolódás…
+Drop to recycle = Dobás a Lomtárba
