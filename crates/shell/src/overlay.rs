@@ -340,11 +340,15 @@ impl Overlay {
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        self.wall = None;
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
             Some(b) => {
                 let l = self.gfx.layer()?;
                 l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
+                // Only the layer is sampled from here on. Re-upload the
+                // source from its CPU copy if the graphics device changes.
+                b.release_upload();
                 l.stretch()?;
                 let brush = l.brush().cast()?;
                 self.wall = Some(l);
@@ -357,8 +361,27 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
         }
-        self.target = None;
+        self.remove_target();
         Ok(())
+    }
+
+    fn remove_target(&mut self) {
+        // The children collection owns a separate reference to each frame.
+        if let Some(frames) = self.target.take() {
+            for f in frames {
+                let _ = self.panels.Children().and_then(|c| c.Remove(&f.visual));
+            }
+        }
+    }
+
+    pub fn trim_inactive(&mut self) {
+        if self.cargo.is_none() {
+            self.remove_target();
+        }
+        if self.thumbs_at.is_none() && self.thumbs_for.is_empty() && self.wanted_pictures().is_empty() {
+            // Do not keep a second compositor tree after closing Alt+Tab.
+            self.thumbs.recover();
+        }
     }
 
     /// Does this monitor currently request a strip, including one still being registered?

@@ -1,5 +1,12 @@
 # Changes
 
+## 0.10.2
+
+Modified on 2026-12-27 from version 0.10.1.
+
+- Release inactive window previews, wallpaper textures and drag outlines.
+- Resume deferred memory cleanup after a game, menu or screenshot closes. Recheck a second burst of activity after the cooldown if memory use remains high.
+
 ## 0.10.1
 
 Modified on 2026-12-27 from version 0.10.0.

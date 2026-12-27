@@ -25,7 +25,7 @@ shell    state, views, input, and the loop that ties them together
 
 The shell shares matching window artwork while keeping original icon hashes for window grouping. It keeps a separate budget for inactive app icons and releases GPU uploads before evicting the least recently drawn copies. A clipboard preview and a drag can share a compressed PNG without cloning it.
 
-After startup, panel closure or image activity, a delayed cleanup drops inactive images, trims Direct2D and DXGI resources and asks the heap to return freed memory. It skips active drags, open panels and fullscreen displays. If the private working set remains large, Windows can also reclaim resident pages. This request is rate-limited to once in three minutes and has no periodic timer. It does not limit committed memory or discard clipboard entries.
+After startup, panel closure or image activity, a delayed cleanup drops inactive images, trims Direct2D and DXGI resources and asks the heap to return freed memory. It skips active drags, open panels and fullscreen displays. If the private working set remains large, Windows can also reclaim resident pages. This request is rate-limited to once in two minutes. Busy panels and fullscreen sessions defer cleanup until they close. A request inside the cooldown gets one later check if private memory remains high. It does not limit committed memory or discard clipboard entries.
 
 ## One screen
 

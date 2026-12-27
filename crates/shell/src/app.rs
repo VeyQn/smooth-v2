@@ -228,6 +228,7 @@ pub struct App {
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
+    trim_deferred: bool,
     last_reclaim: Option<Instant>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
@@ -391,6 +392,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            trim_deferred: false,
             last_reclaim: None,
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
@@ -570,6 +572,12 @@ impl App {
             self.refresh(dirty);
         }
         let now = Instant::now();
+        // Wait for an actual state transition, without polling a game,
+        // active screenshot or drag. Give the closing animation time to end.
+        if self.trim_deferred && !self.trim_blocked() {
+            self.trim_deferred = false;
+            self.later(Tick::Trim, 5000);
+        }
         let mut next = None::<Instant>;
         for s in &mut self.screens {
             if let Some(t) = s.tick(now, &self.st) {
@@ -677,10 +685,8 @@ impl App {
         }
     }
 
-    /// One delayed pass after startup or an allocation-heavy interaction.
-    /// Closing a panel or finishing a drag schedules the next opportunity.
-    fn trim_idle(&mut self) {
-        if self.shown.panel.is_some()
+    fn trim_blocked(&self) -> bool {
+        self.shown.panel.is_some()
             || self.shown.menu.is_some()
             || self.shown.picker.is_some()
             || self.shown.held.is_some()
@@ -692,19 +698,28 @@ impl App {
             || self.st.shot.is_some()
             || self.game
             || !self.covered.is_empty()
-        {
+    }
+
+    fn trim_idle(&mut self) {
+        self.trim_deferred = self.trim_blocked();
+        if self.trim_deferred {
             return;
         }
         self.thin_out();
+        for screen in &mut self.screens {
+            screen.trim_inactive();
+        }
         self.gfx.trim();
         util::give_back();
 
-        // Windows can keep initialization and imaging pages resident after
-        // the caches are gone. Avoid repeated faults when reopening panels.
-        if self.last_reclaim.is_none_or(|last| last.elapsed() >= Duration::from_secs(180)) {
-            let threshold = if self.last_reclaim.is_none() { 26 } else { 36 };
-            if util::release_idle_pages(threshold * 1024 * 1024) {
-                self.last_reclaim = Some(Instant::now());
+        let now = Instant::now();
+        if let Some(at) = reclaim_at(now, self.last_reclaim, util::private_resident()) {
+            if at > now {
+                // One outstanding request at most. Recheck both pressure and
+                // foreground activity when the cooldown expires.
+                self.at(Tick::Trim, at);
+            } else if util::release_idle_pages() {
+                self.last_reclaim = Some(now);
             }
         }
     }
@@ -2318,6 +2333,7 @@ impl App {
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
+            self.later(Tick::Trim, 5000);
             self.focus = None;
             self.dirty |= topic::VIEW;
         }
@@ -2936,6 +2952,17 @@ pub fn start(run: Run) -> Result<()> {
     Ok(())
 }
 
+/// Only large working sets warrant paging cold data back out. Leave room
+/// for normal idle variation and avoid page churn when reopening panels.
+fn reclaim_at(now: Instant, last: Option<Instant>, private: Option<usize>) -> Option<Instant> {
+    const MIB: usize = 1024 * 1024;
+    let limit = if last.is_none() { 26 } else { 28 };
+    if private? < limit * MIB {
+        return None;
+    }
+    Some(last.map_or(now, |t| (t + Duration::from_secs(120)).max(now)))
+}
+
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {
     (listening && playing).then_some(incoming)
 }
@@ -2943,6 +2970,22 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_second_heavy_panel_gets_one_delayed_recheck_without_reclaiming_small_sets() {
+        let start = Instant::now();
+        let closed = start + Duration::from_secs(15);
+        let due = start + Duration::from_secs(120);
+        let high = Some(38 * 1024 * 1024);
+        let low = Some(21 * 1024 * 1024);
+        assert_eq!(reclaim_at(start, None, high), Some(start));
+        assert_eq!(reclaim_at(closed, Some(start), high), Some(due));
+        assert_eq!(reclaim_at(due, Some(start), high), Some(due));
+        // Windows may already have reclaimed the pages in the meantime.
+        assert_eq!(reclaim_at(due, Some(start), low), None);
+        assert_eq!(reclaim_at(closed, Some(start), low), None);
+        assert_eq!(reclaim_at(due, Some(start), None), None);
+    }
+
     #[test]
     fn windows_banners_need_live_access_explicit_opt_in_and_both_destinations() {
         let mut c = Config::default();
