@@ -1,5 +1,26 @@
 # Changes
 
+## 0.10.0
+
+Modified on 2026-12-27 from version 0.9.7.
+
+### Arrange your bar
+
+- Right-click the bar and choose **Edit layout**. Drag Apps to the left, center or right. Set up each display, group neighboring widgets, enable auto-collapse or try a preset. Export a layout without sharing personal data.
+- Scroll a long app list, search the overflow, create folders for pinned apps or review Windows pins before importing them.
+- Use the Recycle Bin to restore a recent item. Dropping files on the bin asks for confirmation.
+- Find more local shortcuts and installed games in Start, including Rocket League from Epic. Quick settings now shows microphone controls and the active keyboard language.
+
+### Notifications and clipboard
+
+- Fix a false notification access warning. Click **Quick settings → Notification history** or press **Win + N** with Windows key integration enabled.
+- To avoid duplicate pop-ups, turn on **Notifications**, **Show in the pill** and **Pop-ups only on Desktop Bar** under **Settings → Notifications**. This temporarily changes eligible Windows app banner preferences while the listener is working. Windows keeps history. System alerts and apps that draw their own pop-ups can still appear.
+- Set separate clipboard limits for text and files, pictures and retention time. Only pins survive a restart.
+
+### Updating
+
+Use **Settings → About → Check for updates**. If automatic updates are off, choose **Install on exit**. After the download finishes, quit and reopen the bar. The ZIP contains the unsigned Windows x64 executable, source and license. Tested on Windows 11 with simulated dual-display layouts. A physical Windows 10 dual-monitor setup remains unverified.
+
 ## 0.9.7
 
 Modified on 2026-12-27 from version 0.9.6.

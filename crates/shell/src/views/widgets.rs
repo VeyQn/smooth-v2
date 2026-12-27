@@ -13,15 +13,6 @@ use desktop_bar_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
-const APP_W: f32 = 84.0;
-const APP_H: f32 = 86.0;
-const APP_PAD: f32 = 12.0;
-
-fn app_grid(ctx: Ctx, count: usize) -> (usize, f32) {
-    let columns = (((ctx.w - 2.0 * APP_PAD - 24.0) / APP_W) as usize).clamp(1, 5);
-    (count.min(columns).max(1), count.div_ceil(columns) as f32 * APP_H)
-}
-
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 const PREVIEW_PAD: f32 = 10.0;
@@ -50,14 +41,11 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Downloads => super::downloads::size(ctx),
+            Island::Bin => super::bin::size(ctx),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
-            Island::Apps => {
-                let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
-                let (cols, height) = app_grid(ctx, n);
-                (cols as f32 * APP_W + 2.0 * APP_PAD, (height + 2.0 * APP_PAD).min(max))
-            }
+            Island::Apps => super::dock::size(st, ctx),
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
@@ -151,6 +139,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Downloads => super::downloads::draw(ui),
+        Island::Bin => super::bin::draw(ui),
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
@@ -162,13 +151,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
-        Island::Apps => {
-            let tasks = st.tasks_on(ui.ctx.monitor);
-            let (_, height) = app_grid(ui.ctx, tasks.len().saturating_sub(ui.ctx.apps));
-            if height > 0.0 {
-                ui.out.body = Some((ui.p.area().inset(APP_PAD, APP_PAD), height));
-            }
-        }
+        Island::Apps => super::dock::draw(ui),
         _ => {}
     }
 }
@@ -526,6 +509,9 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Bin) {
+        return super::bin::body(ui);
+    }
     if *w == What::Widget(Island::Downloads) {
         return super::downloads::body(ui);
     }
@@ -538,26 +524,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         return;
     }
     if *w == What::Widget(Island::Apps) {
-        let c = ui.c;
-        let tasks = st.tasks_on(ui.ctx.monitor);
-        let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
-        let (cols, _) = app_grid(ui.ctx, rest.len());
-        for row in rest.chunks(cols) {
-            for (t, r) in row.iter().zip(a.cut_top(APP_H).columns(cols, 0.0)) {
-                let r = r.inset(2.0, 2.0);
-                let name = st.app_name(&t.id);
-                let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
-                s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-                let icon = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
-                ui.picture(&IconRef::App(icon.clone()), rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0));
-                ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
-                if !t.windows.is_empty() {
-                    let col = if st.alert(t) { c.warn } else { c.accent };
-                    ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
-                }
-            }
-        }
-        return;
+        return super::dock::body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;
@@ -595,11 +562,11 @@ mod tests {
         let mut st = example();
         st.tasks = (0..23).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![i], pinned: false }).collect();
         let mut ctx = Ctx { w: 800.0, h: 300.0, monitor: 1, apps: 2 };
-        let rest = st.tasks_on(ctx.monitor).len() - ctx.apps;
-        assert_eq!(app_grid(ctx, rest), (5, 5.0 * APP_H));
+        let all = st.tasks_on(ctx.monitor).len();
+        assert_eq!(super::super::dock::grid(ctx, all).0, 5);
         assert_eq!(size(&st, ctx, &What::Widget(Island::Apps)), (444.0, 210.0));
         ctx.w = 320.0;
-        assert_eq!(app_grid(ctx, rest), (3, 7.0 * APP_H));
+        assert_eq!(super::super::dock::grid(ctx, all).0, 3);
         assert_eq!(size(&st, ctx, &What::Widget(Island::Apps)), (276.0, 210.0));
     }
 

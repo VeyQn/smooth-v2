@@ -230,8 +230,7 @@ The screenshot setting controls shortcut timing and the pill preview. Even if th
 the first image gets a preview. Recent edits of the same dimensions can replace an unpinned image from that editing session.
 The app uses OLE copy semantics to drag a file into a target. A canceled drag returns the thumbnail to the pill.
 
-Unpinned entries live in memory until exit or expiry, at most 72 hours after the last copy. The stash also enforces count
-and size limits. The serializer filters entries again so only eligible pins persist. The Windows account's DPAPI protection
+Unpinned entries live in memory until exit or expiry. Defaults are 72 hours after the last copy, 150 text and file entries and 60 pictures. Pinned items are exempt from configurable counts and expiry. Byte limits remain in force. The serializer filters entries again so only eligible pins persist. The Windows account's DPAPI protection
 covers both `stash.dat` and pinned image bytes. The WIC encoder writes directly to memory. Drag, open, edit and reveal
 can export a plaintext PNG on demand. Export cleanup runs after 15 minutes, when an entry is forgotten and on exit.
 Removal is best effort because a receiving application can still hold the file open.
@@ -241,6 +240,14 @@ list. The listener runs while any of these options is on. Desktop Bar keeps noti
 and temporary, and the clipboard history path rejects active code suggestions. Screen time uses the presence of the
 Screen time widget in the configured bar order as its switch and records daily time by foreground app. The optional recent
 files list comes from Windows when Start opens and is discarded when Start closes.
+
+The UI thread requests consent. The worker obtains its own apartment-local WinRT notification listener. Failure to use a service and a denied permission are distinct states. The shell ignores events from an earlier listener and waits for a successful snapshot, including an empty one, before suppressing Windows banners.
+
+The optional bar-only mode requires Home notifications, pill alerts and a layout with a pill. It modifies only ShowBanner in existing eligible sender keys under HKCU Windows notification settings. The original DWORD or absence is recorded there before changing the value. Disabling the option, a listener failure, a missed heartbeat, exit, crash recovery, the next normal launch and uninstall restore marked preferences. A later user change to an enabled banner wins. The master notification switch, focus mode, sound and history are untouched. Newly registered senders may show their first banner before the next scan. Windows can change how it interprets per-app settings.
+
+## Layout and the app list
+
+Display overrides persist independently of the default plan. Single-bar mode uses the default. Layout changes reposition content within the existing strip. No app-bar reservation change is needed for dragging, grouping, presets or auto-collapse. The layout interchange document excludes app paths, pins, folder names and monitor identifiers. The app overflow keeps the active window accessible and the editor can group pins without writing to Explorer’s pin list.
 
 ## Local usage sources
 

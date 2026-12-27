@@ -50,10 +50,10 @@ impl App {
             | Act::Edit(_)
                 if !self.st.cfg.feeds.clipboard => {}
             Act::Open(What::Shot) if !self.st.cfg.alerts.shots || self.st.shot.is_none() => {}
-            Act::NotesClear if !self.st.cfg.home.notifications => {}
+            Act::NotesClear | Act::NotesOpen if !self.st.cfg.home.notifications => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, at.monitor, p) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -61,19 +61,21 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let from = (matches!(w, What::Windows(_)) || matches!(at.slot, Slot::Bar(_)) && panel_owner(&w).is_some()).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(desktop_bar_core::config::Island::Apps))).then_some(at.from);
+                    // A hidden owner falls back to a popover at the actual button.
+                    let from = (matches!(at.slot, Slot::Bar(_)) && (panel_owner(&w).is_some() || matches!(w, What::Widget(_)))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
             Act::Close => self.close(true),
 
+            Act::Dock(action) => self.dock_action(action, at),
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => {
@@ -256,6 +258,11 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NotesOpen => {
+                self.set_field(None);
+                self.st.tab = Tab::Notes;
+                self.open(What::Home, Some(at.monitor), None);
+            }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
@@ -333,6 +340,16 @@ impl App {
             Act::Disconnect => {
                 let _ = self.to.net.send(net::Cmd::Disconnect);
             }
+            Act::Input(id) => {
+                if !self.run.hands_off && self.panel() == Some(&What::Quick(Quick::Microphone)) && self.st.sound.inputs.iter().any(|d| d.id == id) {
+                    let _ = self.to.audio.send(audio::Cmd::Input(id));
+                }
+            }
+            Act::MicMute(id, muted) => {
+                if !self.run.hands_off && matches!(self.panel(), Some(What::Quick(Quick::Main | Quick::Microphone))) && self.st.sound.mic.as_ref().is_some_and(|m| m.id == id) {
+                    let _ = self.to.audio.send(audio::Cmd::Microphone(id, audio::MicChange::Mute(muted)));
+                }
+            }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
@@ -340,7 +357,7 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
+                let _ = self.to.audio.send(audio::Cmd::Watch { sessions: self.st.mixer, microphone: true });
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -411,9 +428,11 @@ impl App {
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::RefreshDownloads => self.refresh_downloads(),
+            Act::Bin(action) => self.bin_action(action),
             Act::OpenDownloads => self.open_downloads_folder(),
             Act::Download(path) => self.open_download(path, false),
             Act::RevealDownload(path) => self.open_download(path, true),
+            Act::Arrange(edit) => self.edit_layout(edit),
             Act::CheckUpdates => self.check_updates(),
             Act::InstallUpdate => {
                 self.st.updates.approve();
@@ -574,6 +593,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::DockSearch | Field::FolderName => self.submit_dock(),
             Field::Downloads => {
                 if let Some(first) = self.st.downloads.files().first() {
                     self.open_download(first.path.clone(), false);

@@ -867,7 +867,12 @@ impl Surface {
             let was = std::mem::replace(&mut self.page, next);
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
-        } else if sized || other || dirty & views::topics(what) != 0 {
+        } else if sized
+            || other
+            || dirty == views::topic::ALL
+            || dirty & views::topics(what) != 0
+            || matches!(what, What::Island(i) if cx.st.cfg.bar.group_changed(cx.st.display_key(cx.ctx.monitor), *i, |j| dirty & views::topics(&What::Island(j)) != 0))
+        {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;

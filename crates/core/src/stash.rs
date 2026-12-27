@@ -286,11 +286,52 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
 }
 
+/// Separate budgets keep a busy text clipboard from evicting screenshots.
+/// These are settings, never part of the saved clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryLimits {
+    pub text_and_files: usize,
+    pub pictures: usize,
+    pub hours: usize,
+}
+
+impl Default for HistoryLimits {
+    fn default() -> Self {
+        Self { text_and_files: Stash::OTHERS, pictures: Stash::PICTURES, hours: 72 }
+    }
+}
+
+impl HistoryLimits {
+    pub const COUNTS: [usize; 5] = [10, 50, 100, 150, 300];
+    pub const PICTURES: [usize; 5] = [5, 15, 30, 60, 120];
+    pub const HOURS: [usize; 5] = [1, 6, 24, 72, 168];
+
+    pub fn repair(&mut self) {
+        let defaults = Self::default();
+        if !Self::COUNTS.contains(&self.text_and_files) {
+            self.text_and_files = defaults.text_and_files;
+        }
+        if !Self::PICTURES.contains(&self.pictures) {
+            self.pictures = defaults.pictures;
+        }
+        if !Self::HOURS.contains(&self.hours) {
+            self.hours = defaults.hours;
+        }
+    }
+
+    fn seconds(self) -> i64 {
+        self.hours as i64 * 3600
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(serialize_with = "lasting")]
     pub items: Vec<StashItem>,
     next: u64,
+    #[serde(skip)]
+    limits: HistoryLimits,
 }
 
 /// Pending saves and old code paths must respect the same boundary as exit.
@@ -305,7 +346,35 @@ impl Stash {
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
-    const SESSION_SECONDS: i64 = 72 * 60 * 60;
+    pub fn limits(&self) -> HistoryLimits {
+        self.limits
+    }
+
+    /// Apply each choice independently. A change that would discard copies
+    /// stays in config until the new session starts with pins only.
+    pub fn set_limits(&mut self, mut requested: HistoryLimits, now: i64) {
+        requested.repair();
+        let mut pictures = 0;
+        let mut others = 0;
+        let mut oldest = 0;
+        for item in self.items.iter().filter(|i| !i.pinned) {
+            if item.is_image() {
+                pictures += 1;
+            } else {
+                others += 1;
+            }
+            oldest = oldest.max(now.saturating_sub(item.at));
+        }
+        if requested.pictures >= pictures {
+            self.limits.pictures = requested.pictures;
+        }
+        if requested.text_and_files >= others {
+            self.limits.text_and_files = requested.text_and_files;
+        }
+        if requested.seconds() > oldest {
+            self.limits.hours = requested.hours;
+        }
+    }
 
     /// The same thing copied again moves up. Returns image files that fell out.
     pub fn push(&mut self, kind: StashKind, at: i64, picture: Option<Picture>) -> Vec<String> {
@@ -329,7 +398,7 @@ impl Stash {
     }
     /// Let go of the oldest ones of a kind while there are too many. The newest always stays.
     fn trim(&mut self, image: bool) -> Vec<String> {
-        let (most, bytes) = if image { (Self::PICTURES, Self::PICTURE_BYTES) } else { (Self::OTHERS, Self::TEXT_BYTES) };
+        let (most, bytes) = if image { (self.limits.pictures, Self::PICTURE_BYTES) } else { (self.limits.text_and_files, Self::TEXT_BYTES) };
         let mut gone = vec![];
         loop {
             let of: Vec<usize> = (0..self.items.len()).filter(|&i| !self.items[i].pinned && self.items[i].is_image() == image).collect();
@@ -357,12 +426,12 @@ impl Stash {
     }
     /// Pins are the only history a subsequent session can restore.
     pub fn pinned(&self) -> Self {
-        Self { items: self.items.iter().filter(|i| i.persistent()).cloned().collect(), next: self.next }
+        Self { items: self.items.iter().filter(|i| i.persistent()).cloned().collect(), next: self.next, limits: self.limits }
     }
     /// Maximum lifetime while running, measured from the last copy. Return
     /// only our own picture entries, never a path from a copied file list.
     pub fn expire(&mut self, now: i64) -> Vec<String> {
-        let (keep, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| i.pinned || now.saturating_sub(i.at) < Self::SESSION_SECONDS);
+        let (keep, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| i.pinned || now.saturating_sub(i.at) < self.limits.seconds());
         self.items = keep;
         images(&gone)
     }
@@ -439,6 +508,66 @@ mod tests {
         s.clear();
         assert_eq!(s.items.len(), 1);
     }
+    #[test]
+    fn configured_counts_and_expiry_exempt_pins_and_refresh_recopied_text() {
+        let mut s = Stash::default();
+        s.set_limits(HistoryLimits { text_and_files: 10, pictures: 5, hours: 1 }, 0);
+        s.push(image("pin"), 1, Some(SHOT));
+        s.items[0].pinned = true;
+        s.push(text("permanent"), 1, None);
+        s.items[0].pinned = true;
+        for i in 0..11 {
+            s.push(text(&format!("fictional note {i}")), 2, None);
+        }
+        for i in 0..5 {
+            s.push(image(i), 3, Some(SHOT));
+        }
+        assert_eq!(s.push(image(5), 4, Some(SHOT)), ["0.png"]);
+        assert_eq!(s.items.len(), 17);
+        s.push(text("fictional note 9"), 3599, None);
+        assert_eq!(s.expire(3604).len(), 5);
+        assert_eq!(s.items.len(), 3);
+        s.expire(7199);
+        assert_eq!(s.items.len(), 2);
+        assert!(s.items.iter().all(|i| i.pinned));
+    }
+
+    #[test]
+    fn lower_limits_that_would_discard_existing_copies_wait_for_a_fresh_session() {
+        let mut s = Stash::default();
+        for i in 0..11 {
+            s.push(text(&format!("fictional note {i}")), 1, None);
+        }
+        let requested = HistoryLimits { text_and_files: 10, pictures: 15, hours: 1 };
+        s.set_limits(requested, 3601);
+        assert_eq!(s.limits(), HistoryLimits { pictures: 15, ..Default::default() });
+        s.expire(3601);
+        assert_eq!(s.items.len(), 11);
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("limits") && !serialized.contains("fictional"));
+        let mut restarted: Stash = serde_json::from_str(&serialized).unwrap();
+        restarted.set_limits(requested, 3601);
+        assert_eq!(restarted.limits(), requested);
+        assert!(restarted.items.is_empty());
+    }
+
+    #[test]
+    fn larger_counts_keep_byte_budgets_and_filtering() {
+        let mut s = Stash::default();
+        s.set_limits(HistoryLimits { text_and_files: 300, pictures: 120, hours: 168 }, 1);
+        for i in 0..301 {
+            s.push(text(&format!("fictional note {i}")), 1, None);
+        }
+        assert_eq!(s.items.len(), 300);
+        let big = Some(Picture { bytes: Stash::PICTURE_BYTES / 2, ..SHOT });
+        s.push(image("first"), 1, big);
+        s.push(image("second"), 1, big);
+        assert_eq!(s.push(image("third"), 1, big), ["first.png"]);
+        s.push(text("password: example-secret"), 1, None);
+        assert_eq!(s.items.len(), 302);
+        assert_eq!(s.items[0].kind, image("third"));
+    }
+
     #[test]
     fn texts_do_not_push_pictures_out() {
         let mut s = Stash::default();

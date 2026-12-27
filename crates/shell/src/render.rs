@@ -104,7 +104,51 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar-full" => return Some(vec![]),
+        "bar-mac" | "bar-minimal" | "bar-productivity" | "bar-left" => {
+            use desktop_bar_core::arrange::{Preset, Zone};
+            st.cfg.bar = Default::default();
+            match name {
+                "bar-mac" => st.cfg.bar.use_preset("", Preset::Mac),
+                "bar-minimal" => st.cfg.bar.use_preset("", Preset::Minimal),
+                "bar-productivity" => st.cfg.bar.use_preset("", Preset::Productivity),
+                _ => {
+                    let mut plan = st.cfg.bar.plan("");
+                    plan.place(Island::Apps, Zone::Left, 0);
+                    plan.place(Island::Downloads, Zone::Right, 0);
+                    plan.place(Island::Bin, Zone::Right, 1);
+                    plan.set_joined(Island::Bin, true);
+                    st.cfg.bar.save_plan("", plan);
+                }
+            }
+            return Some(vec![]);
+        }
         "downloads-circle" => What::Island(Island::Downloads),
+        "bin" | "bin-empty" | "bin-circle" | "bin-circle-empty" => {
+            if name.ends_with("empty") {
+                st.bin.items = Some(Vec::new());
+            } else {
+                let files = [("Studio draft.pdf", 900), ("Lake view.jpg", 3600), ("Brand files", 20000), ("Export.zip", 86400), ("Budget.xlsx", 129600), ("Notes.txt", 172800), ("Piano.wav", 259200)];
+                st.bin.summary = os::recycle::Summary { count: files.len(), bytes: 46_890_631 };
+                let utc = st.now + (st.now - os::util::to_local(st.now));
+                st.bin.items = Some(
+                    files
+                        .into_iter()
+                        .map(|(name, ago)| os::recycle::Entry {
+                            name: name.into(),
+                            id: name.into(),
+                            folder: !name.contains('.'),
+                            from: r"C:\Demo".into(),
+                            ticks: ((utc - ago + 11_644_473_600) as u64) * 10_000_000,
+                        })
+                        .collect(),
+                );
+            }
+            if name.contains("circle") {
+                What::Island(Island::Bin)
+            } else {
+                What::Widget(Island::Bin)
+            }
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -174,6 +218,29 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             sample_downloads(st, name);
             What::Widget(Island::Downloads)
         }
+        "layout" | "layout-minimal" | "layout-mac" | "layout-productivity" => {
+            use desktop_bar_core::arrange::Preset;
+            st.cfg = Config::default();
+            st.cfg.bar.all_screens = true;
+            st.displays = vec![(1, "DISPLAY1".into()), (2, "DISPLAY2".into())];
+            match name {
+                "layout-mac" => st.cfg.bar.use_preset("", Preset::Mac),
+                "layout-minimal" => st.cfg.bar.use_preset("", Preset::Minimal),
+                "layout-productivity" => st.cfg.bar.use_preset("", Preset::Productivity),
+                _ => {
+                    use desktop_bar_core::arrange::Zone;
+                    let mut p = st.cfg.bar.plan("");
+                    p.place(Island::Apps, Zone::Left, 0);
+                    p.place(Island::Downloads, Zone::Right, 0);
+                    p.show(Island::Bin, true);
+                    p.place(Island::Bin, Zone::Right, 1);
+                    p.set_joined(Island::Bin, true);
+                    st.cfg.bar.save_plan("", p);
+                    st.editor.selected = Some(Island::Bin);
+                }
+            }
+            What::Settings(Page::Layout)
+        }
         "about" => What::Settings(Page::About),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -185,6 +252,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
+        "quick-notes" | "alerts-on" => {
+            st.cfg.home.notifications = true;
+            st.cfg.alerts.in_pill = true;
+            st.cfg.alerts.bar_only = true;
+            st.notes_ready = true;
+            if name == "quick-notes" {
+                What::Quick(Quick::Main)
+            } else {
+                What::Settings(Page::Alerts)
+            }
+        }
         "quick" => What::Quick(Quick::Main),
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
@@ -230,7 +308,49 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Main)
         }
         "sound" => What::Quick(Quick::Sound),
+        "microphone" | "mic" => What::Quick(Quick::Microphone),
+        "microphone-muted" => {
+            if let Some(mic) = &mut st.sound.mic {
+                mic.muted = true;
+            }
+            What::Quick(Quick::Microphone)
+        }
+        "microphone-none" => {
+            st.sound.mic = None;
+            st.sound.inputs.clear();
+            What::Quick(Quick::Microphone)
+        }
         "power" => What::Quick(Quick::Power),
+        "dock" | "dock-folder" | "dock-edit" | "dock-import" | "dock-search" | "bar-dock" | "bar-compact" => {
+            use crate::dock::Page as DockPage;
+            let ids: Vec<_> = st.tasks.iter().map(|t| t.id.clone()).collect();
+            let work = vec![ids[1].clone(), ids[2].clone(), ids[4].clone()];
+            st.cfg.bar.pins = Some(st.taskbar_pins.clone());
+            st.cfg.dock.save(None, "Work", work.clone(), &st.taskbar_pins);
+            match name {
+                "dock-folder" => st.dock.page = DockPage::Folder("Work".into()),
+                "dock-edit" => {
+                    st.dock.page = DockPage::Edit(Some("Work".into()));
+                    st.dock.checked.extend(work);
+                    st.drafts.insert(Field::FolderName, TextBox::new("Work"));
+                }
+                "dock-import" => {
+                    st.dock.page = DockPage::Import;
+                    st.dock.checked.insert(ids[5].clone());
+                    st.dock.candidates = ids;
+                }
+                "dock-search" => {
+                    st.drafts.insert(Field::DockSearch, TextBox::new("work"));
+                }
+                s if s.starts_with("bar-") => {
+                    st.cfg.dock.compact = s == "bar-compact";
+                    st.tasks.extend((0..50).map(|i| Task { id: format!("App {i}"), windows: vec![], pinned: false }));
+                    return Some(vec![]);
+                }
+                _ => {}
+            }
+            What::Widget(Island::Apps)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -631,11 +751,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
     let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    st.keyboard_language = ("EN-US".into(), "English (United States)".into());
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
+        mic: Some(os::audio::Microphone { id: "desk".into(), volume: 0.78, muted: false }),
+        inputs: vec![dev("desk", "USB microphone", false), dev("array", "Microphone array", false), dev("headset", "Headset microphone", true)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };

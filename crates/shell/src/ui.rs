@@ -135,6 +135,7 @@ pub struct Sprite {
 #[derive(Clone)]
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
+    Folder(Vec<Rc<Bitmap>>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
@@ -145,6 +146,7 @@ impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
+            (Drawn::Folder(a, x), Drawn::Folder(b, y)) => x == y && a.len() == b.len() && a.iter().zip(b).all(|(i, j)| Rc::ptr_eq(i, j)),
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
@@ -402,6 +404,7 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
+        Drawn::Folder(icons, opacity) => crate::views::dock::draw_folder(p, c, r, icons, *opacity),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Mark => p.icon(g::APPS, r, r.h * 0.78, c.accent),

@@ -166,6 +166,41 @@ fn language_name(id: u16) -> String {
     unsafe { windows::Win32::Globalization::LCIDToLocaleName(id as u32, Some(&mut name), 0) };
     text(&name)
 }
+/// Read the input language of the app that opened Quick Settings. Windows
+/// can keep a different input language for each thread. No keystrokes, text
+/// or microphone samples are needed for this indicator.
+pub fn keyboard_language(window: isize) -> (String, String) {
+    use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SLOCALIZEDDISPLAYNAME};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    let tid = if window == 0 { 0 } else { unsafe { GetWindowThreadProcessId(hwnd(window), None) } };
+    let id = unsafe { GetKeyboardLayout(tid) }.0 as usize as u16;
+    let tag = language_name(id);
+    let mut display = [0u16; 128];
+    let n = unsafe { GetLocaleInfoW(u32::from(id), LOCALE_SLOCALIZEDDISPLAYNAME, Some(&mut display)) };
+    let label = if n > 1 { text(&display) } else { tag.clone() };
+    (keyboard_badge(&tag), label)
+}
+
+fn keyboard_badge(tag: &str) -> String {
+    let mut parts = tag.split('-');
+    let lang = parts.next().unwrap_or_default();
+    if lang.is_empty() {
+        return String::new();
+    }
+    let region = parts.find(|s| s.len() == 2 || s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()));
+    region.map_or_else(|| lang.to_ascii_uppercase(), |r| format!("{lang}-{r}").to_ascii_uppercase())
+}
+
+#[test]
+fn keyboard_badge_distinguishes_regions_and_handles_script_codes() {
+    assert_eq!(keyboard_badge("en-GB"), "EN-GB");
+    assert_eq!(keyboard_badge("fr-FR"), "FR-FR");
+    assert_eq!(keyboard_badge("zh-Hans-CN"), "ZH-CN");
+    assert_eq!(keyboard_badge("es-419"), "ES-419");
+    assert_eq!(keyboard_badge("de"), "DE");
+    assert_eq!(keyboard_badge(""), "");
+}
+
 /// The languages of the keyboards the user can switch between.
 pub fn typed_languages() -> Vec<String> {
     let mut all = [windows::Win32::UI::Input::KeyboardAndMouse::HKL::default(); 32];

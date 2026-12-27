@@ -30,6 +30,10 @@ pub struct Note {
 pub enum Event {
     /// Windows does not let us read them.
     Denied,
+    /// A transient platform failure. Restore native banners until a fresh list arrives.
+    Unavailable,
+    /// The authorized listener is still running and its snapshot is current.
+    Ready,
     /// Everything there is, and which of it is new.
     All(Vec<Note>, Vec<u32>),
 }
@@ -121,10 +125,24 @@ fn still_gone(gone: &mut HashSet<u32>, present: &[u32], cleared: bool) {
     gone.retain(|id| present.contains(id));
 }
 
+// The WinRT object is apartment-bound on Windows 11, even though its
+// generated Rust bindings permit Send. Obtain it on the thread that will
+// actually call GetAccessStatus, GetNotificationsAsync and RemoveNotification.
+fn local_listener() -> Result<UserNotificationListener> {
+    UserNotificationListener::Current()
+}
+
+fn access_failure(status: Result<UserNotificationListenerAccessStatus>) -> Event {
+    match status {
+        Ok(UserNotificationListenerAccessStatus::Denied | UserNotificationListenerAccessStatus::Unspecified) => Event::Denied,
+        _ => Event::Unavailable,
+    }
+}
+
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
-    let Ok(l) = UserNotificationListener::Current() else {
-        post(Event::Denied);
+    let Ok(l) = local_listener() else {
+        post(Event::Unavailable);
         return tx;
     };
     // Start the permission prompt on the UI thread, then wait off-thread. Never re-prompt a denial.
@@ -132,14 +150,20 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         Ok(UserNotificationListenerAccessStatus::Unspecified) => l.RequestAccessAsync().ok(),
         _ => None,
     };
+    drop(l);
     crate::util::thread("notifications", move || {
         if let Some(prompt) = prompt {
             let _ = prompt.join();
         }
-        let allowed = |s: Result<UserNotificationListenerAccessStatus>| s.is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed);
-        let mut granted = allowed(l.GetAccessStatus());
+        let allowed = |s: &Result<UserNotificationListenerAccessStatus>| matches!(s, Ok(UserNotificationListenerAccessStatus::Allowed));
+        let Ok(l) = local_listener() else {
+            post(Event::Unavailable);
+            return;
+        };
+        let status = l.GetAccessStatus();
+        let mut granted = allowed(&status);
         if !granted {
-            post(Event::Denied);
+            post(access_failure(status));
         }
         let mut last: Vec<Note> = vec![];
         // What there was at the last look, words or not.
@@ -150,6 +174,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         // Still to be done, if the look right after it fails.
         let (mut cleared, mut forced) = (false, false);
         let mut looks = Looks::default();
+        let mut online = false;
+        let mut reported = std::time::Instant::now();
+
         loop {
             // The change event only works for packaged apps, so look every now and then. Every notification
             // there is costs several calls into another process, so ask first whether anything was written.
@@ -159,7 +186,8 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             }
             // Windows permission can be revoked while the shell is running.
             // Check it before reading even file timestamps, and discard the previous list on denial.
-            if !allowed(l.GetAccessStatus()) {
+            let status = l.GetAccessStatus();
+            if !allowed(&status) {
                 if granted {
                     granted = false;
                     last.clear();
@@ -167,15 +195,16 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     gone.clear();
                     seen = None;
                     (cleared, forced, late) = (false, false, 0);
-                    post(Event::All(vec![], vec![]));
-                    post(Event::Denied);
+                    online = false;
+                    post(access_failure(status));
+                } else if matches!(request, Ok(Cmd::Look)) {
+                    post(access_failure(status));
                 }
                 continue;
             }
             if !granted {
                 granted = true;
                 looks.again();
-                post(Event::All(vec![], vec![]));
             }
             match request {
                 Ok(Cmd::Remove(id)) => {
@@ -195,19 +224,32 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             }
             // Before the look: what is written during it counts for the next one.
             if !looks.due(stamp()) {
+                if online && reported.elapsed() >= Duration::from_secs(5) {
+                    post(Event::Ready);
+                    reported = std::time::Instant::now();
+                }
                 continue;
             }
             let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join()) else {
+                if online || seen.is_none() {
+                    post(Event::Unavailable);
+                }
+                online = false;
                 looks.again();
                 continue;
             };
-            if !allowed(l.GetAccessStatus()) {
+            if !allowed(&l.GetAccessStatus()) {
                 continue;
             }
             let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
             still_gone(&mut gone, &ids, cleared);
             cleared = false;
             if !forced && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
+                if !online || reported.elapsed() >= Duration::from_secs(5) || matches!(request, Ok(Cmd::Look)) {
+                    post(Event::Ready);
+                    reported = std::time::Instant::now();
+                }
+                online = true;
                 continue;
             }
             let mut now = match read(&ids, &last) {
@@ -219,7 +261,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 }
                 None => list.into_iter().filter_map(|n| ask(&n).ok()).collect(),
             };
-            if !allowed(l.GetAccessStatus()) {
+            if !allowed(&l.GetAccessStatus()) {
                 continue;
             }
             // One that is not written down yet is there the next time. If it never is, that is that.
@@ -239,18 +281,30 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             // What was there before we started is not news.
             let new = seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
             seen = Some(ids);
-            if now != last {
+            if !online || now != last {
                 last = now.clone();
                 post(Event::All(now, new));
+                reported = std::time::Instant::now();
+            } else if reported.elapsed() >= Duration::from_secs(5) {
+                post(Event::Ready);
+                reported = std::time::Instant::now();
             }
+            online = true;
         }
     });
+    let _ = tx.send(Cmd::Look);
     tx
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_errors_are_not_reported_as_privacy_denials() {
+        assert_eq!(access_failure(Err(Error::from_hresult(windows::Win32::Foundation::RPC_E_WRONG_THREAD))), Event::Unavailable);
+        assert_eq!(access_failure(Ok(UserNotificationListenerAccessStatus::Denied)), Event::Denied);
+    }
 
     #[test]
     fn cleared_notifications_stay_gone_until_windows_drops_them() {

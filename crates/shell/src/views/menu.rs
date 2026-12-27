@@ -37,7 +37,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, monitor).len();
             let open = windows > 0;
-            let game = id.starts_with("steam:");
+            let game = desktop_bar_platform::apps::is_game(id);
             let mut v = vec![];
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
@@ -54,6 +54,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v.push(None);
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
+            if t.is_some_and(|t| t.pinned) {
+                let (label, action) = match st.cfg.dock.owner(id) {
+                    Some(folder) => (tr("Edit folder"), crate::dock::Page::Edit(Some(folder.name.clone())).action()),
+                    None => (tr("New app folder"), Act::Dock(crate::dock::Action::New(id.clone()))),
+                };
+                v.push(i(g::FOLDER, label, action));
+            }
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
             if open {
@@ -90,7 +97,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![];
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+                i(g::EDIT, tr("Edit layout"), Act::Open(What::Settings(Page::Layout))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::FOLDER, tr("App folders"), crate::dock::Page::All.action()),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),

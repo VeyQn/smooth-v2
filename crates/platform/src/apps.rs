@@ -1,4 +1,5 @@
 //! Installed apps, their icons, and what is pinned to the Windows taskbar.
+mod discovery;
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
@@ -21,13 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
-    /// The name Windows knows it by, valid under `shell:AppsFolder`; a `steam:` link for games.
+    /// An AppsFolder identity, installed program shortcut, or game launch URI.
     pub id: String,
     pub name: String,
     /// The program behind the shortcut, if there is one.
     pub target: String,
     /// The folder of a package or a game.
     pub place: String,
+    /// A separate local icon resource is never a launch target.
+    pub local_icon: String,
     pub remove: Remove,
 }
 
@@ -104,6 +107,7 @@ pub fn installed() -> Vec<App> {
             _ => Remove::No,
         };
     }
+    discovery::supplement(&mut v);
     v
 }
 fn removable(full: String) -> Remove {
@@ -349,9 +353,13 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+pub fn is_game(id: &str) -> bool {
+    id.starts_with("steam:") || id.starts_with(discovery::EPIC)
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
-    if id.starts_with("steam:") {
-        return crate::util::open(id);
+    if is_game(id) {
+        return discovery::launcher(id).is_some_and(|uri| crate::util::open(&uri));
     }
     let direct = id.contains(":\\");
     if admin && !direct {
@@ -413,6 +421,38 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
+/// For the opt-in import view, read only application identities. A Windows
+/// pin can be a shortcut containing arguments. The import never launches or
+/// stores that link. Resolve names against installed apps in the caller.
+pub fn dock_pins() -> Vec<Shortcut> {
+    let mut out = taskbar_pins();
+    // Some Explorer versions expose only part of the row via Taskband.
+    if let Some(dir) = std::env::var_os("APPDATA").map(PathBuf::from).map(|p| p.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")) {
+        if crate::clipboard::local_path(&dir.to_string_lossy()) {
+            for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().take(1000) {
+                let path = file.path();
+                if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) || !crate::clipboard::local_path(&path.to_string_lossy()) {
+                    continue;
+                }
+                let item: Result<IShellItem2> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) };
+                let Ok(item) = item else { continue };
+                if !prop(&item, &PKEY_Link_Arguments).is_empty() {
+                    continue;
+                }
+                out.push(Shortcut { id: prop(&item, &PKEY_AppUserModel_ID), program: prop(&item, &PKEY_Link_TargetParsingPath), file: String::new() });
+            }
+        }
+    }
+    out.retain_mut(|p| {
+        p.file.clear();
+        if !p.program.to_ascii_lowercase().ends_with(".exe") || !crate::clipboard::local_path(&p.program) || !Path::new(&p.program).is_file() {
+            p.program.clear();
+        }
+        !p.id.is_empty() || !p.program.is_empty()
+    });
+    out
+}
+
 /// Recently used documents, newest first: name and full path.
 pub fn recent(max: usize) -> Vec<(String, String)> {
     // Never probe the current directory or wake a network share (including mapped drives).
@@ -460,13 +500,13 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
 }
 
 enum Source {
-    Dir(HANDLE),
+    Dir(HANDLE, Option<discovery::ShortcutSet>),
     Reg(HKEY, HANDLE),
 }
 impl Source {
     fn dir(path: &Path, subtree: bool) -> Option<Source> {
         let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
-        (!h.is_invalid()).then_some(Source::Dir(h))
+        (!h.is_invalid()).then_some(Source::Dir(h, None))
     }
     fn reg(root: HKEY, path: &str) -> Option<Source> {
         unsafe {
@@ -482,13 +522,13 @@ impl Source {
     }
     fn handle(&self) -> HANDLE {
         match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
+            Source::Dir(h, _) | Source::Reg(_, h) => h,
         }
     }
     fn arm(&self) -> bool {
         unsafe {
             match *self {
-                Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
+                Source::Dir(h, _) => FindNextChangeNotification(h).is_ok(),
                 Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
             }
         }
@@ -498,7 +538,7 @@ impl Drop for Source {
     fn drop(&mut self) {
         unsafe {
             match *self {
-                Source::Dir(h) => {
+                Source::Dir(h, _) => {
                     let _ = FindCloseChangeNotification(h);
                 }
                 Source::Reg(key, event) => {
@@ -511,9 +551,6 @@ impl Drop for Source {
     }
 }
 
-fn known_dir(id: &GUID) -> Option<PathBuf> {
-    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
-}
 fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }
@@ -531,6 +568,10 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
         }
         if !sources[i].arm() {
             sources.remove(i);
+        } else if let Source::Dir(_, Some(shortcuts)) = &mut sources[i] {
+            if !shortcuts.changed() {
+                continue;
+            }
         }
         post(());
     }
@@ -540,10 +581,18 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
 pub fn watch(post: Post<()>) {
     crate::util::thread("apps-watch", move || {
         let mut sources = vec![];
-        for id in [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu] {
-            if let Some(dir) = known_dir(id) {
-                sources.extend(Source::dir(&dir, true));
+        for (dir, recursive) in discovery::roots() {
+            if let Some(mut src) = Source::dir(&dir, recursive) {
+                if let Source::Dir(_, watch) = &mut src {
+                    if !recursive {
+                        *watch = Some(discovery::ShortcutSet::new(dir));
+                    }
+                }
+                sources.push(src);
             }
+        }
+        if let Some(dir) = discovery::manifests() {
+            sources.extend(Source::dir(&dir, false));
         }
         for dir in steam_dirs() {
             sources.extend(Source::dir(&dir, false));

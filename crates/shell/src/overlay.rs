@@ -64,11 +64,11 @@ pub struct Cargo {
 }
 
 /// Which island a panel grows out of, if it does.
-pub fn grows_from(st: &State, w: &What) -> Option<Island> {
+pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
     if st.cfg.bar.floating_panels {
         None
     } else {
-        panel_owner(w)
+        panel_owner(w).filter(|i| st.cfg.bar.plan(st.display_key(monitor)).order.contains(i))
     }
 }
 
@@ -160,9 +160,15 @@ pub struct Shown {
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
-    /// An island under the pointer while it is being dragged, and the pointer's place.
-    pub held: Option<(Island, f32)>,
+    /// Only the drag source knows what this monitor-local pointer position means.
+    pub held: Option<(isize, Island, f32)>,
     pub cargo: Option<Cargo>,
+}
+
+impl Shown {
+    fn held_on(&self, monitor: isize) -> Option<(Island, f32)> {
+        self.held.and_then(|(id, island, x)| (id == monitor).then_some((island, x)))
+    }
 }
 
 /// The layers of a screen, from the top.
@@ -397,7 +403,7 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, p.monitor, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
@@ -415,7 +421,8 @@ impl Overlay {
                 p.1.x = (self.ctx.w - p.1.w) / 2.0;
             }
         }
-        if let Some((i, x)) = shown.held {
+        let drag = shown.held_on(self.m.id);
+        if let Some((i, x)) = drag {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 p.1.x = x - p.1.w / 2.0;
             }
@@ -433,7 +440,7 @@ impl Overlay {
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = shown.held.is_some_and(|h| h.0 == *i);
+                    let held = drag.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
@@ -496,7 +503,9 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
+                // The owner may be hidden on this display. Its panel floats
+                // on the configured edge even with Floating panels off.
+                w if panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -733,6 +742,12 @@ impl Overlay {
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
+        // The bin may share a pill. Give OLE only its own button in desktop pixels.
+        let bin = self.bar.iter().filter(|(i, s)| self.side.shows(*i) && matches!(s.what, What::Island(_))).find_map(|(_, s)| {
+            let b = s.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Widget(Island::Bin))))?;
+            Some(px(b.r.offset(s.rect.x, s.rect.y), k).offset(self.m.x as f32, self.m.y as f32))
+        });
+        crate::drop::bin_area(self.input, bin);
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {
             let r = px(r, k);
@@ -1121,6 +1136,13 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 mod tests {
     use super::*;
     #[test]
+    fn drag_coordinates_are_local_to_the_source_display() {
+        let shown = Shown { held: Some((2, Island::Apps, 1520.0)), ..Default::default() };
+        assert_eq!(shown.held_on(1), None);
+        assert_eq!(shown.held_on(2), Some((Island::Apps, 1520.0)));
+    }
+
+    #[test]
     fn strip_notifications_keep_the_existing_deadline_until_explorer_settles() {
         let start = Instant::now();
         let due = start + Duration::from_millis(100);
@@ -1202,11 +1224,32 @@ mod tests {
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot] {
-                assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
+                assert_eq!(grows_from(&st, 1, &what), (!floating).then_some(Island::Pill));
             }
-            assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
-            assert_eq!(grows_from(&st, &What::Widget(Island::Memory)), None);
+            assert_eq!(grows_from(&st, 1, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
+            assert_eq!(grows_from(&st, 1, &What::Widget(Island::Memory)), None);
         }
+    }
+    #[test]
+    fn hidden_owners_float_on_the_correct_display_and_edge() {
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.floating_panels = false;
+        st.cfg.bar.all_screens = true;
+        st.displays.push((2, "Second".into()));
+        let mut plan = st.cfg.bar.plan("");
+        plan.show(Island::Pill, false);
+        plan.show(Island::Status, false);
+        st.cfg.bar.save_plan("Second", plan);
+        for w in [What::Start, What::Home, What::Clips, What::Quick(Quick::Main)] {
+            assert_eq!(grows_from(&st, 1, &w), panel_owner(&w));
+            assert_eq!(grows_from(&st, 2, &w), None);
+        }
+        let ctx = Ctx { apps: 0, monitor: 2, w: 1920.0, h: 1080.0 };
+        st.cfg.bar.edge = Edge::Bottom;
+        let panel = layout::popover(&st, ctx, rect(1000.0, 1030.0, 40.0, 40.0), (360.0, 400.0));
+        assert_eq!(panel.cx(), 1020.0);
+        assert!(panel.y > ctx.h / 2.0 && panel.bottom() < 1030.0);
     }
     #[test]
     fn fullscreen_is_per_monitor_and_does_not_require_game_mode() {

@@ -185,6 +185,7 @@ pub fn recover() {
     if running() {
         return;
     }
+    desktop_bar_platform::banners::restore();
     taskbar::restore();
     let second = Duration::from_secs(1);
     if !settled {

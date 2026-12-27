@@ -55,9 +55,11 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            let history = if st.cfg.home.notifications { 48.0 } else { 0.0 };
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + history + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Microphone => (PAD * 2.0 + 48.0 + 80.0 + 28.0 + 44.0 * st.sound.inputs.len().max(1) as f32 + 48.0).min(532.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
@@ -87,6 +89,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             let st = ui.st;
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
+        Quick::Microphone => microphone(ui, a),
         Quick::Power => power(ui, a),
     }
 }
@@ -184,9 +187,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         Act::Mute,
         Some(Act::Open(What::Quick(Quick::Sound))),
     );
-    let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
-    let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
-    wide(ui, row[1], if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
+    microphone_tile(ui, row[1]);
     a.cut_top(12.0);
     if let Some(s) = brightness(st, ui.ctx) {
         ui.slider(a.cut_top(38.0), s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
@@ -203,6 +204,25 @@ fn main(ui: &mut Ui, mut a: Rect) {
     toggle.role = Role::Toggle(st.mixer);
     toggle.tip = Some(label.into());
 
+    if st.cfg.home.notifications && a.h >= 48.0 + 152.0 + 36.0 {
+        let r = a.cut_top(38.0);
+        a.cut_top(10.0);
+        let label = tr("Notification history");
+        let mut inner = r.inset(12.0, 0.0);
+        ui.p.fill(r, 13.0, c.card);
+        ui.p.icon(g::BELL, inner.cut_left(18.0), 15.0, c.text);
+        inner.cut_left(9.0);
+        ui.p.icon(g::RIGHT, inner.cut_right(14.0), 10.0, c.dim);
+        if st.cfg.general.win_key {
+            ui.center("Win + N", inner.cut_right(64.0), 11.5, 400, c.dim);
+        }
+        let title = if st.notes.is_empty() { label.to_owned() } else { format!("{label}  {}", st.notes.len()) };
+        ui.text(&title, inner, 13.0, 600, c.text);
+        let spot = ui.spot(r, label, 13.0, Act::NotesOpen);
+        spot.alt = Act::Open(What::Settings(Page::Alerts));
+        spot.tip = Some(title);
+    }
+
     // Use the tile area so the volume control and the tray stay under the pointer.
     let mut tiles = a.cut_top(152.0);
     if st.mixer {
@@ -212,24 +232,43 @@ fn main(ui: &mut Ui, mut a: Rect) {
     } else {
         shortcuts(ui, tiles);
     }
+    // Keep the footer and the input indicator reachable on displays with
+    // many tray icons. The complete tray remains in the Pin icons page.
+    let mut foot = a.cut_bottom(36.0);
     let icons = tray(st);
-    if !icons.is_empty() {
+    if !icons.is_empty() && a.h >= 28.0 {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
         let label = tr("Pin icons");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS) {
+        for row in icons.chunks(TRAY_COLS).take((a.h / 42.0) as usize) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
                 tray_icon(ui, *i, r.center(38.0, 38.0));
             }
         }
         a.cut_top(8.0);
     }
-    let mut foot = a.cut_top(36.0);
+
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
+    let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str()));
+    let tip = plan.map_or_else(|| tr("Power settings").to_owned(), |p| format!("{} · {p}", tr("Power settings")));
+    ui.icon_button(foot.cut_right(36.0), if saver { g::LEAF } else { g::SPEED }, tr("Power settings"), Act::Open(What::Quick(Quick::Power))).tip = Some(tip);
+    let (tag, name) = &st.keyboard_language;
+    if !tag.is_empty() {
+        let width = (ui.p.measure(tag, 11.5, 600) + 34.0).ceil().min(90.0);
+        let target = foot.cut_right(width + 6.0).center(width, 28.0);
+        ui.p.fill(target, 10.0, c.card);
+        let mut inside = target.inset(7.0, 0.0);
+        ui.p.icon(g::KEYBOARD, inside.cut_left(17.0), 14.0, c.dim);
+        inside.cut_left(3.0);
+        ui.center(tag, inside, 11.5, 600, c.text);
+        let label = format!("{} · {name} · Win + Space", tr("Keyboard"));
+        ui.spot(target, &label, 10.0, Act::Url("ms-settings:regionlanguage".into())).tip = Some(label.clone());
+    }
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -238,7 +277,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
     } else if let Some(m) = st.in_use.microphone.first() {
         ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
         foot.cut_left(6.0);
-        ui.text(&tr("{} is listening").replace("{}", &st.app_name(m)), foot, 12.5, 400, c.dim);
+        let label = tr("{} is listening").replace("{}", &st.app_name(m));
+        ui.text(&label, foot, 12.5, 400, c.dim);
+        ui.spot(foot, &label, 9.0, Act::Open(What::Quick(Quick::Microphone))).tip = Some(label.clone());
     }
 }
 
@@ -315,6 +356,45 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::BLUETOOTH, tr("No paired devices"), "");
     } else {
         ui.out.body = Some((a, st.net.devices.len() as f32 * 48.0));
+    }
+}
+
+fn microphone_tile(ui: &mut Ui, r: Rect) {
+    let mic = ui.st.sound.mic.as_ref();
+    let open = Act::Open(What::Quick(Quick::Microphone));
+    let (label, on, action) = match mic {
+        Some(m) => (if m.muted { tr("Muted").into() } else { percent(m.volume) }, !m.muted, Act::MicMute(m.id.clone(), !m.muted)),
+        None => (tr("Not available").to_owned(), false, open.clone()),
+    };
+    wide(ui, r, g::MIC, tr("Microphone"), &label, on, action, Some(open));
+}
+
+fn microphone(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mic = st.sound.mic.as_ref();
+    let toggle = mic.map(|m| (!m.muted, Act::MicMute(m.id.clone(), !m.muted)));
+    head(ui, &mut a, tr("Microphone"), toggle);
+    if let Some(m) = mic {
+        let mut title = a.cut_top(28.0).inset(4.0, 0.0);
+        let percent = percent(m.volume);
+        let state = if m.muted { format!("{}  ·  {}", tr("Muted"), percent) } else { percent };
+        let w = ui.p.measure(&state, 12.5, 600) + 2.0;
+        ui.right(&state, title.cut_right(w), 12.5, 600, if m.muted { c.warn } else { c.text });
+        ui.text(tr("Input volume"), title, 12.5, 600, c.dim);
+        ui.slider(a.cut_top(38.0), m.volume, Some(g::MIC), tr("Input volume"), Slide::MicLevel(m.id.clone()));
+        a.cut_top(14.0);
+    } else {
+        ui.center(tr("Not available"), a.cut_top(80.0), 13.0, 500, c.dim);
+    }
+    ui.text(tr("Input device"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    let buttons = a.cut_bottom(36.0).columns(2, 8.0);
+    ui.button(buttons[0], None, tr("Windows settings"), Kind::Normal, Act::Url("ms-settings:sound".into()));
+    ui.button(buttons[1], Some(g::SHIELD), tr("Privacy"), Kind::Normal, Act::Url("ms-settings:privacy-microphone".into()));
+    a.cut_bottom(12.0);
+    if st.sound.inputs.is_empty() {
+        ui.center(tr("No microphone"), a, 13.0, 400, c.dim);
+    } else {
+        ui.out.body = Some((a, st.sound.inputs.len() as f32 * 44.0));
     }
 }
 
@@ -425,6 +505,12 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
+        Quick::Microphone => {
+            for d in &st.sound.inputs {
+                let selected = st.sound.mic.as_ref().is_some_and(|m| d.id == m.id);
+                choice(ui, a.cut_top(44.0).inset(0.0, 2.0), &d.name, selected, Act::Input(d.id.clone()));
+            }
+        }
         Quick::Sound => {
             ui.text(tr("Play through"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
             for d in &st.sound.devices {
@@ -480,6 +566,19 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_list_scrolls_and_the_main_panel_keeps_its_height() {
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 10, monitor: 1, w: 960.0, h: 540.0 };
+        let main = size(&st, ctx, Quick::Main);
+        let empty = size(&st, ctx, Quick::Microphone);
+        st.sound.inputs = vec![desktop_bar_platform::audio::Device::default(); 20];
+        let full = size(&st, ctx, Quick::Microphone);
+        assert!(empty.1 < full.1 && full.1 <= ctx.h - 24.0);
+        assert_eq!(main, size(&st, ctx, Quick::Main));
+    }
 
     #[test]
     fn mixer_keeps_volume_and_tray_in_place() {

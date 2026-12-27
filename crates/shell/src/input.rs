@@ -8,6 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
+use desktop_bar_core::arrange::{Plan, Zone};
 use desktop_bar_core::config::{Bar, Island};
 use desktop_bar_core::edit::{Move, TextBox};
 use desktop_bar_core::i18n::tr;
@@ -22,18 +23,53 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 /// The row and its reveal button have different actions even for the same path.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PressTarget {
+    Bin(crate::bin::Action),
+    MicMute(String, bool),
+    Input(String),
     Label(String),
     App(String),
+    FixedApp(String),
     Download { path: String, reveal: bool, draggable: bool },
 }
 
 fn press_target(act: &Act, drag: Option<&str>, label: &str) -> PressTarget {
     match act {
+        Act::Bin(action) => PressTarget::Bin(*action),
+        Act::MicMute(id, mute) => PressTarget::MicMute(id.clone(), *mute),
+        Act::Input(id) => PressTarget::Input(id.clone()),
         Act::Download(path) | Act::RevealDownload(path) => PressTarget::Download { path: path.clone(), reveal: matches!(act, Act::RevealDownload(_)), draggable: drag == Some(path.as_str()) },
         // App button labels include a live window count. Keep the stable id instead.
         Act::App(id) if drag.is_some() => PressTarget::App(id.clone()),
+        Act::App(id) => PressTarget::FixedApp(id.clone()),
+        Act::Dock(crate::dock::Action::Pick(id)) => PressTarget::FixedApp(id.clone()),
         _ => PressTarget::Label(label.to_owned()),
     }
+}
+
+/// The bar is laid out left to right. Crossing a neighbour's midpoint
+/// changes order, but crossing empty space between lanes should not snap
+/// the last widget of a lane into the next one.
+fn island_target(plan: &Plan, moving: Island, x: f32, row: impl Iterator<Item = (Island, Rect)>) -> (Option<Island>, Zone) {
+    let mut left = Zone::Left;
+    let mut right = Zone::Right;
+    let mut next = None;
+    let mut over = None;
+    for (item, r) in row {
+        if item == moving {
+            continue;
+        }
+        let zone = plan.zone(item);
+        if x >= r.x && x <= r.right() {
+            over = Some(zone);
+        }
+        if x < r.cx() {
+            right = zone;
+            next = Some(item);
+            break;
+        }
+        left = zone;
+    }
+    (next, over.unwrap_or_else(|| plan.zone(moving).max(left).min(right)))
 }
 
 /// What the held mouse button is doing. Screens are given by their input window.
@@ -56,6 +92,7 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    Layout(Island),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -148,6 +185,14 @@ impl App {
                     return;
                 }
                 match (slot, target) {
+                    (Slot::Sheet, PressTarget::Label(_)) if far > APP_DRAG && self.panel() == Some(&What::Settings(Page::Layout)) => {
+                        let place = *place;
+                        let Some((Act::Arrange(crate::editor::Edit::Pick(i)), _)) = self.screens[n].spot(Slot::Sheet, place).map(|(s, r)| (s.act.clone(), r)) else { return };
+                        self.feel(n, Slot::Sheet, place, None);
+                        self.hide_tip();
+                        self.grab = Grab::Layout(i);
+                        self.drag_widget(n, i, x, y);
+                    }
                     (Slot::Pop | Slot::Bar(Island::Downloads), PressTarget::Download { path, draggable: true, .. }) if far > TAKE_DRAG => {
                         let path = path.clone();
                         self.let_go();
@@ -165,7 +210,9 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), PressTarget::Label(_)) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), PressTarget::Label(_))
+                        if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() && !self.st.cfg.bar.plan(self.st.display_key(self.screens[n].m.id)).locked =>
+                    {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -203,6 +250,7 @@ impl App {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
+            Grab::Layout(i) => self.drag_widget(n, *i, x, y),
             Grab::Window => {}
         }
     }
@@ -512,6 +560,10 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Layout(i) => {
+                self.drag_widget(n, i, x, y);
+                self.drop_widget(button == Button::Left);
+            }
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -544,6 +596,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Layout(_) => self.drop_widget(false),
             Grab::Text(..) => {}
         }
     }
@@ -554,6 +607,11 @@ impl App {
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
+            Slide::MicLevel(id) => {
+                if !self.run.hands_off && self.panel() == Some(&What::Quick(Quick::Microphone)) && self.st.sound.mic.as_ref().is_some_and(|m| m.id == *id) {
+                    let _ = self.to.audio.send(audio::Cmd::Microphone(id.clone(), audio::MicChange::Level(v)));
+                }
+            }
             Slide::Volume => {
                 if self.st.sound.muted && v > 0.0 {
                     let _ = self.to.audio.send(audio::Cmd::ToggleMute);
@@ -623,16 +681,23 @@ impl App {
         }
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
-        self.shown.held = Some((i, x));
+        let monitor = self.screens[n].m.id;
+        let bar = &self.st.cfg.bar;
+        let screen = self.st.display_key(monitor);
+        let key = if bar.has_override(screen) { screen.to_string() } else { String::new() };
+        let mut plan = bar.plan(&key);
+        if plan.locked {
+            return;
+        }
+        self.shown.held = Some((monitor, i, x));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
-        order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-        order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
+        // Direct drag reorders the group as a unit. Editing its members
+        // or snapping to an empty lane is handled by the layout editor.
+        let (next, zone) = island_target(&plan, i, x, self.screens[n].bar.iter().map(|b| (b.0, b.1.rect)));
+        let old = plan.clone();
+        plan.move_group(i, next, zone);
+        if old.order != plan.order || old.zone(i) != plan.zone(i) {
+            self.set(|cfg| cfg.bar.save_plan(&key, plan));
         }
     }
 
@@ -640,6 +705,22 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if slot == Slot::Bar(Island::Apps) {
+            if self.shown.menu.is_some() || !matches!(self.grab, Grab::None) {
+                return;
+            }
+            let ctx = self.screens[n].ctx;
+            let count = crate::views::bar::dock_count(&self.st, ctx.monitor);
+            if self.st.dock.wheel(ctx.monitor, count, ctx.apps, delta) {
+                self.hide_tip();
+                if self.soft && matches!(self.panel(), Some(What::Windows(_))) {
+                    self.close(false);
+                }
+                self.hover = None;
+                self.dirty |= topic::APPS;
+            }
+            return;
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -680,6 +761,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Widget(Island::Apps) => self.st.dock.page.field(),
             What::Widget(Island::Downloads) => Some(Field::Downloads),
             _ => None,
         }
@@ -829,10 +911,14 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
+            VK_ESCAPE if matches!(self.grab, Grab::Layout(_)) => {
+                win::capture(None);
+                return self.let_go();
+            }
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Downloads) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Downloads | Field::DockSearch) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -907,7 +993,7 @@ impl App {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
-        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
+        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, p.monitor, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {
@@ -1102,8 +1188,8 @@ impl App {
             Key::App(n, new) => {
                 // Counted along the bar of the main screen, whatever the others show.
                 let at = At { monitor: self.st.main, ..self.keyboard() };
-                if let Some(id) = self.st.tasks_on(at.monitor).get(n).map(|t| t.id.clone()) {
-                    self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
+                if let Some(act) = crate::dock::numbered(&self.st, at.monitor, n, new) {
+                    self.act(act, at);
                 }
             }
             Key::VolumeUp => self.volume(2),
@@ -1320,7 +1406,8 @@ impl App {
     // Dragging from other programs.
 
     pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
-        if !self.st.cfg.feeds.clipboard {
+        let stash = self.st.cfg.feeds.clipboard && !crate::take::OURS.load(Relaxed);
+        if !stash && !self.st.cfg.bar.shows(Island::Bin) {
             return;
         }
         let Some(n) = self.index(h) else { return };
@@ -1330,7 +1417,7 @@ impl App {
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
-                if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
+                if stash && on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
                         self.open_soft(What::Home, m, r);
@@ -1446,6 +1533,26 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_drag_preserves_a_lane_until_reaching_another() {
+        use Island::{Apps, Pill, Status};
+        use Zone::{Center, Left, Right};
+        let mut p = Plan::default();
+        p.place(Apps, Left, 0);
+        p.place(Pill, Center, 0);
+        p.place(Status, Right, 0);
+        let row = [(Apps, rect(8.0, 8.0, 300.0, 40.0)), (Pill, rect(800.0, 8.0, 160.0, 40.0)), (Status, rect(1450.0, 8.0, 180.0, 40.0))];
+        let target = |i, x| island_target(&p, i, x, row.into_iter());
+        assert_eq!(target(Apps, 22.0), (Some(Pill), Left));
+        assert_eq!(target(Apps, 600.0), (Some(Pill), Left));
+        assert_eq!(target(Apps, 810.0), (Some(Pill), Center));
+        assert_eq!(target(Apps, 980.0), (Some(Status), Center));
+        assert_eq!(target(Apps, 1635.0), (None, Right));
+        assert_eq!(target(Status, 1100.0), (None, Right));
+        assert_eq!(target(Status, 910.0), (None, Center));
+        assert_eq!(target(Status, 180.0), (Some(Pill), Left));
+    }
 
     #[test]
     fn refreshing_downloads_cannot_redirect_a_press_to_a_different_file_or_action() {

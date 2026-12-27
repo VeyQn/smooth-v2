@@ -48,6 +48,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
         return None;
     }
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if key.contains(":\\") && matches!(ext.as_str(), "exe" | "ico") && !desktop_bar_platform::clipboard::local_path(key) {
+        return None;
+    }
     // An icon chosen by the user.
     if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
         return image::load(key, 96).ok();

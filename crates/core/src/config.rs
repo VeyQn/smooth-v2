@@ -75,6 +75,7 @@ pub enum Island {
     Pill,
     Apps,
     Downloads,
+    Bin,
     Memory,
     Cpu,
     Disk,
@@ -93,6 +94,7 @@ impl Island {
         Island::Pill,
         Island::Apps,
         Island::Downloads,
+        Island::Bin,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -104,7 +106,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
     ];
-    /// The pill and the apps are the bar itself; the rest can be switched off.
+    /// Essential islands are never dropped automatically when space is tight.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
@@ -116,12 +118,14 @@ pub struct Config {
     pub general: General,
     pub look: Look,
     pub bar: Bar,
+    pub dock: crate::dock::Dock,
     pub home: Home,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
     pub feeds: Feeds,
+    pub history: crate::stash::HistoryLimits,
     pub ai: Ai,
 }
 
@@ -169,6 +173,7 @@ pub struct Bar {
     #[serde(default)]
     layout_version: u32,
     pub order: Vec<Island>,
+    pub layouts: crate::arrange::Layouts,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -194,10 +199,14 @@ pub struct Bar {
 
 impl Bar {
     pub fn set_island(&mut self, island: Island, show: bool) {
+        self.mark_custom();
         if !show {
             self.order.retain(|i| *i != island);
         } else if !self.order.contains(&island) {
-            if island == Island::Downloads {
+            if island == Island::Bin {
+                let at = self.order.iter().position(|i| *i == Island::Downloads).or_else(|| self.order.iter().position(|i| *i == Island::Apps)).map_or(self.order.len(), |n| n + 1);
+                self.order.insert(at, island);
+            } else if island == Island::Downloads {
                 let at = self.order.iter().position(|i| *i == Island::Apps).map_or(self.order.len(), |n| n + 1);
                 self.order.insert(at, island);
             } else {
@@ -258,6 +267,7 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    pub bar_only: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -337,8 +347,9 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            layout_version: 1,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Ai],
+            layout_version: 2,
+            layouts: Default::default(),
+            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Bin, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -374,7 +385,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: false, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: false, bar_only: false, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -423,12 +434,14 @@ impl Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
+            dock: section(&t, "dock"),
             home: section(&t, "home"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
+            history: section(&t, "history"),
             ai: section(&t, "ai"),
         };
         c.repair();
@@ -439,12 +452,13 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn screen_time(&self) -> bool {
-        self.bar.order.contains(&Island::ScreenTime)
+        self.bar.shows(Island::ScreenTime)
     }
     pub fn repair(&mut self) {
         // Old preferences must never turn online providers back on.
         self.feeds.github.clear();
         self.feeds.calendars.clear();
+        self.history.repair();
         self.ai.sources.retain(|s| s.as_bytes().get(1) == Some(&b':') && matches!(s.as_bytes().get(2), Some(b'/' | b'\\')));
         self.bar.order.retain(|i| *i != Island::Github);
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -454,7 +468,7 @@ impl Config {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
-            if !self.bar.order.contains(&must) {
+            if !self.bar.order.contains(&must) && !self.bar.opted_out(must) {
                 let mut at = at.min(self.bar.order.len());
                 if must == Island::Apps && self.bar.order.last() == Some(&Island::ShowDesktop) {
                     at -= 1;
@@ -466,6 +480,12 @@ impl Config {
             self.bar.set_island(Island::Downloads, true);
             self.bar.layout_version = 1;
         }
+        if self.bar.layout_version < 2 {
+            self.bar.set_island(Island::Bin, true);
+            self.bar.layout_version = 2;
+        }
+        self.bar.repair_plans();
+        self.dock.repair(self.bar.pins.as_deref());
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -492,31 +512,44 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn history_limits_keep_legacy_defaults_and_validate_each_field() {
+        use crate::stash::HistoryLimits;
+        let legacy = Config::parse("[feeds]\nclipboard = true");
+        assert!(legacy.feeds.clipboard);
+        assert_eq!(legacy.history, HistoryLimits { text_and_files: 150, pictures: 60, hours: 72 });
+        let chosen = Config::parse("[history]\ntext_and_files = 50\npictures = 15\nhours = 24");
+        assert_eq!(chosen.history, HistoryLimits { text_and_files: 50, pictures: 15, hours: 24 });
+        assert_eq!(Config::parse(&toml::to_string(&chosen).unwrap()).history, chosen.history);
+        let malformed = Config::parse("[history]\ntext_and_files = 0\npictures = 120\nhours = -99");
+        assert_eq!(malformed.history, HistoryLimits { pictures: 120, ..Default::default() });
+    }
+
+    #[test]
     fn downloads_follow_apps_once_for_new_and_legacy_layouts() {
         use Island::*;
         assert!(Bar::default().order.windows(2).any(|pair| pair == [Apps, Downloads]));
         assert!(!Downloads.fixed() && Island::ALL.contains(&Downloads));
         let mut c = Config::parse("[bar]\norder = ['cpu', 'apps', 'status', 'pill', 'show-desktop']\nedge = 'top'");
         c.repair();
-        assert_eq!(c.bar.order, [Cpu, Apps, Downloads, Status, Pill, ShowDesktop]);
+        assert_eq!(c.bar.order, [Cpu, Apps, Downloads, Bin, Status, Pill, ShowDesktop]);
         assert_eq!(c.bar.edge, Edge::Top);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         let repaired = Config::parse("[bar]\norder = ['status', 'pill', 'show-desktop']");
-        assert_eq!(repaired.bar.order, [Status, Pill, Apps, Downloads, ShowDesktop]);
+        assert_eq!(repaired.bar.order, [Status, Pill, Apps, Downloads, Bin, ShowDesktop]);
     }
 
     #[test]
     fn downloads_can_stay_hidden_or_move_without_displacing_show_desktop() {
         use Island::*;
         let mut c = Config::parse("[bar]\norder = ['downloads', 'status', 'pill', 'apps', 'downloads', 'show-desktop']");
-        assert_eq!(c.bar.order, [Downloads, Status, Pill, Apps, ShowDesktop]);
+        assert_eq!(c.bar.order, [Downloads, Bin, Status, Pill, Apps, ShowDesktop]);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.bar.set_island(Downloads, false);
         c.repair();
         let mut saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
-        assert_eq!(saved.bar.order, [Status, Pill, Apps, ShowDesktop]);
+        assert_eq!(saved.bar.order, [Bin, Status, Pill, Apps, ShowDesktop]);
         saved.bar.set_island(Downloads, true);
-        assert_eq!(saved.bar.order, [Status, Pill, Apps, Downloads, ShowDesktop]);
+        assert_eq!(saved.bar.order, [Bin, Status, Pill, Apps, Downloads, ShowDesktop]);
     }
 
     #[test]

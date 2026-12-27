@@ -3,74 +3,118 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use desktop_bar_compose::painter::Shared;
+use desktop_bar_core::arrange::{Plan, Zone};
 use desktop_bar_core::config::{Edge, Island};
-use desktop_bar_core::layout::{fit_apps, grow, row, Item, Placed};
+use desktop_bar_core::layout::{fit_apps, Item, Placed};
 use desktop_bar_core::{rect, Rect};
-use std::cmp::Ordering;
 
-pub const GAP: f32 = 8.0;
+#[cfg(test)]
+const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
-/// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
-/// `grown`: an island that has turned into a panel of that size; the others make room for it.
+/// Pin the outer lanes to their own edges. The middle sits on the
+/// monitor centre unless a longer side actually needs that space.
+fn arrange(items: &[Item<Island>], plan: &Plan, screen: f32, gap: f32) -> Vec<Placed<Island>> {
+    let mut row = Vec::with_capacity(items.len());
+    let lane = |zone| items.iter().filter(move |p| plan.zone(p.kind) == zone);
+    let width = |zone| (lane(zone).map(|p| p.w + gap).sum::<f32>() - gap).max(0.0);
+    let right = screen - MARGIN - width(Zone::Right);
+    let center = width(Zone::Center);
+    let min = MARGIN + width(Zone::Left) + if lane(Zone::Left).next().is_some() { gap } else { 0.0 };
+    let max = right - center - if lane(Zone::Right).next().is_some() { gap } else { 0.0 };
+    let mid = ((screen - center) / 2.0).clamp(min, max.max(min));
+    for (zone, mut x) in [(Zone::Left, MARGIN), (Zone::Center, mid), (Zone::Right, right)] {
+        for item in lane(zone) {
+            row.push(Placed { kind: item.kind, x, w: item.w });
+            x += item.w + gap;
+        }
+    }
+    row
+}
+
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
-    let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
-    // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
-    // The apps take what the others leave.
-    let n = st.tasks_on(ctx.monitor).len();
-    loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
-        // Fractional DPI scaling can leave 51.99994 units in a 52-unit
-        // slot. Compare widths with a tolerance below one physical pixel.
-        let room = room + 0.001;
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
-        if ctx.apps >= n.min(4) && room >= least {
+    let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
+    let order = &plan.order;
+    let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(order.len() / 2);
+    let mut gap = plan.gap as f32;
+    let budget = (ctx.w - MARGIN * 2.0).max(1.0);
+    let mut tight = Vec::new();
+    let mut items: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|&i| !plan.joined(i))
+        .filter_map(|i| {
+            let (w, min) = if i == Island::Apps { (0.0, 0.0) } else { bar::widths(st, sh, *ctx, i, &plan) };
+            if i == Island::Tray && w == 0.0 {
+                return None;
+            }
+            if min + 1.0 < w {
+                tight.push((i, min));
+            }
+            Some(Item { kind: i, w })
+        })
+        .collect();
+    let apps = order.contains(&Island::Apps);
+    let n = if apps { bar::dock_count(st, ctx.monitor) } else { 0 };
+    let slot = bar::dock_slot(st, ctx.monitor);
+    let pad = 10.0 + slot;
+    let room_for_apps = |items: &[Item<Island>], gap: f32| budget - items.iter().filter(|p| p.kind != Island::Apps).map(|i| i.w).sum::<f32>() - items.len().saturating_sub(1) as f32 * gap;
+    let capacity = |room: f32| if apps { fit_apps(n, slot, pad, room + 0.001) } else { 0 };
+    let minimum = if apps { pad + if n == 0 { 0.0 } else { slot } } else { 0.0 };
+    // Shrink the verbose widgets before taking away any buttons. Keep the
+    // user's chosen widths in the plan so they return as soon as space allows.
+    let far = |kind| order.iter().position(|&o| o == kind).unwrap_or(mid).abs_diff(mid);
+    tight.sort_by_key(|&(kind, _)| (kind.fixed(), std::cmp::Reverse(far(kind))));
+    for (kind, min) in tight {
+        let space = room_for_apps(&items, gap);
+        if space + 0.001 >= minimum && (kind.fixed() || !plan.collapse || capacity(space) >= n.min(10)) {
             break;
         }
-        // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
-        let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
-        let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
-        items.retain(|i| i.kind != out);
-    }
-    for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
-        i.w = bar::size(st, sh, *ctx, Island::Apps).0;
-    }
-    // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
-    let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
-    let mut placed = row(&items, ctx.w, GAP);
-    let corner = corner.filter(|c| {
-        let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
-        if !room {
-            items.push(Item { kind: c.kind, w: c.w });
-            placed = row(&items, ctx.w, GAP);
+        if plan.collapse || kind.fixed() {
+            if let Some(p) = items.iter_mut().find(|p| p.kind == kind) {
+                p.w = min;
+            }
         }
-        room
-    });
-    if let Some((i, s)) = grown {
-        // A panel stays over its island, and one from the side opens away from the pill.
-        let at = order.iter().position(|o| *o == i).unwrap_or(mid);
-        let hold = match at.cmp(&mid) {
-            Ordering::Less => 1.0,
-            Ordering::Equal => 0.5,
-            Ordering::Greater => 0.0,
+    }
+    loop {
+        let space = room_for_apps(&items, gap);
+        ctx.apps = capacity(space);
+        if space + 0.001 >= minimum && ctx.apps >= n.min(4) {
+            break;
+        }
+        let discard = items.iter().filter(|p| !p.kind.fixed() && grown.is_none_or(|(i, _)| i != p.kind)).max_by_key(|p| far(p.kind)).map(|p| p.kind);
+        let Some(out) = discard.filter(|_| items.len() > 1) else {
+            break;
         };
-        // Use the whole screen before dropping neighbours. A wide panel on
-        // either side used to push a short row away from the centre.
-        let expanded: Vec<_> = items.iter().map(|p| Item { kind: p.kind, w: if p.kind == i { s.0 } else { p.w } }).collect();
-        placed = row(&expanded, ctx.w, GAP);
-        if placed.first().is_some_and(|p| p.x < MARGIN) {
-            let visible = grow(&row(&items, ctx.w, GAP), i, s.0.min((ctx.w - MARGIN * 2.0).max(1.0)), hold, ctx.w, GAP, MARGIN);
-            placed = row(&visible.iter().map(|p| Item { kind: p.kind, w: p.w }).collect::<Vec<_>>(), ctx.w, GAP);
+        items.retain(|p| p.kind != out);
+    }
+    if let Some(p) = items.iter_mut().find(|p| p.kind == Island::Apps) {
+        p.w = pad + slot * (ctx.apps + usize::from(ctx.apps < n)) as f32;
+    }
+    let total = |items: &[Item<Island>], gap: f32| items.iter().map(|p| p.w).sum::<f32>() + items.len().saturating_sub(1) as f32 * gap;
+    if let Some((owner, s)) = grown {
+        if let Some(p) = items.iter_mut().find(|p| p.kind == owner) {
+            p.w = s.0.min(budget);
         }
     }
-    // Like everything next to a panel, it leaves when there is no room for both.
-    placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
+    // When a panel grows beyond the available width, give up neighbours
+    // temporarily, never the panel itself. Keep even very narrow monitors valid.
+    if grown.is_none() && total(&items, gap) > budget + 0.001 {
+        gap = 0.0;
+    }
+    while total(&items, gap) > budget + 0.001 && items.len() > 1 {
+        let owner = grown.map_or(Island::Apps, |(i, _)| i);
+        let Some(drop) = items.iter().filter(|p| p.kind != owner).max_by_key(|p| (!p.kind.fixed(), p.kind != Island::Pill, far(p.kind))).map(|p| p.kind) else {
+            break;
+        };
+        items.retain(|p| p.kind != drop);
+    }
+    if let [one] = &mut items[..] {
+        one.w = one.w.min(budget);
+    }
+    let placed = arrange(&items, &plan, ctx.w, gap);
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let place = |p: Placed<Island>| {
@@ -128,6 +172,64 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn mixed_monitors_presets_and_overflow_never_expand_the_strip() {
+        use desktop_bar_core::arrange::Preset;
+        let sh = shared();
+        let (_, mut st) = screen(1920.0, 1080.0);
+        st.displays = vec![(0, "desktop".into()), (1, "game".into())];
+        st.tasks = (0..72).map(|i| desktop_bar_core::tasks::Task { id: format!("Task {i}"), windows: vec![i], pinned: true }).collect();
+        let original = st.cfg.bar.plan("");
+        for preset in [Preset::Productivity, Preset::Minimal, Preset::Mac, Preset::Custom] {
+            st.cfg.bar.use_preset("game", preset);
+            assert_eq!(st.cfg.bar.plan("desktop"), original);
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                for w in [540.0, 768.0, 960.0, 1280.0, 1536.4, 1920.0, 2560.0] {
+                    for compact in [false, true] {
+                        st.cfg.dock.compact = compact;
+                        let mut ctx = Ctx { monitor: 1, w, h: 1080.0, apps: 0 };
+                        let list = islands(&st, &sh, &mut ctx, None);
+                        assert!(list.windows(2).all(|p| p[0].1.right() <= p[1].1.x + 0.01), "{list:?}");
+                        assert!(list.iter().all(|(_, r)| r.x >= MARGIN - 0.01 && r.right() <= w - MARGIN + 0.01));
+                        let apps = list.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+                        assert_eq!(apps.w, bar::size(&st, &sh, ctx, Island::Apps).0);
+                        assert!(ctx.apps < 72 && ctx.apps >= 1, "{w} {list:?}");
+                        assert_eq!(STRIP, 58.0);
+                        assert!(list.iter().all(|(_, r)| if edge == Edge::Top { r.bottom() <= STRIP } else { r.y >= ctx.h - STRIP }));
+                        if preset == Preset::Productivity {
+                            assert_eq!(apps.x, MARGIN);
+                        }
+                        if preset == Preset::Mac && w >= 960.0 {
+                            assert!(list.iter().any(|&(i, r)| i == Island::Downloads && r.w == 80.0));
+                            assert!(!list.iter().any(|&(i, _)| i == Island::Bin));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn collapse_keeps_a_small_button_and_restores_it_without_changing_settings() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(970.0, 1080.0);
+        st.tasks = (0..23).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
+        let before = st.cfg.bar.clone();
+        let cpu = |v: Vec<(Island, Rect)>| v.iter().find(|(i, _)| *i == Island::Cpu).unwrap().1.w;
+        let small = cpu(islands(&st, &sh, &mut ctx, None));
+        ctx.w = 1920.0;
+        let full = cpu(islands(&st, &sh, &mut ctx, None));
+        assert_eq!(small, bar::H);
+        assert!(full > small);
+        assert_eq!(st.cfg.bar, before);
+        ctx.w = 1000.0;
+        let mut p = st.cfg.bar.plan("");
+        p.collapse = false;
+        st.cfg.bar.save_plan("", p);
+        assert_eq!(cpu(islands(&st, &sh, &mut ctx, None)), full);
+    }
+
     #[test]
     fn downloads_has_a_round_hit_target_and_its_panel_stays_on_screen() {
         let sh = shared();

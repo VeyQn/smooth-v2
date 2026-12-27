@@ -51,6 +51,7 @@ pub enum Quick {
     Wifi,
     Bluetooth,
     Sound,
+    Microphone,
     Power,
 }
 
@@ -75,6 +76,7 @@ pub enum Page {
     General,
     Look,
     Bar,
+    Layout,
     Home,
     Search,
     Alerts,
@@ -85,7 +87,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Clipboard, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Layout, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Clipboard, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +102,8 @@ pub enum Tab {
 pub enum Field {
     Search,
     Downloads,
+    DockSearch,
+    FolderName,
     Todo,
     Agenda,
     Timer,
@@ -116,6 +120,7 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
+    MicLevel(String),
     Brightness(isize),
     App(String),
     Seek,
@@ -189,6 +194,7 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    NotesOpen,
     NotesClear,
     CopyCode,
     Day(Date),
@@ -205,6 +211,8 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    Input(String),
+    MicMute(String, bool),
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -222,6 +230,9 @@ pub enum Act {
     RevealDownload(String),
     OpenDownloads,
     RefreshDownloads,
+    Bin(crate::bin::Action),
+    Dock(crate::dock::Action),
+    Arrange(crate::editor::Edit),
     CheckUpdates,
     InstallUpdate,
     Autostart(bool),
@@ -342,6 +353,7 @@ pub struct State {
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
+    pub keyboard_language: (String, String),
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
@@ -358,6 +370,7 @@ pub struct State {
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    pub notes_ready: bool,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
@@ -381,6 +394,7 @@ pub struct State {
     pub timer: Option<Timer>,
 
     // The interface itself.
+    pub editor: crate::editor::Editor,
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
@@ -395,6 +409,7 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    pub displays: Vec<(isize, String)>,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
@@ -402,9 +417,20 @@ pub struct State {
     pub autostart: bool,
     pub updates: crate::update::Updates,
     pub downloads: crate::downloads::Downloads,
+    pub bin: crate::bin::Bin,
+    pub dock: crate::dock::DockState,
 }
 
 impl State {
+    pub fn display_key(&self, monitor: isize) -> &str {
+        // Single-bar mode edits the default plan. Keep display overrides on
+        // disk so switching back to multiple screens restores each one.
+        if !self.cfg.bar.all_screens {
+            return "";
+        }
+        self.displays.iter().find(|(id, _)| *id == monitor).map_or("", |(_, key)| key.as_str())
+    }
+
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = desktop_bar_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -432,6 +458,7 @@ impl State {
             players: vec![],
             cover: None,
             levels: Default::default(),
+            keyboard_language: Default::default(),
             sound: Default::default(),
             mixer: false,
             net: Default::default(),
@@ -446,6 +473,7 @@ impl State {
             top: vec![],
             notes: vec![],
             notes_denied: false,
+            notes_ready: false,
             toast: None,
             code: None,
             shot: None,
@@ -464,6 +492,7 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            editor: Default::default(),
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -476,12 +505,15 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            displays: Vec::new(),
             monitor: 0,
             main: 0,
             claude_ready: false,
             autostart: false,
             updates: Default::default(),
             downloads: Default::default(),
+            bin: Default::default(),
+            dock: Default::default(),
         }
     }
     pub fn today(&self) -> Date {
@@ -512,7 +544,12 @@ impl State {
         if let Some(icon) = self.groups.picture(key) {
             return Some(icon);
         }
-        let key = desktop_bar_core::tasks::launcher(key);
+        let mut key = desktop_bar_core::tasks::launcher(key);
+        if os::apps::is_game(key) || key.get(key.len().saturating_sub(4)..).is_some_and(|ext| ext.eq_ignore_ascii_case(".lnk")) {
+            if let Some(source) = self.app(key).map(|a| &a.local_icon).filter(|s| !s.is_empty()) {
+                key = source;
+            }
+        }
         let icons = self.icons.borrow();
         match icons.get(key) {
             Some(i) => i.clone(),
@@ -566,11 +603,13 @@ impl State {
         b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
-    pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+    pub fn tasks_on(&self, monitor: isize) -> std::borrow::Cow<'_, [Task]> {
+        // Most screens can measure a long dock without copying every app ID
+        // and window list on every tick.
         if !self.own_only(monitor) {
-            return self.tasks.clone();
+            return std::borrow::Cow::Borrowed(&self.tasks);
         }
-        desktop_bar_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        desktop_bar_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor)).into()
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -665,6 +704,23 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_bar_and_editor_share_the_default_without_losing_an_override() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.displays.push((1, "Primary".into()));
+        st.editor.display = "Primary".into();
+        let mut plan = st.cfg.bar.plan("");
+        plan.locked = true;
+        st.cfg.bar.save_plan("Primary", plan);
+        for all in [true, false, true] {
+            st.cfg.bar.all_screens = all;
+            let key = st.display_key(1);
+            assert_eq!(key, st.editor.key(&st));
+            assert_eq!(st.cfg.bar.plan(key).locked, all);
+            assert_eq!(st.display_key(2), "");
+        }
+    }
+
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

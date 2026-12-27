@@ -28,7 +28,7 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
-    Notes(os::notify::Event),
+    Notes(u64, os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
@@ -46,10 +46,13 @@ pub enum Msg {
     AppsChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<desktop_bar_core::tasks::Shortcut>),
+    DockPins(u64, Vec<desktop_bar_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
     Downloads(u64, Option<os::downloads::Listing>),
+    Bin(crate::bin::Reading),
+    BinChanged(bool),
     Update(u64, crate::update::Outcome),
     Limits(Box<desktop_bar_core::config::Ai>, Vec<Plan>, Found),
     /// The threads of T3 Code, if they could be read.
@@ -58,6 +61,7 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    LayoutShared(String, Result<Option<Box<desktop_bar_core::arrange::Plan>>, ()>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }

@@ -30,11 +30,27 @@ pub struct Session {
 pub struct Sound {
     pub volume: f32,
     pub muted: bool,
+    /// Microphone controls exist only while Quick settings is open.
+    pub mic: Option<Microphone>,
+    pub inputs: Vec<Device>,
     /// Id of the output in use; empty when there is none.
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
 }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Microphone {
+    pub id: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MicChange {
+    Level(f32),
+    Mute(bool),
+}
+
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
@@ -43,10 +59,15 @@ pub enum Cmd {
     Step(i32),
     ToggleMute,
     Device(String),
+    Input(String),
+    Microphone(String, MicChange),
     Session(String, f32),
     SessionMute(String, bool),
-    /// Keep the per-app list fresh; only while someone is looking at it.
-    Watch(bool),
+    /// Watch only the controls currently visible.
+    Watch {
+        sessions: bool,
+        microphone: bool,
+    },
 }
 
 #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
@@ -83,6 +104,7 @@ impl IMMNotificationClient_Impl for Listener_Impl {
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        self.0();
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
@@ -128,9 +150,9 @@ impl IAudioSessionEvents_Impl for Listener_Impl {
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
+fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Device>> {
     unsafe {
-        let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let c = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
         for i in 0..c.GetCount()? {
             let d = c.Item(i)?;
@@ -220,6 +242,49 @@ impl Ears {
     }
 }
 
+type Endpoint = (IMMDevice, IAudioEndpointVolume, String);
+
+fn follow(current: Option<IMMDevice>, open: &mut Option<Endpoint>, listener: &IAudioEndpointVolumeCallback) -> String {
+    unsafe {
+        let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
+        if open.as_ref().map_or("", |o| o.2.as_str()) != id {
+            if let Some(o) = open.take() {
+                let _ = o.1.UnregisterControlChangeNotify(listener);
+            }
+            if let Some(d) = current.filter(|_| !id.is_empty()) {
+                if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    let _ = v.RegisterControlChangeNotify(listener);
+                    *open = Some((d, v, id.clone()));
+                }
+            }
+        }
+        id
+    }
+}
+
+fn choose(id: &str) {
+    unsafe {
+        if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
+            let id = HSTRING::from(id);
+            for role in [eConsole, eMultimedia, eCommunications] {
+                let _ = p.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role).ok();
+            }
+        }
+    }
+}
+
+/// A slider still in flight after an unplug must not touch the new device.
+/// Changing gain alone never unmutes a muted input.
+fn input_change(cmd: &Cmd, current: &str) -> Option<MicChange> {
+    match cmd {
+        Cmd::Microphone(id, change) if !current.is_empty() && id == current => match *change {
+            MicChange::Level(x) => x.is_finite().then(|| MicChange::Level(x.clamp(0.0, 1.0))),
+            mute => Some(mute),
+        },
+        _ => None,
+    }
+}
+
 /// Runs until the sender is dropped.
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -233,26 +298,22 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_volume: IAudioEndpointVolumeCallback = refresh().into();
         let on_device: IMMNotificationClient = refresh().into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
-        let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        let mut open = None;
+        let mut mic = None;
+        let mut watch_mic = false;
         let mut last = Sound::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
-            let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
-            let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
-            if open.as_ref().map_or("", |o| o.2.as_str()) != id {
-                if let Some(o) = open.take() {
-                    let _ = o.1.UnregisterControlChangeNotify(&on_volume);
-                }
-                if let Some(d) = current {
-                    if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                        let _ = v.RegisterControlChangeNotify(&on_volume);
-                        open = Some((d, v, id.clone()));
-                    }
-                }
+            match &next {
+                Cmd::Device(id) => choose(id),
+                Cmd::Input(id) if watch_mic && devices(&e, eCapture).is_ok_and(|list| list.iter().any(|d| d.id == *id)) => choose(id),
+                Cmd::Watch { sessions, microphone } => (watch, watch_mic) = (*sessions, *microphone),
+                _ => {}
             }
+            let id = follow(e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok(), &mut open, &on_volume);
             if let Some((d, v, _)) = &open {
                 match &next {
                     Cmd::Volume(x) => {
@@ -283,19 +344,28 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     _ => {}
                 }
             }
-            match &next {
-                Cmd::Device(id) => {
-                    if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
-                        let id = HSTRING::from(id);
-                        for role in [eConsole, eMultimedia, eCommunications] {
-                            let _ = p.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role).ok();
-                        }
-                    }
-                }
-                Cmd::Watch(w) => watch = *w,
-                _ => {}
+            let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), ..Default::default() };
+            // An endpoint-volume interface controls Windows settings without
+            // opening any audio stream. Discard names when Quick closes.
+            let input = if watch_mic { e.GetDefaultAudioEndpoint(eCapture, eMultimedia).ok() } else { None };
+            follow(input, &mut mic, &on_volume);
+            if watch_mic {
+                now.inputs = devices(&e, eCapture).unwrap_or_default();
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            if let Some((_, v, id)) = &mic {
+                match input_change(&next, id) {
+                    Some(MicChange::Level(level)) => {
+                        let _ = v.SetMasterVolumeLevelScalar(level, std::ptr::null());
+                    }
+                    Some(MicChange::Mute(muted)) => {
+                        let _ = v.SetMute(muted, std::ptr::null());
+                    }
+                    None => {}
+                }
+                if let (Ok(volume), Ok(muted)) = (v.GetMasterVolumeLevelScalar(), v.GetMute()) {
+                    now.mic = Some(Microphone { id: id.clone(), volume, muted: muted.as_bool() });
+                }
+            }
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -320,6 +390,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
+                    (Cmd::Microphone(a, MicChange::Level(_)), Cmd::Microphone(b, MicChange::Level(_))) if a == b => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     _ => {
@@ -559,6 +630,18 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn microphone_actions_stay_with_the_chosen_endpoint_and_preserve_mute() {
+        let change = |v| Cmd::Microphone("a".into(), v);
+        assert_eq!(input_change(&change(MicChange::Mute(true)), "a"), Some(MicChange::Mute(true)));
+        assert_eq!(input_change(&change(MicChange::Mute(false)), "b"), None);
+        assert_eq!(input_change(&change(MicChange::Level(1.2)), "a"), Some(MicChange::Level(1.0)));
+        assert_eq!(input_change(&change(MicChange::Level(0.75)), "b"), None);
+        assert_eq!(input_change(&change(MicChange::Level(f32::NAN)), "a"), None);
+        assert_eq!(input_change(&Cmd::ToggleMute, "a"), None);
+        assert_eq!(input_change(&change(MicChange::Level(0.4)), ""), None);
+    }
+
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(82.0, 0), (180.0, 1), (345.0, 2), (750.0, 3), (1600.0, 4), (3200.0, 5), (9000.0, 6)] {

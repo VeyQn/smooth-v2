@@ -140,6 +140,7 @@ pub fn uninstall() -> Result<()> {
     let to = home.join(EXE);
     let this_copy = std::env::current_exe()? == to;
     stop()?;
+    desktop_bar_platform::banners::restore();
     taskbar::restore();
     crate::guard::cleanup();
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };

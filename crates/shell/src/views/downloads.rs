@@ -155,7 +155,7 @@ fn stamp(st: &State, t: i64, day: Group) -> String {
 }
 
 /// Preserve the extension when clipping a long filename.
-fn fit_name(ui: &Ui, name: &str, width: f32) -> String {
+pub(super) fn fit_name(ui: &Ui, name: &str, width: f32) -> String {
     let fits = |s: &str| ui.p.measure(s, 13.5, 600) + 2.0 <= width;
     if fits(name) {
         return name.into();

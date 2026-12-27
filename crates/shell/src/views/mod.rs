@@ -1,7 +1,10 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod bin;
 pub mod clips;
+pub mod dock;
 pub mod downloads;
+pub mod editor;
 pub mod home;
 pub mod menu;
 pub mod quick;
@@ -41,6 +44,7 @@ pub mod topic {
     pub const PILL: u32 = 1 << 21;
     pub const VIEW: u32 = 1 << 22;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const BIN: u32 = 1 << 25;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -76,7 +80,10 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop | I::Downloads) => 0,
         What::Widget(I::Downloads) => CLOCK | EDIT | VIEW,
-        What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
+        What::Island(I::Bin) => BIN,
+        What::Widget(I::Bin) => BIN | CLOCK | VIEW,
+        What::Island(I::Apps) => APPS | ICONS,
+        What::Widget(I::Apps) => APPS | ICONS | EDIT | VIEW,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
@@ -90,12 +97,13 @@ pub fn topics(w: &What) -> u32 {
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Switcher => APPS | VIEW | ICONS | EDIT,
-        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | NOTES,
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::Settings(Page::Alerts | Page::Privacy) => VIEW | EDIT | ICONS | NOTES,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
     }
 }
@@ -140,6 +148,7 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
+        What::Widget(I::Apps) => (format!("dock{:?}", st.dock.page), st.draft(Field::DockSearch).to_owned()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.

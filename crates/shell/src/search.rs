@@ -39,7 +39,7 @@ fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, scor
 
 pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
     let key = st.cfg.bar.icons.get(id).cloned().unwrap_or(id.into());
-    let game = id.starts_with("steam:");
+    let game = desktop_bar_platform::apps::is_game(id);
     let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
     h.more = with_app(st, id).concat();
     h
@@ -59,7 +59,7 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
 /// What else can be done with an app: to run it, to have it at hand, to be rid of it.
 pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
     let mut run = vec![];
-    if !id.starts_with("steam:") {
+    if !desktop_bar_platform::apps::is_game(id) {
         run.push((g::SHIELD, tr("Run as administrator"), Act::Admin(id.into())));
     }
     run.extend(place(st, id));
@@ -176,6 +176,19 @@ mod tests {
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| desktop_bar_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
     }
+    #[test]
+    fn launcher_games_use_their_native_identity() {
+        let mut st = state();
+        let id = "com.epicgames.launcher://apps/example?action=launch&silent=true";
+        st.apps.push(desktop_bar_platform::apps::App { id: id.into(), name: "Example Game®".into(), ..Default::default() });
+        for query in ["example game", "exampleg", "eg"] {
+            let hits = results(&st, query);
+            assert!(matches!(&hits[0].act, Act::Launch(key) if key == id));
+            assert_eq!(hits[0].kind, tr("Game"));
+            assert!(!hits[0].more.iter().any(|m| matches!(m.2, Act::Admin(_))));
+        }
+    }
+
     #[test]
     fn the_obvious_answer_comes_first() {
         let st = state();

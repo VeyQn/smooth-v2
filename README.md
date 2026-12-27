@@ -1,6 +1,6 @@
 # Desktop Bar
 
-A floating taskbar for Windows 11, written in Rust. Each monitor gets a centered bar without a drop shadow. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, to-dos and your calendar.
+A floating taskbar for Windows 11, written in Rust. Each monitor starts with a centered bar without a drop shadow. You can customize its layout independently. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, to-dos and your calendar.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/bar-light.png">
@@ -35,13 +35,31 @@ Installing this version migrates an enabled startup entry. If you updated the ex
 
 Each settings folder runs one bar. Opening the shortcut again brings up settings. In a normal session, Task Manager also shows **Desktop Bar Recovery** (`desktop-bar-recovery.exe`). This small local helper waits for the bar to exit so Windows can get its taskbar back after a crash. The main executable includes the helper and verifies its contents before starting it.
 
+### Layout and apps
+
+Right-click the bar and choose **Edit layout**. Drag Apps or another widget between Left, Center and Right. Choose Custom, Minimal, Productivity or macOS. Change spacing, choose a widget size, join compatible neighbors or hide widgets. **Auto-collapse** shrinks widgets when space is tight. **Lock layout** prevents accidental dragging. Use the display selector for a separate arrangement on each monitor. Export and import share just one layout in a local JSON file.
+
+Scroll over Apps to reach more icons or search the overflow. Right-click a pin to start a folder. **Settings → Bar** offers compact icons and a review of Windows taskbar pins you can add. Start also finds local desktop and Start menu shortcuts, Epic installations and supported game links.
+
+### Recycle Bin
+
+Click the bin for recent items, restore an item or open the full Windows Recycle Bin. Drag local files or folders onto the bin to review a request to recycle them. Cancel to keep the originals. Emptying the bin uses the Windows confirmation dialog.
+
+### Quick settings and notifications
+
+Click the network or volume icons. The microphone tile toggles mute. Its arrow opens input device and volume controls. Power settings are available from the gauge in the footer. The keyboard indicator shows the active input language. Use **Win + Space** to change it.
+
+In **Settings → Notifications**, enable **Notifications** to show **Notification history** in Quick settings. You can also click the clock and select **Notifications**, or press **Win + N** with Windows key integration on. The Connected status means the Windows listener has successfully read the list. This is the current Windows history. Dismissing or clearing entries here also removes them from Windows.
+
+To keep ordinary app pop-ups on the bar, enable **Show in the pill** and **Pop-ups only on Desktop Bar**. Leave Windows notifications enabled. Desktop Bar temporarily switches off eligible senders’ Windows banners and restores their previous preferences when you turn the option off, lose notification access or quit. Windows keeps history. System alerts, priority senders, a newly registered sender’s first alert and pop-ups drawn directly by other apps may still appear. Trial mode leaves Windows banner preferences alone.
+
 ### Downloads
 
 Click the down arrow above the outlined tray next to your apps. Drag a file or folder from the menu to another app to offer a copy. The original stays in Downloads. Click a document or media file to open it. Click the folder icon beside an item to select it in Explorer. Installers, scripts, shortcuts and unknown types are selected in Explorer when clicked.
 
 The menu shows the 100 most recent matches. Typing searches filenames throughout the top level of your Windows Downloads folder. Use **Open Downloads folder** for the complete list. The menu refreshes while open and skips partial, hidden and online-only items. It reads directory metadata locally, draws file badges from extensions and keeps no download history. Clipboard history can stay off.
 
-Drag the circle along the bar to move it. To hide it, turn off **Settings → Bar → Islands → Downloads**.
+Drag the circle along the bar to move it. To hide it, turn off **Edit layout**, then choose **Downloads**.
 
 ### Fullscreen apps
 
@@ -75,7 +93,7 @@ Clipboard history starts off. Turn on **Remember what I copy** during setup or u
 2. Drag the thumbnail from the pill into an app that accepts files. Open the preview to copy, draw on, pin or delete the image.
 3. Press **Win+V** to find an earlier copy. **Enter** pastes it, **Ctrl+Enter** copies it, **Ctrl+P** pins or unpins it, and **Delete** removes it. Turn off **Win+V** in Clipboard settings to leave the shortcut to Windows.
 
-**Only pins survive a restart.** Unpinned entries stay in memory for up to 72 hours from the last copy or until you quit. Older entries may be discarded sooner to limit memory use. **Clear everything** leaves pins in place. Delete a pin individually to remove it. Copied files are references to local paths, so deleting an entry leaves the original file alone.
+**Only pins survive a restart.** Unpinned entries stay in memory until you quit or they expire. Under **Settings → Clipboard → History limits**, choose 1 hour to 7 days, 10–300 text or file entries and 5–120 pictures. Defaults are three days, 150 entries and 60 pictures. A lower limit that would discard an existing item takes effect at restart. Older entries may be discarded sooner to limit memory use. **Clear everything** leaves pins in place. Delete a pin individually to remove it. Copied files are references to local paths, so deleting an entry leaves the original file alone.
 
 Pinned history and its images are encrypted with Windows Data Protection (DPAPI) for your Windows account. Dragging, opening, editing or revealing an image creates a temporary, unencrypted PNG for other apps to use. Desktop Bar tries to remove exports after 15 minutes, when you clear the corresponding entries, or when you quit. An interrupted exit or an open file can delay cleanup. Apps you share an image with can keep their own copies.
 

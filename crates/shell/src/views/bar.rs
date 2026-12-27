@@ -4,6 +4,7 @@ use crate::ui::*;
 use desktop_bar_compose::painter::Shared;
 use desktop_bar_compose::Align;
 use desktop_bar_core::agents::Phase;
+use desktop_bar_core::arrange::{Plan, Width};
 use desktop_bar_core::color::{Color, Palette};
 use desktop_bar_core::config::{Ai, Count, Detail, DiskShows, Island};
 use desktop_bar_core::date::{countdown, minutes, Date};
@@ -54,7 +55,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
 }
 
-pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+fn natural(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
@@ -66,7 +67,140 @@ pub fn pill_height(st: &State) -> f32 {
         _ => PILL_H,
     }
 }
+/// Measured and compressed widths use the same rules for layout and painting.
+/// Compacting one pill never changes the height of the Windows work area.
+fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width) -> (f32, f32) {
+    let raw = natural(st, sh, ctx, i).0;
+    if raw == 0.0 || i == Island::Apps {
+        return (raw, raw);
+    }
+    let compact = match i {
+        Island::Status => {
+            if st.in_use.microphone.is_empty() && st.in_use.camera.is_empty() {
+                118.0
+            } else {
+                150.0
+            }
+        }
+        Island::Pill if matches!(st.pill(), Pill::Idle | Pill::Media) => PILL_H,
+        Island::Pill => return (raw, raw),
+        Island::Downloads | Island::Bin | Island::ShowDesktop => 34.0,
+        _ => H,
+    };
+    let small = raw.min(compact);
+    let preferred = match width {
+        Width::Normal => raw,
+        Width::Small => small,
+        Width::Large => raw + 16.0,
+    };
+    (preferred, if raw <= H { preferred } else { small })
+}
+pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island, plan: &Plan) -> (f32, f32) {
+    let group = plan.group(i);
+    if group.len() <= 1 {
+        return member(st, sh, ctx, i, plan.width(i));
+    }
+    group.iter().fold((0.0, 0.0), |(a, b), &j| {
+        let (w, tight) = member(st, sh, ctx, j, plan.width(j));
+        (a + w, b + tight)
+    })
+}
+
+pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
+    (widths(st, sh, ctx, i, &plan).0, if i == Island::Pill { pill_height(st) } else { H })
+}
+
 pub fn draw(ui: &mut Ui, i: Island) {
+    let (ctx, st) = (ui.ctx, ui.st);
+    let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
+    let group = plan.group(i);
+    if group.len() <= 1 {
+        return draw_item(ui, i);
+    }
+    let a = ui.p.area();
+    let sh = ui.p.shared();
+    let tight = a.w + 1.5 < widths(st, sh, ctx, i, &plan).0;
+    let mut left = 0.0;
+    for (index, &widget) in group.iter().enumerate() {
+        let (w, small) = member(st, sh, ctx, widget, plan.width(widget));
+        let w = if index + 1 == group.len() {
+            a.w - left
+        } else if tight {
+            small
+        } else {
+            w
+        };
+        if index > 0 {
+            ui.p.fill(rect(left - 0.5, 11.0, 1.0, a.h - 22.0), 0.5, ui.c.line);
+        }
+        // Groupable widgets own only button spots. Preserve the real action, tooltip,
+        // drop target and screen-reader label for every member of this glass.
+        ui.p.inner(rect(left, 0.0, w, a.h), |p| {
+            let mut sub = Ui::new(p, st, ctx);
+            draw_item(&mut sub, widget);
+            for mut spot in sub.out.spots {
+                spot.r = spot.r.offset(left, 0.0);
+                ui.out.spots.push(spot);
+            }
+        });
+        left += w;
+    }
+}
+
+/// Give each active device and the volume control a separate cell.
+fn compact_indicators(st: &State, quick: &mut Rect) -> (Option<Rect>, Option<Rect>) {
+    let mic = !st.in_use.microphone.is_empty();
+    let camera = !st.in_use.camera.is_empty();
+    let cell = quick.w / if mic && camera { 3.0 } else { 2.0 };
+    (mic.then(|| quick.cut_left(cell)), camera.then(|| quick.cut_left(cell)))
+}
+
+fn compact(ui: &mut Ui, i: Island) {
+    let (st, c, a) = (ui.st, ui.c, ui.p.area());
+    let glyph = match i {
+        Island::Status => {
+            let mut r = a;
+            let clock = r.cut_right(78.0);
+            ui.center(&st.clock(minutes(st.now)), clock, 13.0, 600, c.text);
+            ui.spot(clock, tr("Home"), 16.0, Act::Toggle(What::Home)).alt = Act::Open(What::Menu(Menu::Bar));
+            let (mic, camera) = compact_indicators(st, &mut r);
+            if let Some(cell) = mic {
+                ui.p.icon(g::MIC, cell, 15.0, c.warn);
+            }
+            if let Some(cell) = camera {
+                ui.p.icon(g::CAMERA, cell, 15.0, c.good);
+            }
+            ui.p.icon(volume_glyph(st), r, 16.0, c.text);
+            ui.spot(rect(0.0, 0.0, a.w - 78.0, a.h), tr("Quick settings"), 16.0, Act::Toggle(What::Quick(Quick::Main))).alt = Act::Open(What::Menu(Menu::Bar));
+            return;
+        }
+        Island::Tray => {
+            ui.spot(a, tr("In the background"), 18.0, Act::Open(What::Quick(Quick::Main))).alt = Act::Open(What::Menu(Menu::Bar));
+            g::MORE
+        }
+        Island::Pill if st.pill() == Pill::Media => {
+            if let Some((_, b, _)) = &st.cover {
+                ui.p.image(b, a.center(32.0, 32.0), 16.0, 1.0);
+                return;
+            }
+            g::PLAY
+        }
+        Island::Pill => g::HOME,
+        Island::Disk => g::DISK,
+        Island::Memory => g::MEMORY,
+        Island::Cpu => g::CPU,
+        Island::Network => g::NETWORK,
+        Island::Ai => g::BOLT,
+        Island::ScreenTime => g::CLOCK,
+        Island::Wallpaper => g::PICTURE,
+        Island::Github => g::CODE,
+        _ => return,
+    };
+    ui.p.icon(glyph, a, 17.0, c.text);
+}
+
+fn draw_item(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
@@ -78,11 +212,29 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop | Island::Downloads => Some(s.label.clone()),
+            Island::ShowDesktop | Island::Downloads | Island::Bin => Some(s.label.clone()),
             _ => None,
         };
     }
-    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+    if i == Island::Apps {
+        return apps(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx);
+    }
+    let a = ui.p.area();
+    match i {
+        Island::Downloads => return super::downloads::circle(ui, a),
+        Island::Bin => return super::bin::circle(ui, a),
+        Island::ShowDesktop => return ui.p.icon(g::SCREEN, a, 18.0, c.text),
+        _ => {}
+    }
+    let raw = natural(st, sh, ctx, i).0;
+    if a.w + 1.5 < raw {
+        if let Some(button) = ui.out.spots.first_mut() {
+            button.tip = Some(if button.detail.is_empty() { button.label.clone() } else { format!("{} · {}", button.label, button.detail) });
+        }
+        return compact(ui, i);
+    }
+    let x = ((a.w - raw) / 2.0).max(0.0);
+    island(&mut Flow { ui: Some(ui), sh, c, x, h }, st, ctx, i);
 }
 
 /// What an island says, in words.
@@ -137,6 +289,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::Downloads => w("Downloads"),
+        Island::Bin => w("Recycle Bin"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
@@ -268,6 +421,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Downloads => return f.add(H, super::downloads::circle),
+        Island::Bin => return f.add(H, super::bin::circle),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -378,7 +532,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let cfg = &st.cfg.ai;
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
-                f.x = (f.h - 24.0) / 2.0;
+                f.x += (f.h - 24.0) / 2.0;
                 f.add(24.0, |ui, r| {
                     for (i, (_, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;
@@ -430,7 +584,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Wallpaper => {
-            f.x = 5.0;
+            f.x += 5.0;
             f.add(74.0, |ui, r| {
                 let r = r.inset(0.0, 5.0);
                 match &st.wallpaper {
@@ -457,41 +611,103 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
+pub fn dock_count(st: &State, monitor: isize) -> usize {
+    let tasks = st.tasks_on(monitor);
+    if st.cfg.dock.folders.is_empty() {
+        tasks.len()
+    } else {
+        st.cfg.dock.project(&tasks).len()
+    }
+}
+
+pub fn dock_slot(st: &State, monitor: isize) -> f32 {
+    let width = st.cfg.bar.plan(st.display_key(monitor)).width(Island::Apps);
+    dock_metrics(st, width).0
+}
+
+fn dock_metrics(st: &State, width: Width) -> (f32, f32) {
+    let step = match width {
+        Width::Small => -1.0,
+        Width::Normal => 0.0,
+        Width::Large => 1.0,
+    };
+    let slot = SLOT + step * 6.0 - if st.cfg.dock.compact { 8.0 } else { 0.0 };
+    let icon = st.cfg.bar.icon_size + step * 4.0 - if st.cfg.dock.compact { 4.0 } else { 0.0 };
+    (slot, icon.clamp(16.0, 32.0f32.min(slot - 6.0)))
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+    use desktop_bar_core::dock::Item;
     let c = f.c;
-    let icon = st.cfg.bar.icon_size;
+    let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
+    let (slot, icon) = dock_metrics(st, plan.width(Island::Apps));
+    let tasks = st.tasks_on(ctx.monitor);
+    let items = st.cfg.dock.project(&tasks);
+    let overflow = ctx.apps < items.len();
+    // Layout can measure several trial placements. Only painting the final
+    // one is allowed to move this screen's viewport.
+    if f.ui.is_none() {
+        f.gap(10.0 + slot * (1 + items.len().min(ctx.apps) + usize::from(overflow)) as f32);
+        return;
+    }
     f.gap(5.0);
-    f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
-        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon).offset(0.0, -1.0), draw: Drawn::Mark, magnify: true });
+    f.add(slot, |ui, r| {
+        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(icon, icon).offset(0.0, -1.0), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(r, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
-    let tasks = st.tasks_on(ctx.monitor);
-    let n = tasks.len().min(ctx.apps);
-    for t in &tasks[..n] {
-        f.add(SLOT, |ui, r| {
-            let name = st.app_name(&t.id);
-            let on = t.windows.contains(&st.active);
-            let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
-            let s = ui.spot(r, &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
-            s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = Some(name.clone());
-            s.drag = Some(t.id.clone());
-            s.pic = s.drag.clone();
-            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
-            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
-            let draw = match ui.st.icon(key) {
-                Some(b) => Drawn::Icon(b, 1.0),
-                None => Drawn::Letter(name),
+    let visible = st.dock.view(ctx.monitor, &items, ctx.apps, st.active);
+    for index in visible.clone() {
+        let item = &items[index];
+        f.add(slot, |ui, r| {
+            let on = item.any(|t| t.windows.contains(&st.active));
+            let alert = item.any(|t| st.alert(t));
+            let left = index == visible.start && index != 0;
+            let right = index + 1 == visible.end && visible.end < items.len();
+            let opacity = if !on && (left || right) { 0.78 } else { 1.0 };
+            let (key, draw, windows) = match item {
+                Item::App(t) => {
+                    let name = st.app_name(&t.id);
+                    let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
+                    let s = ui.spot(r, &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+                    s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
+                    s.tip = Some(name.clone());
+                    if !plan.locked {
+                        s.drag = Some(t.id.clone());
+                    }
+                    s.pic = Some(t.id.clone());
+                    let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+                    let draw = match st.icon(key) {
+                        Some(b) => Drawn::Icon(b, opacity),
+                        None => Drawn::Letter(name),
+                    };
+                    (t.id.clone(), draw, t.windows.len())
+                }
+                Item::Group(name, members) => {
+                    let key = format!("dock-folder:{name}");
+                    let s = ui.spot(r, name, 11.0, crate::dock::Page::Folder(name.to_string()).action());
+                    s.alt = crate::dock::Page::Edit(Some(name.to_string())).action();
+                    s.tip = Some(name.to_string());
+                    s.pic = Some(key.clone());
+                    (key, super::dock::folder_icon(st, members.iter().copied(), opacity), members.iter().map(|t| t.windows.len()).sum())
+                }
             };
-            ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
+            // Fade towards the next slot, leaving both the start mark and the
+            // overflow button completely opaque and independently clickable.
+            for (edge, x, start) in [(left, r.x, true), (right, r.right() - 9.0, false)] {
+                if edge {
+                    let a = c.text.alpha(0.095);
+                    let b = c.text.alpha(0.0);
+                    let stops = if start { [(0.0, a), (1.0, b)] } else { [(0.0, b), (1.0, a)] };
+                    ui.p.fill_gradient(rect(x, r.y + 5.0, 9.0, r.h - 10.0), 2.0, &stops, true);
+                }
+            }
+            ui.out.sprites.push(Sprite { key: key.clone(), r: r.center(icon, icon).offset(0.0, -1.0), draw, magnify: true });
+            if windows > 0 {
                 let w = if on {
                     16.0
-                } else if t.windows.len() > 1 {
+                } else if windows > 1 {
                     9.0
                 } else {
                     4.0
@@ -503,15 +719,15 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
             }
         });
     }
-    if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
-            let alert = tasks[n..].iter().any(|t| st.alert(t));
+    if overflow {
+        f.add(slot, |ui, r| {
+            let alert = items[..visible.start].iter().chain(&items[visible.end..]).any(|item| item.any(|t| st.alert(t)));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(r, tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.spot(r, tr("More apps"), 11.0, crate::dock::Page::All.action()).tip = Some(tr("Show all apps").into());
         });
     }
     f.gap(5.0);
@@ -776,6 +992,20 @@ pub fn code(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn compact_status_preserves_both_device_indicators_and_volume() {
+        use super::*;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.in_use.camera.push("call".into());
+        let mut quick = rect(0.0, 0.0, 72.0, H);
+        assert_eq!(compact_indicators(&st, &mut quick), (None, Some(rect(0.0, 0.0, 36.0, H))));
+        st.in_use.microphone.push("call".into());
+        let mut quick = rect(0.0, 0.0, 72.0, H);
+        assert_eq!(compact_indicators(&st, &mut quick), (Some(rect(0.0, 0.0, 24.0, H)), Some(rect(24.0, 0.0, 24.0, H))));
+        assert_eq!(quick, rect(48.0, 0.0, 24.0, H));
+    }
+
+    #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -790,6 +1020,38 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.cfg.feeds.clipboard = false;
         assert!(matches!(whole(&st, Island::Downloads), Some((_, Act::Toggle(What::Widget(Island::Downloads))))));
+    }
+
+    #[test]
+    fn dock_widths_and_folders_match_what_each_display_can_fit() {
+        use super::*;
+        use desktop_bar_core::layout::fit_apps;
+        use desktop_bar_core::tasks::Task;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.displays.push((2, "Second".into()));
+        st.tasks = (0..70).map(|i| Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
+        let pins: Vec<_> = st.tasks.iter().map(|t| t.id.clone()).collect();
+        st.cfg.dock.save(None, "Work", pins[..11].to_vec(), &pins);
+        st.cfg.bar.pins = Some(pins);
+        assert_eq!(dock_count(&st, 1), 60);
+        let mut plan = st.cfg.bar.plan("");
+        plan.set_width(Island::Apps, Width::Large);
+        st.cfg.bar.save_plan("Second", plan);
+        assert_eq!(dock_slot(&st, 1), 42.0);
+        assert_eq!(dock_slot(&st, 2), 48.0);
+        let fitted = |st: &State, monitor| {
+            let slot = dock_slot(st, monitor);
+            fit_apps(dock_count(st, monitor), slot, 10.0 + slot, 444.0)
+        };
+        let n = fitted(&st, 1);
+        st.cfg.dock.compact = true;
+        assert!(fitted(&st, 1) > n);
+        assert!(fitted(&st, 2) < fitted(&st, 1));
+        for width in [Width::Small, Width::Normal, Width::Large] {
+            let (slot, icon) = dock_metrics(&st, width);
+            assert!(icon + 6.0 <= slot);
+        }
     }
 
     #[test]

@@ -95,6 +95,16 @@ mod tests {
     #[test]
     fn minimized_windows_have_a_picture_too() {
         use windows::Win32::System::WinRT::*;
+        // Match the real host. Keep a WinRT apartment alive on this thread
+        // even when another parallel test releases its last COM reference.
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { RoUninitialize() };
+            }
+        }
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.unwrap();
+        let _apartment = Apartment;
         // The compositor wants one on its thread.
         let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
         let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();

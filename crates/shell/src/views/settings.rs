@@ -19,6 +19,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::Layout => (g::EDIT, tr("Edit layout")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
@@ -31,6 +32,9 @@ fn page(p: Page) -> (char, &'static str) {
 }
 
 pub fn draw(ui: &mut Ui, p: Page) {
+    if p == Page::Layout {
+        return super::editor::draw(ui);
+    }
     let c = ui.c;
     let mut a = ui.p.area();
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
@@ -68,6 +72,9 @@ pub fn draw(ui: &mut Ui, p: Page) {
 }
 
 pub fn body(ui: &mut Ui, p: Page) {
+    if p == Page::Layout {
+        return super::editor::body(ui);
+    }
     let a = ui.p.area();
     rows(&mut List { ui, a, dry: false }, p);
 }
@@ -188,6 +195,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Downloads => tr("Downloads"),
+        Island::Bin => tr("Recycle Bin"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -244,8 +252,27 @@ fn clipboard(l: &mut List) {
             alert_duration(l);
         }
     }
-    l.note(tr("Unpinned items expire after 72 hours or when you quit. Pinned items stay on this PC."));
+    l.note(tr("Only pins survive a restart. Pinned items stay on this PC and don’t count toward limits."));
     l.note(tr("Desktop Bar skips marked secrets and likely passwords. Detection can miss some."));
+}
+
+fn history_limits(l: &mut List) {
+    use desktop_bar_core::stash::HistoryLimits;
+    let cfg = l.ui.st.cfg.history;
+    l.section(tr("History limits"));
+    let counts = HistoryLimits::COUNTS.map(|n| (n.to_string(), cfg.text_and_files == n, Act::Set(Rc::new(move |c| c.history.text_and_files = n))));
+    l.choose(tr("Text and files"), "", &counts);
+    let pictures = HistoryLimits::PICTURES.map(|n| (n.to_string(), cfg.pictures == n, Act::Set(Rc::new(move |c| c.history.pictures = n))));
+    l.choose(tr("Pictures"), "", &pictures);
+    let hours = HistoryLimits::HOURS.map(|n| {
+        let duration = desktop_bar_core::i18n::span(n as i64 * 3600);
+        let label = duration.split_whitespace().next().unwrap_or(&duration).to_owned();
+        (label, cfg.hours == n, Act::Set(Rc::new(move |c| c.history.hours = n)))
+    });
+    l.choose(tr("Keep for"), "", &hours);
+    if l.ui.st.stash.limits() != cfg {
+        l.note(tr("Lower limits that would remove existing items apply when Desktop Bar restarts."));
+    }
 }
 
 fn updates(l: &mut List) {
@@ -317,7 +344,9 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }
+        Page::Layout => unreachable!("The editor uses the full settings panel"),
         Page::Bar => {
+            l.button(tr("Islands"), tr("Drag widgets between sections or select one to customize it."), tr("Edit layout"), Act::Open(What::Settings(Page::Layout)));
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -347,6 +376,9 @@ fn rows(l: &mut List, p: Page) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
+            l.toggle(tr("Compact dock"), tr("Smaller icons and closer spacing"), cfg.dock.compact, |c| c.dock.compact ^= true);
+            l.button(tr("App folders"), tr("Group pinned apps into folders"), tr("Open"), crate::dock::Page::All.action());
+            l.button(tr("Windows taskbar pins"), tr("Review and add pins without changing Windows"), tr("Choose"), crate::dock::Page::Import.action());
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
@@ -393,6 +425,20 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             notification_access(l);
+            if cfg.home.notifications {
+                if cfg.alerts.in_pill {
+                    l.toggle(tr("Pop-ups only on Desktop Bar"), tr("Temporarily hide Windows app banners. History and system alerts stay on."), cfg.alerts.bar_only, |c| c.alerts.bar_only ^= true);
+                }
+                let status = if st.notes_ready {
+                    tr("Connected")
+                } else if st.notes_denied {
+                    tr("Windows is not sharing notifications")
+                } else {
+                    tr("Connecting…")
+                };
+                let shortcut = if cfg.general.win_key { format!("{status} · Win + N") } else { status.to_owned() };
+                l.button(tr("Notification history"), &shortcut, tr("Open"), Act::NotesOpen);
+            }
             if cfg.alerts.in_pill {
                 l.toggle(tr("Do not disturb"), if cfg.home.notifications { tr("New ones wait quietly in the home panel") } else { "" }, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             }
@@ -418,7 +464,7 @@ fn rows(l: &mut List, p: Page) {
             if st.notes_denied {
                 l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
             }
-            l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            l.button(tr("Windows settings"), tr("Notifications"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
@@ -518,6 +564,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Clipboard => {
             clipboard(l);
+            history_limits(l);
             if cfg.feeds.clipboard {
                 l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
                 l.toggle("Win+V", tr("What you copied, with pictures and a search"), cfg.general.clips_key, |c| c.general.clips_key ^= true);
