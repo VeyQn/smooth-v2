@@ -1,5 +1,16 @@
 # Changes
 
+## 0.9.2
+
+Modified on 2026-12-27 from version 0.9.1.
+
+- Hand repeat launches to the running bar as soon as it responds. Retry if the previous bar is still closing.
+- Start graphics and taskbar recovery in parallel. Task Manager now identifies the independent helper as Desktop Bar Recovery. It releases the main executable on exit.
+- Keep the Windows work area steady while an app opens. Check the reservation before launching an app and repair it if Explorer lost it. Avoid re-registering the bar after unrelated settings changes.
+- Preserve the work area through brief startup frames that look fullscreen. Hide the bar and its input immediately for actual fullscreen windows.
+- Check the launch display on mouse-down and perform any remaining wait on the launch worker. Check for the new window immediately, with a follow-up for slower apps.
+- Fit a new, normally framed maximized window below the top bar if it still uses the exact previous monitor bounds. Leave restored windows, borderless games and popups alone.
+
 ## 0.9.1
 
 Modified on 2026-12-27 from version 0.9.0.

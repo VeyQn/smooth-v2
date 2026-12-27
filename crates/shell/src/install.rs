@@ -115,6 +115,7 @@ pub fn uninstall() -> Result<()> {
     let this_copy = std::env::current_exe()? == to;
     stop()?;
     taskbar::restore();
+    crate::guard::cleanup();
     // Keep both the executable and the saved line if restoration needs attention.
     claude_undo().map_err(|e| Error::new(E_FAIL, e))?;
     if this_copy {

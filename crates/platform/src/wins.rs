@@ -549,10 +549,65 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     // screen, but it has taken its frame off.
     let resizable = style.contains(WS_THICKFRAME);
     let maximised = zoomed || style.contains(WS_MAXIMIZE);
-    if maximised && (resizable || style.contains(WS_CAPTION)) || resizable && !style.contains(WS_POPUP) {
+    // A new app can fill the display briefly before Windows applies its
+    // maximized placement. A normal title bar still marks a windowed app.
+    if style.contains(WS_CAPTION) || resizable && (maximised || !style.contains(WS_POPUP)) {
         return false;
     }
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+}
+
+/// A maximized overlapped window has invisible resize borders outside its
+/// work area. Only accept the exact old full-screen rectangle with those
+/// borders. Moving just the top preserves the bottom and restore placement.
+fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, height: i32) -> Option<RECT> {
+    if height <= 0
+        || !style.contains(WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX)
+        || (style & (WS_CHILD | WS_POPUP)).0 != 0
+        || screen.top.checked_add(height)? >= screen.bottom
+        || work != (RECT { top: screen.top + height, ..screen })
+    {
+        return None;
+    }
+    let pad = screen.left.checked_sub(raw.left)?;
+    if !(0..=48).contains(&pad) || screen.top.checked_sub(raw.top)? != pad || raw.right.checked_sub(screen.right)? != pad || raw.bottom.checked_sub(screen.bottom)? != pad {
+        return None;
+    }
+    Some(RECT { top: raw.top + height, ..raw })
+}
+
+/// Called only at shell creation, never during a drag, activation or resize.
+/// Windows normally maximizes correctly, in which case nothing is written.
+pub fn fit_new_maximized(h: isize, strip: impl FnOnce(isize) -> Option<i32>) {
+    let w = hwnd(h);
+    unsafe {
+        if h == 0 || !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
+            return;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+        if (ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0
+            || taskbar_class(w).is_none()
+            || GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+        {
+            return;
+        }
+        let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+        let Some(height) = strip(monitor.0 as isize) else { return };
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut raw = RECT::default();
+        if !GetMonitorInfoW(monitor, &mut m).as_bool() || GetWindowRect(w, &mut raw).is_err() {
+            return;
+        }
+        let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
+        let Some(fit) = stale_maximize(style, raw, m.rcMonitor, m.rcWork, height) else { return };
+        // Games and videos with a monitor-sized client keep the whole display.
+        let mut client = RECT::default();
+        if GetClientRect(w, &mut client).is_err() || client.bottom <= 0 || client.bottom >= m.rcMonitor.bottom - m.rcMonitor.top {
+            return;
+        }
+        let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+        let _ = SetWindowPos(w, None, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, flags);
+    }
 }
 
 /// A frameless app can request the entire display at the work area's origin.
@@ -579,6 +634,26 @@ fn strip_displacement(style: WINDOW_STYLE, zoomed: bool, r: RECT, screen: RECT, 
 pub enum Coverage {
     Full,
     Displaced,
+}
+
+/// A current, ordinary foreground app overrides the last z-order snapshot even
+/// before it has a caption or the shell has sent a window-list event.
+pub fn foreground_app_on(h: isize, monitor: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    let w = hwnd(h);
+    unsafe {
+        if pid(w) == GetCurrentProcessId() || IsIconic(w).as_bool() || MonitorFromWindow(w, MONITOR_DEFAULTTONULL).0 as isize != monitor {
+            return false;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+        if overlay_style(ex) || ex.contains(WS_EX_TOOLWINDOW) || taskbar_class(w).is_none() || shell_overlay(h) {
+            return false;
+        }
+        let mut client = RECT::default();
+        GetClientRect(w, &mut client).is_ok() && client.right > 0 && client.bottom > 0
+    }
 }
 
 /// The monitor a window covers completely, taskbar area included.
@@ -981,6 +1056,26 @@ mod tests {
         assert!(!Desktop::in_order(&[app, game], shell, bounds).hides(id(game), &main));
     }
     #[test]
+    fn only_a_new_maximized_frame_using_the_previous_work_area_needs_a_correction() {
+        let screen = RECT { left: -1920, top: -100, right: 0, bottom: 980 };
+        let work = RECT { top: -27, ..screen };
+        let raw = RECT { left: -1930, top: -110, right: 10, bottom: 990 };
+        let expected = RECT { top: -37, ..raw };
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        let fit = |s, r| stale_maximize(s, r, screen, work, 73);
+        assert_eq!(fit(style, raw), Some(expected));
+        assert_eq!(fit(style, screen), Some(work));
+        assert_eq!(fit(style, expected), None);
+        assert_eq!(fit(style, RECT { top: -108, ..raw }), None);
+        assert_eq!(fit(WS_OVERLAPPEDWINDOW, raw), None);
+        assert_eq!(fit(WS_POPUP | WS_MAXIMIZE, screen), None);
+        assert_eq!(fit(style | WS_POPUP, raw), None);
+        assert_eq!(stale_maximize(style, raw, screen, screen, 73), None);
+        assert_eq!(stale_maximize(style, raw, screen, work, 58), None);
+        assert_eq!(stale_maximize(style, raw, screen, work, 0), None);
+    }
+
+    #[test]
     fn borderless_maximised_windows_are_not_full_screen() {
         let screen = RECT { left: 0, top: 0, right: 2560, bottom: 1600 };
         let over = RECT { left: -7, top: -7, right: 2567, bottom: 1607 };
@@ -990,6 +1085,8 @@ mod tests {
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, true, over, screen));
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP | WS_THICKFRAME | WS_MAXIMIZE, true, screen, screen));
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen));
+        assert!(!is_fullscreen_window("App", WS_CAPTION | WS_POPUP, false, screen, screen));
+        assert!(!is_fullscreen_window("App", WS_CAPTION | WS_THICKFRAME | WS_POPUP, false, over, screen));
         assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen));
         assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen));
     }

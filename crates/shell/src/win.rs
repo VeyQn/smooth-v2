@@ -79,6 +79,7 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
+    static STOPPING: Cell<bool> = const { Cell::new(false) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
@@ -276,7 +277,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            _ if m == call && call != 0 => {
+                if w.0 == Call::Quit as usize {
+                    if !STOPPING.replace(true) {
+                        push(Ev::Call(Call::Quit));
+                    }
+                } else if STOPPING.get() {
+                    return LRESULT(2);
+                } else {
+                    push(Ev::Call(Call::Show));
+                }
+                return LRESULT(1);
+            }
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -477,14 +489,39 @@ pub fn cancel_ime(h: isize) {
     }
 }
 
-/// Send a request to the instance that is already running.
+/// Stop accepting new Show requests as soon as teardown starts, while
+/// leaving the host discoverable by callers that need to wait for our exit.
+pub fn retiring() {
+    STOPPING.set(true);
+}
+
+/// Acknowledge receipt in the window procedure, before doing any UI work.
 pub fn call(c: Call) -> Option<u32> {
     unsafe {
         let h = FindWindowW(HOST, &crate::guard::instance_name()).ok()?;
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+        if pid == 0 {
+            return None;
+        }
+        if c == Call::Show {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        let mut reply = 0;
+        let message = call_message();
+        if message == 0 {
+            return None;
+        }
+        let ok = SendMessageTimeoutW(h, message, WPARAM(c as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 180, Some(&mut reply));
+        // A 0.9.1 host returns zero after queuing the request. Quit callers
+        // must still wait for the known PID before replacing its executable.
+        if c == Call::Quit {
+            if ok.0 == 0 {
+                let _ = PostMessageW(Some(h), message, WPARAM(c as usize), LPARAM(0));
+            }
+            return Some(pid);
+        }
+        (ok.0 != 0 && reply != 2).then_some(pid)
     }
 }
 

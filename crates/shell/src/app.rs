@@ -44,11 +44,13 @@ pub enum Tick {
     Look,
     Snipping,
     Cover,
+    Strip,
     Tip,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
     Passing,
+    LaunchRetry,
     /// Put what was chosen where the user was writing.
     Paste,
     /// The picture of a screenshot reaches the pill.
@@ -239,6 +241,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// Hold the existing work area across a launcher's transient full-sized frame.
+    strip_grace: HashMap<isize, Instant>,
     /// One correction per displaced foreground window until it leaves fullscreen.
     aligned: Option<(isize, isize)>,
     snip: SnipHold,
@@ -292,8 +296,12 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
+        // Load the profile and graphics while recovery attaches. Never hide
+        // Explorer or take shortcuts until both are ready.
+        let recovery = (!run.trial).then(|| std::thread::Builder::new().name("recovery".into()).spawn(crate::guard::start)).transpose()?;
         let cfg = Config::load(&file("config.toml"));
         let look = util::system_look();
+        desktop_bar_core::i18n::set_language(look.language);
         win::register()?;
         let host = win::host()?;
         let (link, rx) = Link::new(host);
@@ -364,6 +372,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            strip_grace: HashMap::new(),
             aligned: None,
             snip: SnipHold::default(),
             reached: vec![],
@@ -396,6 +405,9 @@ impl App {
         a.look();
         a.windows();
         a.build()?;
+        if let Some(recovery) = recovery {
+            recovery.join().map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))??;
+        }
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.sync_readers();
@@ -671,6 +683,11 @@ impl App {
                 self.windows();
                 self.look_around();
             }
+            Tick::LaunchRetry => {
+                if self.passing.is_some() {
+                    self.after(Tick::Windows, 0);
+                }
+            }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
                     let ours = self.screens.iter().any(|s| s.input == p.holder);
@@ -692,6 +709,7 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
+            Tick::Strip => self.check_strips(),
             Tick::Cover => {
                 if !self.run.trial && !self.screens.is_empty() {
                     taskbar::cover_again();
@@ -817,6 +835,9 @@ impl App {
                 }
             }
             Ev::Settings(what) => {
+                if what == windows::Win32::UI::WindowsAndMessaging::SPI_SETWORKAREA.0 {
+                    self.check_strips();
+                }
                 // SPI_SETDESKWALLPAPER
                 if what == 0x14 {
                     self.wallpaper();
@@ -862,11 +883,7 @@ impl App {
                 self.reserve();
                 self.after(Tick::Cover, 1500);
             }
-            Ev::Strip => {
-                for s in &mut self.screens {
-                    s.check_strip(&self.st);
-                }
-            }
+            Ev::Strip => self.check_strips(),
             Ev::Ending => {
                 self.screen_time();
                 self.save();
@@ -892,8 +909,12 @@ impl App {
     }
 
     fn shell(&mut self, code: u32, h: isize) {
+        const CREATED: u32 = 1;
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
+        if code == CREATED && self.reserves_space() && self.st.cfg.bar.edge == Edge::Top && !self.st.wins.iter().any(|w| w.hwnd == h) {
+            wins::fit_new_maximized(h, |monitor| self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.scale)));
+        }
         if code == FLASH && self.pass_to(h) {
             return;
         }
@@ -924,8 +945,20 @@ impl App {
                 }
             }
         }
-        self.after(Tick::Windows, 40);
+        self.window_change(code == CREATED || ACTIVATED.contains(&code));
     }
+
+    fn window_change(&mut self, appeared: bool) {
+        if appeared && self.passing.is_some() {
+            // A cold launch should not wait for the normal list debounce to
+            // get focus. Keep a second check for windows with no title yet.
+            self.after(Tick::Windows, 0);
+            self.after(Tick::LaunchRetry, 40);
+        } else {
+            self.after(Tick::Windows, 40);
+        }
+    }
+
     /// An explicit selection supersedes a pending launch.
     pub fn cancel_launch_focus(&mut self) {
         self.passing = None;
@@ -1084,8 +1117,13 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                // Do not wait for a new window list to give normal apps their
+                // work area back when they replace a fullscreen foreground.
+                if !self.covered.is_empty() {
+                    self.after(Tick::Look, 0);
+                }
                 // Win+D can change the stacking order without minimizing a single window.
-                self.after(Tick::Windows, 40);
+                self.window_change(true);
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 16),
             Msg::Windows(wins::Change::Bubble(h)) => {
@@ -1349,8 +1387,8 @@ impl App {
             }
             for s in &mut self.screens {
                 s.restore_bounds();
-                s.check_strip(&self.st);
             }
+            self.check_strips();
             return;
         }
         self.start_over();
@@ -1426,41 +1464,102 @@ impl App {
         let on = !self.run.trial;
         if on && g.replace_taskbar {
             taskbar::hide();
+            self.reserve();
             self.after(Tick::Cover, 500);
-            // Better before there is a tray host of ours in between, but not at any price.
+            // Hide Explorer and register the new work area in the same queue
+            // before letting the tray host or a launch observe the transition.
             taskbar::finish(Duration::from_millis(300));
             tray::start(self.link.post(Msg::Tray));
-        } else if on {
-            tray::stop();
-            taskbar::give_back(Duration::ZERO);
-            self.st.tray.clear();
+        } else {
+            self.reserve();
+            if on {
+                tray::stop();
+                taskbar::give_back(Duration::ZERO);
+                self.st.tray.clear();
+            }
         }
-        self.reserve();
     }
-    /// A fullscreen monitor never reserves an edge. Other monitors retain
-    /// their original work area and do not receive new appbar requests.
+    /// Only a persistent, replacement bar requests an Explorer work area.
     fn reserves_space(&self) -> bool {
         let c = &self.st.cfg;
         c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial
     }
+    fn check_strips(&mut self) {
+        if let Some(due) = self.screens.iter_mut().filter_map(|s| s.check_strip(&self.st)).min() {
+            self.at(Tick::Strip, due);
+        }
+    }
+
     fn reserve(&mut self) {
         let on = self.reserves_space();
+        self.strip_grace.clear();
         for s in &mut self.screens {
             s.reserve(&self.st, on && !self.covered.contains(&s.m.id));
         }
+        self.check_strips();
     }
-    fn sync_coverage(&mut self, covered: Vec<isize>) {
-        if self.covered == covered {
+
+    fn sync_coverage(&mut self, covered: Vec<isize>, immediate: bool) {
+        if self.covered == covered && self.strip_grace.is_empty() {
             return;
         }
         let on = self.reserves_space();
+        let now = Instant::now();
+        let mut due = None;
+        let mut changed = false;
         for s in &mut self.screens {
-            let full = covered.contains(&s.m.id);
-            if full != self.covered.contains(&s.m.id) {
+            let id = s.m.id;
+            let full = covered.contains(&id);
+            let launching = self.passing.as_ref().is_some_and(|p| p.holder == s.input && p.holder == wins::foreground());
+            let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate && !launching);
+            if let Some(t) = hold {
+                self.strip_grace.insert(id, t);
+                due = Some(due.map_or(t, |other: Instant| other.min(t)));
+            } else if s.reserved() != (on && !full) && (full || self.covered.contains(&id)) {
                 s.reserve(&self.st, on && !full);
+                changed = true;
             }
         }
         self.covered = covered;
+        if let Some(t) = due {
+            self.at(Tick::Look, t);
+        }
+        if changed {
+            self.check_strips();
+        }
+    }
+
+    /// Only the launch display may delay a request. An unrelated display
+    /// being unplugged should never slow down a click.
+    pub fn prime_launch(&mut self, monitor: isize) -> bool {
+        let pending = self.screens.iter_mut().find(|s| s.m.id == monitor).is_some_and(|s| s.ensure_strip(&self.st));
+        if pending {
+            self.check_strips();
+        }
+        pending
+    }
+
+    pub fn prepare_launch(&mut self, monitor: isize) -> bool {
+        if !self.reserves_space() {
+            return false;
+        }
+        if self.covered.contains(&monitor) {
+            // The game may already have lost focus since the last window list.
+            self.look_around();
+            let holder = wins::foreground();
+            if self.covered.contains(&monitor) && self.shown.panel.is_some() {
+                // Our Start panel has the keyboard over a fullscreen app.
+                // Restore the work area before the new process asks Windows
+                // where to maximize. A failed launch must return the edge.
+                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == monitor && s.input == holder) {
+                    s.reserve(&self.st, true);
+                    let deadline = Instant::now() + Duration::from_millis(750);
+                    self.strip_grace.insert(monitor, deadline);
+                    self.at(Tick::Look, deadline);
+                }
+            }
+        }
+        self.prime_launch(monitor)
     }
 
     pub fn refresh_apps(&mut self) {
@@ -1584,7 +1683,10 @@ impl App {
                     displaced = Some((front, s.m.id, strip));
                 }
             }
-            if active.is_some() || top.is_some_and(|h| h != front && wins::fullscreen_on(h, s.m.id, strip).is_some()) {
+            // The cached top window can still be the fullscreen app for
+            // several frames after a normal app takes over this monitor.
+            let fallback = || top.is_some_and(|h| h != front && wins::fullscreen_on(h, s.m.id, strip).is_some() && !(exposed(front) && wins::foreground_app_on(front, s.m.id)));
+            if active.is_some() || fallback() {
                 covered.push(s.m.id);
             }
         }
@@ -1619,7 +1721,7 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
-        self.sync_coverage(covered);
+        self.sync_coverage(covered, front_is_game || displaced.is_some());
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
             self.close(false);
@@ -2265,14 +2367,22 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications)
         };
         if was.general.alt_tab && !now.general.alt_tab {
             self.switch_order = Default::default();
         }
-        if g(&was) != g(&now) {
+        if was.general.replace_taskbar != now.general.replace_taskbar {
             self.take_over();
             self.look_around();
+        } else {
+            if g(&was) != g(&now) {
+                self.take_keys();
+            }
+            if was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide {
+                self.reserve();
+                self.look_around();
+            }
         }
         if was.screen_time() != now.screen_time() {
             if now.screen_time() {
@@ -2393,9 +2503,11 @@ impl App {
     }
 
     pub fn quit(&mut self) {
+        win::retiring();
         self.quit = true;
     }
     fn leave(&mut self) {
+        win::retiring();
         self.screen_time();
         self.keep_timer();
         os::clipboard::watch(self.host, false);
@@ -2435,6 +2547,17 @@ impl App {
     pub fn before(&self) -> isize {
         self.before
     }
+}
+
+/// Hide the visual and input windows immediately, but wait for a second
+/// sample before changing the work area for an ambiguous fullscreen window.
+/// Known games and displaced borderless apps need their edge immediately.
+fn strip_deadline(now: Instant, previous: Option<Instant>, reserved_full: bool, immediate: bool) -> Option<Instant> {
+    if !reserved_full || immediate {
+        return None;
+    }
+    let due = previous.unwrap_or(now + Duration::from_millis(120));
+    (now < due).then_some(due)
 }
 
 /// Signed physical displacement, using the same rounding as Overlay::reserve.
@@ -2513,6 +2636,17 @@ mod tests {
         assert_eq!(current, [4]);
     }
 
+    #[test]
+    fn first_frames_keep_the_work_area_until_fullscreen_is_confirmed() {
+        let now = Instant::now();
+        let first = strip_deadline(now, None, true, false).unwrap();
+        let tick = now + Duration::from_millis(16);
+        assert_eq!(strip_deadline(tick, Some(first), true, false), Some(first));
+        assert_eq!(strip_deadline(tick, Some(first), false, false), None);
+        assert_eq!(strip_deadline(first, Some(first), true, false), None);
+        assert_eq!(strip_deadline(now, None, true, true), None);
+        assert_eq!(strip_deadline(now, None, false, false), None);
+    }
     #[test]
     fn fullscreen_correction_matches_the_scaled_appbar() {
         assert_eq!(edge_offset(Edge::Top, 1.0), 58);

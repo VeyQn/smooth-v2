@@ -86,11 +86,11 @@ impl App {
                     self.close(false);
                     wins::activate(h);
                 } else {
-                    self.launch(id, false);
+                    self.launch(id, false, at.monitor);
                 }
             }
-            Act::Admin(id) => self.launch(id, true),
-            Act::NewWindow(id) => self.launch(id, false),
+            Act::Admin(id) => self.launch(id, true, at.monitor),
+            Act::NewWindow(id) => self.launch(id, false, at.monitor),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
@@ -464,7 +464,7 @@ impl App {
         let owner = if windows.contains(&front) { front } else { wins::root_owner(front) };
         let active = (owner != 0 && !wins::minimized(owner)).then_some(owner);
         match click(&windows, active) {
-            Click::Launch => self.launch(id.to_string(), false),
+            Click::Launch => self.launch(id.to_string(), false, monitor),
             Click::Minimize(h) => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
@@ -483,19 +483,24 @@ impl App {
         // On whatever screen it is.
         let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id) && wins::exists(w.hwnd)).map(|w| w.hwnd).collect();
         let Some(w) = desktop_bar_core::tasks::to_show(&all, self.st.active) else {
-            return self.launch(id.to_string(), false);
+            return self.launch(id.to_string(), false, self.st.monitor);
         };
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    fn launch(&mut self, id: String, admin: bool, monitor: isize) {
         self.expect();
+        let pending = self.prepare_launch(monitor);
         self.close(false);
         self.starts(&id);
         let base = desktop_bar_core::tasks::launcher(&id).to_owned();
         let target = self.st.app(&base).map(|a| a.target.clone()).unwrap_or_else(|| base.clone());
-        util::thread("launch", move || {
+        util::launch_thread(move || {
+            // Keep processing input and answering Explorer while it settles.
+            if pending {
+                taskbar::finish(Duration::from_millis(80));
+            }
             if let Some(args) = crate::window_groups::profile_command(&id, &target) {
                 util::run(&target, &args, admin);
             } else {

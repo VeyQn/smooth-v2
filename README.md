@@ -27,9 +27,15 @@ Trial mode leaves the Windows taskbar and keyboard shortcuts in place and skips 
 
 Click an app to bring it forward. Clicking its icon again cycles its windows, or minimizes it if it has only one. Hover to pick a specific window. Tap **Alt+Tab** to switch immediately or hold Alt to see the picker. Under **Settings → Bar**, choose the screen edge, which apps to show on each screen and when the bar hides.
 
+### Startup and Task Manager
+
+Each settings folder runs one bar. Opening the shortcut again brings up settings. In a normal session, Task Manager also shows **Desktop Bar Recovery** (`desktop-bar-recovery.exe`). This small local helper waits for the bar to exit so Windows can get its taskbar back after a crash. The main executable includes the helper and verifies its contents before starting it.
+
 ### Fullscreen apps
 
 Desktop Bar releases the screen edge for fullscreen games and videos, including borderless games that open below the top bar. The bar returns when you switch back to a normal window. Other displays keep their own bars. Regular maximized windows still respect **Keep space for the bar**.
+
+With that setting enabled and auto-hide off, Desktop Bar checks the reserved space before launching an app. Windows uses that space to position maximized windows. If a new maximized window with a standard frame still uses the previous full monitor area, the bar adjusts its top edge once. Apps that draw their own splash screens or set their own initial bounds can still overlap the bar briefly.
 
 ### Profiles and window previews
 
@@ -95,6 +101,7 @@ Selecting **AI limits → Claude Code** replaces the Claude Code status line wit
 | --- | --- |
 | `config.toml`, `todos.json`, `events.json` | Preferences, pinned apps, to-dos and local calendar entries |
 | `taskbar.txt`, `timer.json` | Temporary taskbar and timer recovery state |
+| `Recovery/` | Verified local copy of the taskbar recovery helper |
 | `stash.dat`, `stash/` | Encrypted clipboard pins and pinned images |
 | `stash-exports/` | Temporary PNGs for opening, editing, revealing or dragging images |
 | `screen.json` | Optional daily per-app time |

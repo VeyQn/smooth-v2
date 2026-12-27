@@ -6,7 +6,7 @@ use crate::util::data_dir;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -248,30 +248,87 @@ pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    monitor: isize,
+    top: bool,
+    rc: RECT,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripAction {
+    Register,
+    Move,
+    Pending,
+    Ready,
+}
+
+impl Placement {
+    fn new(m: &crate::util::Monitor, top: bool, height: i32) -> Self {
+        Self { monitor: m.id, top, rc: strip_rect(m, top, height) }
+    }
+
+    fn action(self, previous: Option<Self>, pending: bool, uncovered: impl FnOnce() -> bool) -> StripAction {
+        match previous {
+            None => StripAction::Register,
+            Some(old) if old != self => StripAction::Move,
+            Some(_) if pending => StripAction::Pending,
+            Some(_) if uncovered() => StripAction::Register,
+            Some(_) => StripAction::Ready,
+        }
+    }
+}
+
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
 pub struct Strip {
     hwnd: isize,
+    message: u32,
+    placement: Option<Placement>,
+    pending: Arc<AtomicBool>,
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
-        ask(move || {
-            let mut d = data(crate::util::hwnd(hwnd));
-            d.uCallbackMessage = message;
-            unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
-        });
-        Strip { hwnd }
+        Strip { hwnd, message, placement: None, pending: Arc::new(AtomicBool::new(false)) }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let rc = strip_rect(m, top, height);
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
-        let hwnd = self.hwnd;
+    /// Re-announcing the same position makes Explorer lay out other apps again.
+    /// Only do that if a work-area check explicitly requests a repair.
+    pub fn set(&mut self, m: &crate::util::Monitor, top: bool, height: i32) -> bool {
+        matches!(self.request(Placement::new(m, top, height), || false), StripAction::Register | StripAction::Move)
+    }
+
+    /// True if a launch should wait briefly for Explorer. An existing request
+    /// can still be running when a position-change notification arrives.
+    pub fn ensure(&mut self, m: &crate::util::Monitor, top: bool, height: i32) -> bool {
+        let uncovered = || work_area(m.id).is_some_and(|work| strip_uncovered(work, m, top, height));
+        self.request(Placement::new(m, top, height), uncovered) != StripAction::Ready
+    }
+
+    fn request(&mut self, next: Placement, uncovered: impl FnOnce() -> bool) -> StripAction {
+        let action = next.action(self.placement, self.pending.load(SeqCst), uncovered);
+        if matches!(action, StripAction::Pending | StripAction::Ready) {
+            return action;
+        }
+        let (hwnd, message) = (self.hwnd, self.message);
+        self.placement = Some(next);
+        // A completed older request must never clear a newer pending one.
+        self.pending = Arc::new(AtomicBool::new(true));
+        let pending = self.pending.clone();
         ask(move || {
+            // Explorer may have lost the registration as well as the position.
+            // ABM_NEW for an already registered window leaves that registration alone.
+            if action == StripAction::Register {
+                let mut d = data(crate::util::hwnd(hwnd));
+                d.uCallbackMessage = message;
+                unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
+            }
             let mut d = data(crate::util::hwnd(hwnd));
-            d.uEdge = edge;
-            d.rc = rc;
+            d.uEdge = if next.top { ABE_TOP } else { ABE_BOTTOM };
+            d.rc = next.rc;
             // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
             unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            pending.store(false, SeqCst);
         });
+        action
     }
 }
 impl Drop for Strip {
@@ -309,6 +366,25 @@ mod tests {
                 assert_eq!(IsIconic(h).as_bool(), minimized);
             }
             DestroyWindow(h).unwrap();
+        }
+    }
+
+    #[test]
+    fn repeated_reservations_wait_for_a_pending_request_and_repair_a_lost_strip_once() {
+        let m = crate::util::Monitor { id: 7, name: String::new(), x: -1920, y: 200, w: 1920, h: 1080, scale: 1.25, primary: false };
+        let top = Placement::new(&m, true, 73);
+        let ready = || strip_uncovered((-1920, 273, 0, 1280), &m, true, 73);
+        let lost = || strip_uncovered((-1920, 200, 0, 1280), &m, true, 73);
+        assert_eq!(top.action(None, false, ready), StripAction::Register);
+        // An in-flight request needs a wait, never a duplicate or a premature work-area query.
+        assert_eq!(top.action(Some(top), true, || panic!("still queued")), StripAction::Pending);
+        assert_eq!(top.action(Some(top), false, ready), StripAction::Ready);
+        assert_eq!(top.action(Some(top), false, lost), StripAction::Register);
+        assert_eq!(top.action(Some(top), true, lost), StripAction::Pending);
+        assert_eq!(top.action(Some(top), false, ready), StripAction::Ready);
+        // A change in display, edge or height must still take effect.
+        for next in [Placement::new(&m, false, 73), Placement::new(&m, true, 87), Placement { monitor: 8, ..top }] {
+            assert_eq!(next.action(Some(top), true, lost), StripAction::Move);
         }
     }
 

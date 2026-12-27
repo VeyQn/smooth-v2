@@ -364,6 +364,11 @@ impl App {
             return;
         };
         let place = place.unwrap();
+        // Let Explorer repair a dropped work area during the press. A drag
+        // or a cancelled click still never launches anything.
+        if matches!(button, Button::Left | Button::Middle) && matches!(spot.act, Act::App(_) | Act::Launch(_) | Act::NewWindow(_) | Act::Admin(_)) {
+            self.prime_launch(self.screens[n].m.id);
+        }
         // A tray right-click hands focus over on release, after the click is confirmed.
         if button != Button::Right || !matches!(spot.alt, Act::TrayMenu(_)) {
             self.resume_tray_input(h);

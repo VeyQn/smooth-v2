@@ -123,6 +123,7 @@ raise, cycle or minimize. A closed handle is discarded. A visible, activatable d
 An invisible or cloaked last-active popup must not divert the click.
 
 Start and search prefer an existing window. For a launch, `App::expect` records the current keyboard owner and visible windows.
+Checking for the work area starts on mouse-down. The launch itself waits for a confirmed click. On the new window's creation or activation, refresh the list immediately and check again after 40 ms if the handoff is still pending.
 If a new window appears or flashes while the previous owner still has focus, the shell can bring it forward. An explicit selection
 cancels the pending handoff. Windows ultimately controls which applications may take foreground focus.
 
@@ -130,16 +131,21 @@ cancels the pending handoff. Windows ultimately controls which applications may 
 
 1. `hide` writes the current state of the taskbar to `taskbar.txt`, then sets it to hide itself and hides its windows. While the file
    exists there is something to put back.
-2. The guard process waits for the main one to end, for whatever reason, and puts it back. It is started by an intermediate process that ends at once,
-   so it does not belong to the process tree of the main one and “End process tree” does not reach it.
-   If Explorer is down at that moment, the guard keeps trying for ten minutes.
+2. The build embeds a small `desktop-bar-recovery.exe`. During startup the shell checks its local copy against the embedded bytes and starts it while setting up graphics.
+   An intermediate process starts the independent waiter, then exits. The waiter uses an inherited process handle and signals readiness before the shell takes over.
+   On a clean exit it releases the main executable immediately. If the shell crashed or left a recovery file, it asks the original executable to restore Explorer.
+   Recovery yields to a replacement instance and can retry for up to ten minutes if Explorer is down.
 3. If both die, the next start (or `desktop-bar --restore`) finds the file.
 4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again.
 
-Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
-request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
+The `taskbar` worker serializes Explorer requests. The UI allows up to 300 ms for the initial handoff and up to two seconds for Explorer restoration on exit. The launch worker allows up to 80 ms for a pending repair on the requested display. A repeat launch returns as soon as the host acknowledges it. A retiring host signals the caller to retry.
 
-The bar reserves its strip as an ordinary app bar, so maximised windows end above it. A bar that hides by itself reserves nothing.
+The bar uses a Windows AppBar to keep maximised windows clear of its top or bottom edge. A bar that hides by itself reserves nothing.
+Each display tracks its last requested rectangle and any pending placement. Recheck after Explorer settles, on work-area notifications and before a launch.
+An ordinary foreground app takes precedence over a stale fullscreen entry in the window list. Keep an existing reservation for up to 120 ms if a new window
+briefly appears fullscreen. Known games and displaced borderless windows release the edge immediately.
+A launch from Start over a game can restore the requested display's reserved strip for up to 750 ms while Start has the keyboard.
+On a shell creation event, a new maximized window may still have the previous monitor bounds. Check the actual work area, window style, client size and invisible resize borders before moving its top edge. Skip owned windows, overlays, popups and fullscreen clients. Leave the bottom and z-order intact.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 

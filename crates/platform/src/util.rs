@@ -281,9 +281,19 @@ pub fn foreground(w: HWND) {
 }
 
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    com_thread(name, COINIT_MULTITHREADED, f);
+}
+/// ShellExecute can delegate a shortcut to an apartment-threaded shell extension.
+pub fn launch_thread(f: impl FnOnce() + Send + 'static) {
+    com_thread("launch", COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE, f);
+}
+fn com_thread(name: &str, model: COINIT, f: impl FnOnce() + Send + 'static) {
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let initialized = CoInitializeEx(None, model).is_ok();
         f();
+        if initialized {
+            CoUninitialize();
+        }
     });
     if let Err(e) = r {
         eprintln!("cannot start a thread: {e}");

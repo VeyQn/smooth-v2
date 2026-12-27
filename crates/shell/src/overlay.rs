@@ -195,7 +195,7 @@ pub struct Overlay {
     thumbs_for: Vec<(isize, Rect)>,
     thumb_sources: HashMap<isize, (u32, bool)>,
     strip: Option<Strip>,
-    strip_at: Option<Instant>,
+    strip_due: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -224,6 +224,13 @@ pub struct Overlay {
     kept_off: bool,
     input_hidden: bool,
     hide_at: Option<Instant>,
+}
+
+fn strip_recheck(now: Instant, due: Option<Instant>, pending: impl FnOnce() -> bool) -> Option<Instant> {
+    if due.is_some_and(|at| at > now) {
+        return due;
+    }
+    pending().then(|| now + Duration::from_millis(500))
 }
 
 impl Overlay {
@@ -267,7 +274,7 @@ impl Overlay {
             thumbs_for: vec![],
             thumb_sources: HashMap::new(),
             strip: None,
-            strip_at: None,
+            strip_due: None,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -342,27 +349,35 @@ impl Overlay {
         Ok(())
     }
 
+    /// Does this monitor currently request a strip, including one still being registered?
+    pub fn reserved(&self) -> bool {
+        self.strip.is_some()
+    }
+
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
         if !on {
-            self.strip = None;
-            self.strip_at = None;
+            self.forget_strip();
             return;
         }
         let height = (layout::STRIP * self.scale).round() as i32;
-        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
-        self.strip_at = Some(Instant::now());
+        if self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height) {
+            self.strip_due = Some(Instant::now() + Duration::from_millis(100));
+        }
     }
-    /// Re-apply the reserved strip if Explorer dropped it from this screen's work area.
-    pub fn check_strip(&mut self, st: &State) {
-        if self.strip.is_none() || self.strip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            return;
-        }
+    /// Explorer may report a change before its new work area is observable.
+    /// Preserve a deadline for that notification instead of losing the check.
+    pub fn check_strip(&mut self, st: &State) -> Option<Instant> {
+        let strip = self.strip.as_mut()?;
         let height = (layout::STRIP * self.scale).round() as i32;
-        let top = st.cfg.bar.edge == Edge::Top;
-        if desktop_bar_platform::taskbar::work_area(self.m.id).is_some_and(|w| desktop_bar_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
-            self.reserve(st, true);
-        }
+        self.strip_due = strip_recheck(Instant::now(), self.strip_due, || strip.ensure(&self.m, st.cfg.bar.edge == Edge::Top, height));
+        self.strip_due
+    }
+    /// Bypass the normal settling delay when a new app needs the correct work
+    /// area immediately. A fullscreen or auto-hidden screen has no strip.
+    pub fn ensure_strip(&mut self, st: &State) -> bool {
+        self.strip_due = None;
+        self.check_strip(st).is_some()
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
@@ -374,7 +389,7 @@ impl Overlay {
     }
     pub fn forget_strip(&mut self) {
         self.strip = None;
-        self.strip_at = None;
+        self.strip_due = None;
     }
 
     /// Bring everything on this screen in line with the state.
@@ -1105,6 +1120,21 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_notifications_keep_the_existing_deadline_until_explorer_settles() {
+        let start = Instant::now();
+        let due = start + Duration::from_millis(100);
+        let next = strip_recheck(start, Some(due), || panic!("too early"));
+        assert_eq!(next, Some(due));
+        let retry = strip_recheck(due, next, || true);
+        assert_eq!(retry, Some(due + Duration::from_millis(500)));
+        assert_eq!(strip_recheck(due, retry, || panic!("still pending")), retry);
+        assert_eq!(strip_recheck(retry.unwrap(), retry, || false), None);
+        // A new launch checks immediately, even during the settling interval.
+        assert_eq!(strip_recheck(start, None, || false), None);
+        assert!(strip_recheck(start, None, || true).is_some());
+    }
+
     #[test]
     fn transient_overlap_does_not_flicker_or_extend_the_hide_deadline() {
         let mut hide = AutoHide::default();

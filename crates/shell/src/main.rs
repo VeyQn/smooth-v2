@@ -57,7 +57,10 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    desktop_bar_core::i18n::set_language(util::system_look().language);
+    // Commands that just talk to another instance need no theme or language setup.
+    if !matches!(first, "" | "--try" | "--recover" | "--quit" | "--restore" | "--version" | "--desktop-bar-claude") {
+        desktop_bar_core::i18n::set_language(util::system_look().language);
+    }
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {
@@ -66,8 +69,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
-        "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
+        "--recover" => guard::recover(),
         "--restore" => taskbar::restore(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
@@ -90,24 +92,19 @@ fn main() {
 fn run(trial: bool) {
     let since = Instant::now();
     while !guard::alone() {
-        // The other copy may be about to end. Then this one takes its place.
-        match win::call(win::Call::Show) {
-            Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
-            _ if since.elapsed() > Duration::from_secs(5) => return,
-            _ => std::thread::sleep(Duration::from_millis(50)),
+        // A running host acknowledges the request as soon as it queues it.
+        // Only retry across the brief gap while a host starts or retires.
+        if win::call(win::Call::Show).is_some() || since.elapsed() >= Duration::from_secs(5) {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(25));
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("DESKTOP_BAR_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { trial, hands_off: var("DESKTOP_BAR_TEST").is_some(), screens };
-    if !trial {
-        // A copy that did not end properly may have left the taskbar hidden.
+    // A previous crash can leave Explorer hidden.
+    if !trial && taskbar::hidden() {
         taskbar::give_back(PATIENCE);
-        if let Err(e) = guard::start() {
-            // Leave Explorer in place if there is no recovery process.
-            install::failed(&e);
-            std::process::exit(1);
-        }
     }
     match std::panic::catch_unwind(|| app::start(how)) {
         Ok(Ok(())) => {}
