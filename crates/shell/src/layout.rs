@@ -218,14 +218,15 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
     let row = band(st);
-    let bottom = ctx.h - row.inset - row.pill;
-    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(row.inset + row.pill - 3.0) + gap };
+    let extent = row.inset + bar::pill_height(st);
+    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(ctx.h - extent + 3.0) - gap - s.1 } else { from.bottom().max(extent - 3.0) + gap };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    let strip = band(st).strip;
+    let row = band(st);
+    let strip = row.strip.max(row.inset + bar::pill_height(st));
     if if bottom { y > ctx.h - strip } else { y < strip } {
         return above(st, ctx, rect(x, if bottom { ctx.h - strip } else { strip }, 0.0, 0.0), s, 4.0);
     }

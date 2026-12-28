@@ -85,6 +85,23 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
+        if has("badges") {
+            st.cfg.home.notifications = true;
+            st.notes_ready = true;
+            let mut fresh = Vec::new();
+            for (i, amount) in [(1, 3), (4, 24), (5, 108), (49, 2)] {
+                let Some(t) = st.tasks.get(i) else { continue };
+                for _ in 0..amount {
+                    let mut note = st.notes[0].clone();
+                    note.id = st.notes.len() as u32 + 1;
+                    note.aumid = t.id.clone();
+                    fresh.push(note.id);
+                    st.notes.push(note);
+                }
+            }
+            st.new_badges(&fresh);
+            st.refresh_badges();
+        }
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
@@ -115,6 +132,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         st.found = Default::default();
     }
     Some(vec![match name {
+        "badges" => What::Island(Island::Apps),
         "bar" => {
             // Show the shipped arrangement and privacy defaults.
             st.cfg.bar = Default::default();
@@ -564,7 +582,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| s.paint(p, &st.pal, p.area()))?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -612,7 +630,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         for s in &out.sprites {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+            s.paint(p, &st.pal, s.r);
         }
         if let Some((r, c)) = out.wave {
             for (i, level) in [0.54, 0.88, 0.64, 0.96, 0.43, 0.63, 0.26].into_iter().enumerate() {

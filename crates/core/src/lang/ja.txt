@@ -22,6 +22,7 @@
 @add_seconds = 秒, 秒間
 @add_timer = タイマー
 window|windows = {} 個のウィンドウ
+notification|notifications = 通知 {} 件
 day|days = {} 日
 Windows did not allow it = Windowsに拒否されました
 Copied = コピーしました
@@ -548,6 +549,9 @@ Recently deleted = 最近削除した項目
 Working… = 処理中…
 Compact dock = コンパクトなドック
 Smaller icons and closer spacing = アイコンを小さくして間隔を詰めます
+Needs attention = 要確認
+App badges = アプリのバッジ
+Show unread counts and attention dots on app icons = アプリアイコンに未読件数と通知ドットを表示
 App folders = アプリフォルダー
 Group pinned apps into folders = ピン留めしたアプリをフォルダーにまとめます
 Windows taskbar pins = Windows のタスクバーのピン留め

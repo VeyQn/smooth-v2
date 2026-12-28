@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::overlay::Slot;
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -31,6 +31,7 @@ impl App {
         if at.slot == Slot::Menu {
             self.close_menu();
         }
+        let bar_button = || matches!(at.slot, Slot::Bar(_)) && self.screen(at.monitor).and_then(|s| s.surface(at.slot)).is_some_and(|s| matches!(s.what, What::Island(_)));
         match a {
             Act::None | Act::Slide(_) => {}
             // An action queued before a privacy setting changed must respect the new setting.
@@ -47,15 +48,15 @@ impl App {
             Act::NotesClear | Act::NotesOpen if !self.st.cfg.home.notifications => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, at.monitor, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| p.monitor != at.monitor || p.expanded(&self.st) != Some(i))) {
                     self.close(false);
                 }
-                self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
+                self.open_menu(What::Menu(m), at.monitor, at.slot, at.x, at.y)
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = (matches!(w, What::Windows(_)) || matches!(at.slot, Slot::Bar(_)) && panel_owner(&w).is_some()).then_some(at.from);
+                let from = (matches!(w, What::Windows(_)) || bar_button()).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
@@ -63,7 +64,7 @@ impl App {
                     self.close(true)
                 } else {
                     // A hidden owner falls back to a popover at the actual button.
-                    let from = (matches!(at.slot, Slot::Bar(_)) && (panel_owner(&w).is_some() || matches!(w, What::Widget(_)))).then_some(at.from);
+                    let from = bar_button().then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }

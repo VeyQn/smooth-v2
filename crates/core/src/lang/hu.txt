@@ -20,6 +20,7 @@
 @add_seconds = mp, másodperc
 @add_timer = időzítő
 window|windows = ablak
+notification|notifications = értesítés
 day|days = nap
 Windows did not allow it = A Windows nem engedélyezte
 Copied = Másolva
@@ -546,6 +547,9 @@ Recently deleted = Nemrég törölt elemek
 Working… = Folyamatban…
 Compact dock = Kompakt dokk
 Smaller icons and closer spacing = Kisebb ikonok kevesebb térközzel
+Needs attention = Figyelmet igényel
+App badges = Alkalmazásjelvények
+Show unread counts and attention dots on app icons = Olvasatlan üzenetek száma és értesítési pontok az alkalmazásikonokon
 App folders = Alkalmazásmappák
 Group pinned apps into folders = Rögzített alkalmazások csoportosítása mappákba
 Windows taskbar pins = Windows-tálcán rögzített elemek

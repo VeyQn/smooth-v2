@@ -22,6 +22,7 @@
 @add_seconds = 秒, 秒鐘
 @add_timer = 計時, 倒數, 計時器, 定時
 window|windows = {} 個視窗
+notification|notifications = {} 則通知
 day|days = {} 天
 Windows did not allow it = Windows 不允許這項操作
 Copied = 已複製
@@ -548,6 +549,9 @@ Recently deleted = 最近刪除
 Working… = 處理中…
 Compact dock = 精簡 Dock
 Smaller icons and closer spacing = 縮小圖示並縮短間距
+Needs attention = 需要注意
+App badges = 應用程式徽章
+Show unread counts and attention dots on app icons = 在應用程式圖示上顯示未讀數和通知圓點
 App folders = 應用程式資料夾
 Group pinned apps into folders = 將已釘選的應用程式分組放入資料夾
 Windows taskbar pins = Windows 工作列釘選項目

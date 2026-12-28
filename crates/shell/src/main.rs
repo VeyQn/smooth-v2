@@ -2,6 +2,7 @@
 mod acts;
 mod alignment;
 mod app;
+mod badges;
 mod bin;
 mod clips;
 mod dock;
@@ -30,6 +31,7 @@ mod switch_order;
 mod take;
 mod ui;
 mod uia;
+mod unread;
 mod update;
 mod views;
 mod win;

@@ -439,6 +439,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             notification_access(l);
+            l.toggle(tr("App badges"), tr("Show unread counts and attention dots on app icons"), cfg.alerts.badges, |c| c.alerts.badges ^= true);
             if cfg.home.notifications {
                 if cfg.alerts.in_pill {
                     l.toggle(tr("Pop-ups only on Desktop Bar"), tr("Temporarily hide Windows app banners. History and system alerts stay on."), cfg.alerts.bar_only, |c| c.alerts.bar_only ^= true);

@@ -22,6 +22,7 @@
 @add_seconds = sn, saniye
 @add_timer = zamanlayıcı, zamanlayici, sayaç
 window|windows = pencere
+notification|notifications = bildirim
 day|days = gün
 Windows did not allow it = Windows buna izin vermedi
 Copied = Kopyalandı
@@ -548,6 +549,9 @@ Recently deleted = Son silinenler
 Working… = İşleniyor…
 Compact dock = Kompakt çubuk
 Smaller icons and closer spacing = Daha küçük simgeler ve daha dar aralıklar
+Needs attention = Dikkat gerekiyor
+App badges = Uygulama rozetleri
+Show unread counts and attention dots on app icons = Uygulama simgelerinde okunmamış ileti sayısını ve bildirim noktalarını göster
 App folders = Uygulama klasörleri
 Group pinned apps into folders = Sabitlenen uygulamaları klasörlerde grupla
 Windows taskbar pins = Windows görev çubuğuna sabitlenenler

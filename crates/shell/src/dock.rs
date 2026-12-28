@@ -157,7 +157,15 @@ impl App {
             self.close(true);
             return;
         }
-        let from = if at.slot == Slot::Bar(Island::Apps) { Some(at.from) } else { same.map(|p| p.from) };
+        let from = if at.slot == Slot::Bar(Island::Apps) {
+            Some(at.from)
+        } else if let Some(open) = same {
+            // Back, search and an in-grid folder all belong to this same menu.
+            Some(open.from)
+        } else {
+            // Win+number acts on the main monitor, even if the pointer is elsewhere.
+            self.screen(at.monitor).and_then(|s| s.button(Some(Island::Apps), &widget, &page))
+        };
         self.open(widget, Some(at.monitor), from);
         self.close_dock();
         if let Page::Edit(Some(name)) = &page {

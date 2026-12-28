@@ -19,6 +19,7 @@
 @add_seconds = с, сек, секунда, секунды, секунд
 @add_timer = таймер
 window|windows = окно|окна|окон
+notification|notifications = уведомление|уведомления|уведомлений
 day|days = день|дня|дней
 Windows did not allow it = Windows не разрешила это действие
 Copied = Скопировано
@@ -545,6 +546,9 @@ Recently deleted = Недавно удалённые
 Working… = Выполняется…
 Compact dock = Компактная панель
 Smaller icons and closer spacing = Меньше значки и расстояние между ними
+Needs attention = Требует внимания
+App badges = Метки приложений
+Show unread counts and attention dots on app icons = Показывать число непрочитанных сообщений и точки на значках приложений
 App folders = Папки приложений
 Group pinned apps into folders = Группировать закреплённые приложения в папки
 Windows taskbar pins = Закреплено на панели задач Windows

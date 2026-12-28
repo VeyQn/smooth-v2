@@ -666,7 +666,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
     f.add(slot, |ui, r| {
         let mark = if st.cfg.general.size == Size::Veyqn { icon / 0.78 } else { icon };
-        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark).offset(0.0, -1.0), draw: Drawn::Mark, magnify: true });
+        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark).offset(0.0, -1.0), draw: Drawn::Mark, badge: Badge::None, magnify: true });
         let s = ui.spot(r, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
@@ -677,6 +677,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         f.add(slot, |ui, r| {
             let on = item.any(|t| t.windows.contains(&st.active));
             let alert = item.any(|t| st.alert(t));
+            let badge = st.badge(item);
             let left = index == visible.start && index != 0;
             let right = index + 1 == visible.end && visible.end < items.len();
             let opacity = if !on && (left || right) { 0.78 } else { 1.0 };
@@ -684,9 +685,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 Item::App(t) => {
                     let name = st.app_name(&t.id);
                     let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
-                    let s = ui.spot(r, &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+                    let label = badge.label(&name);
+                    let s = ui.spot(r, &format!("{label}{open}"), 11.0, Act::App(t.id.clone()));
                     s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-                    s.tip = Some(name.clone());
+                    s.tip = Some(label);
                     if !plan.locked {
                         s.drag = Some(t.id.clone());
                     }
@@ -700,9 +702,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 }
                 Item::Group(name, members) => {
                     let key = format!("dock-folder:{name}");
-                    let s = ui.spot(r, name, 11.0, crate::dock::Page::Folder(name.to_string()).action());
+                    let label = badge.label(name);
+                    let s = ui.spot(r, &label, 11.0, crate::dock::Page::Folder(name.to_string()).action());
                     s.alt = crate::dock::Page::Edit(Some(name.to_string())).action();
-                    s.tip = Some(name.to_string());
+                    s.tip = Some(label);
                     s.pic = Some(key.clone());
                     (key, super::dock::folder_icon(st, members.iter().copied(), opacity), members.iter().map(|t| t.windows.len()).sum())
                 }
@@ -717,7 +720,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     ui.p.fill_gradient(rect(x, r.y + 5.0, 9.0, r.h - 10.0), 2.0, &stops, true);
                 }
             }
-            ui.out.sprites.push(Sprite { key: key.clone(), r: r.center(icon, icon).offset(0.0, -1.0), draw, magnify: true });
+            ui.out.sprites.push(Sprite { key: key.clone(), r: r.center(icon, icon).offset(0.0, -1.0).inset(-ICON_PAD, -ICON_PAD), draw, badge, magnify: true });
             if windows > 0 {
                 let w = if on {
                     16.0
@@ -733,15 +736,18 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), badge: Badge::None, magnify: false });
             }
         });
     }
     if overflow {
         f.add(slot, |ui, r| {
-            let alert = items[..visible.start].iter().chain(&items[visible.end..]).any(|item| item.any(|t| st.alert(t)));
+            let hidden = items[..visible.start].iter().chain(&items[visible.end..]);
+            let alert = hidden.clone().any(|item| item.any(|t| st.alert(t)));
+            let badge = hidden.fold(Badge::None, |b, item| b.combine(st.badge(item)));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(r, tr("More apps"), 11.0, crate::dock::Page::All.action()).tip = Some(tr("Show all apps").into());
+            draw_badge(ui.p, &c, badge, r.center(20.0, 20.0));
+            ui.spot(r, &badge.label(tr("More apps")), 11.0, crate::dock::Page::All.action()).tip = Some(badge.label(tr("Show all apps")));
         });
     }
     f.gap(5.0);

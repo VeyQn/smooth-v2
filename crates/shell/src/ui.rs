@@ -1,5 +1,6 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
+pub use crate::badges::Badge;
 use crate::state::*;
 use desktop_bar_compose::{Align, Bitmap, Painter, TextStyle};
 use desktop_bar_core::color::{Color, Palette};
@@ -129,6 +130,7 @@ pub struct Sprite {
     pub key: String,
     pub r: Rect,
     pub draw: Drawn,
+    pub badge: Badge,
     /// Grows when the pointer comes near.
     pub magnify: bool,
 }
@@ -399,6 +401,56 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.fill(r, r.h * 0.26, c.track);
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
+}
+
+// Leave the same transparent margin around every app, including unbadged
+// ones. A count changing must never move the icon or its magnification pivot.
+pub const ICON_PAD: f32 = 6.0;
+impl Sprite {
+    pub fn padding(&self) -> f32 {
+        match self.draw {
+            Drawn::Mark | Drawn::Dot(_) => 0.0,
+            _ => ICON_PAD,
+        }
+    }
+    pub fn paint(&self, p: &Painter, c: &Palette, r: Rect) {
+        let icon = r.inset(self.padding(), self.padding());
+        draw_sprite(p, c, &self.draw, icon);
+        draw_badge(p, c, self.badge, icon);
+    }
+}
+
+pub fn draw_badge(p: &Painter, c: &Palette, badge: Badge, icon: Rect) {
+    if badge == Badge::None {
+        return;
+    }
+    let ring = 1.25;
+    let red = desktop_bar_core::color::rgb(0xe52342);
+    let text = match badge {
+        Badge::Count(n) if n > 99 => "99+".to_owned(),
+        Badge::Count(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let h = (icon.h * 0.54).clamp(13.0, 16.0);
+    let font = h * if text.len() > 2 { 0.66 } else { 0.72 };
+    let width = (p.measure(&text, font, 700) + 5.0).ceil().max(h);
+    // Keep the icon recognizable on the very smallest compact layouts.
+    // The tooltip and accessibility label always include the exact total.
+    let dot = text.is_empty() || width > icon.w + 3.0;
+    let (w, h) = if dot {
+        let d = (icon.h * 0.34).clamp(7.5, 10.0);
+        (d, d)
+    } else {
+        (width, h)
+    };
+    let x = icon.right() + (w * 0.4).min(ICON_PAD - ring);
+    let y = icon.y - (h * 0.4).min(ICON_PAD - ring).min((16.5 - icon.h * 0.5).max(1.0));
+    let r = rect(x - w, y, w, h);
+    p.fill(r.inset(-ring, -ring), h * 0.5 + ring, c.solid);
+    p.fill(r, h * 0.5, red);
+    if !dot {
+        p.text(&text, r.offset(0.0, -0.45), Ui::style(font, 700, Color::WHITE, Align::Center));
+    }
 }
 
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {

@@ -49,9 +49,15 @@ Click the bin for recent items, restore an item or open the full Windows Recycle
 
 ### Quick settings and notifications
 
+With **Floating panels** enabled, Quick settings unfolds from the top or bottom edge on Windows 10 and 11. The bar stays in place. Sound, Wi-Fi and other subpages keep the original button as their anchor. Turning off animation effects in Windows makes panels appear immediately.
+
 Click the network or volume icons. The microphone tile toggles mute. Its arrow opens input device and volume controls. Power settings are available from the gauge in the footer. The keyboard indicator shows the active input language. Use **Win + Space** to change it.
 
 In **Settings → Notifications**, enable **Notifications** to show **Notification history** in Quick settings. You can also click the clock and select **Notifications**, or press **Win + N** with Windows key integration on. The Connected status means the Windows listener has successfully read the list. This is the current Windows history. Dismissing or clearing entries here also removes them from Windows.
+
+**App badges** puts a red number on the top-right corner of an app icon. A red dot means the app requested attention without reporting a total. Hover for the full count when the badge reads **99+** or the icon is too small for a number. Folders and More apps combine counts for their contents. Turn badges off in **Settings → Notifications → App badges**.
+
+Desktop Bar uses explicit unread totals from supported messaging apps’ window titles and tray tips. When no total is available and **Notifications** or **Show in the pill** is enabled, it counts new Windows notifications received this session. Visiting the app clears that local count and leaves Windows history intact. Dismissing a notification also removes it from the count. Older history, muted senders and repeated flashes do not add to it. The notification count can differ from the number of unread messages. Apps that expose only a private overlay may show no badge. Badges use existing local signals and do not request notification access or save message content.
 
 To keep ordinary app pop-ups on the bar, enable **Show in the pill** and **Pop-ups only on Desktop Bar**. Leave Windows notifications enabled. Desktop Bar temporarily switches off eligible senders’ Windows banners and restores their previous preferences when you turn the option off, lose notification access or quit. Windows keeps history. System alerts, priority senders, a newly registered sender’s first alert and pop-ups drawn directly by other apps may still appear. Trial mode leaves Windows banner preferences alone.
 

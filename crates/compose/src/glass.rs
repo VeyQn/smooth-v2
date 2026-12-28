@@ -4,7 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use desktop_bar_motion::{Animated, Spring};
+use desktop_bar_motion::{Animated, Motion, Spring};
 use desktop_bar_shapes::color::{Color, Palette};
 use desktop_bar_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -84,6 +84,17 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
 pub struct Shape {
     pub rect: Rect,
     pub radius: f32,
+}
+
+/// Keep the edge nearest the bar fixed while the clip reveals the page.
+/// The geometry expression already limits the radius to half the height.
+fn folded(mut target: Shape, ay: f32, scale: f32, motion: Motion) -> Shape {
+    if !motion.reduced {
+        let height = (40.0 * scale).round().max(1.0).min(target.rect.h);
+        target.rect.y += (target.rect.h - height) * ay;
+        target.rect.h = height;
+    }
+    target
 }
 
 pub struct Glass {
@@ -365,6 +376,25 @@ impl Glass {
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
     }
+    /// Reveal a newly painted floating panel without moving or scaling its
+    /// pinned contents. Prepare the clip and opacity while still invisible.
+    pub fn unfold(&self, scale: f32, motion: Motion) -> Result<()> {
+        let target = self.target();
+        let ay = self.anchor().1;
+        // The closing zoom must also stay on this edge, even on a quick dismissal.
+        self.root.SetCenterPoint(Vector3 { X: target.rect.cx(), Y: target.rect.y + target.rect.h * ay, Z: 0.0 })?;
+        let start = folded(target, ay, scale, motion);
+        self.move_to(start, None)?;
+        if start == target {
+            return self.show();
+        }
+        self.move_to(target, motion.panel())?;
+        fade(&self.root, Some(0.0), 1.0, motion.content_in(), Duration::ZERO)?;
+        self.root.SetIsVisible(true)?;
+        self.visible.set(true);
+        self.fade_until.set(None);
+        Ok(())
+    }
     /// Fade and scale in from the point nearest its owner.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
         self.show()?;
@@ -494,4 +524,46 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfolding_keeps_the_full_width_and_the_near_edge_fixed() {
+        let target = Shape { rect: rect(8.0, 64.0, 384.0, 500.0), radius: 22.0 };
+        for (scale, height) in [(0.75, 30.0), (1.0, 40.0), (1.25, 50.0), (1.5, 60.0), (2.0, 80.0)] {
+            for ay in [0.0, 1.0] {
+                let start = folded(target, ay, scale, Motion::default());
+                assert_eq!(start.rect.h, height);
+                assert_eq!((start.rect.x, start.rect.w), (target.rect.x, target.rect.w));
+                if ay == 0.0 {
+                    assert_eq!(start.rect.y, target.rect.y);
+                } else {
+                    assert_eq!(start.rect.bottom(), target.rect.bottom());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folding_never_enlarges_a_small_panel_or_collapses_a_pixel() {
+        for ay in [0.0, 1.0] {
+            for h in [1.0, 18.0, 40.0, 60.0] {
+                let target = Shape { rect: rect(24.0, 8.0, 320.0, h), radius: 20.0 };
+                assert_eq!(folded(target, ay, 1.5, Motion::default()), target);
+                assert_eq!(folded(target, ay, 0.001, Motion::default()).rect.h, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_starts_with_the_whole_panel() {
+        let target = Shape { rect: rect(1400.0, 320.0, 480.0, 640.0), radius: 27.0 };
+        let reduced = Motion { reduced: true, ..Default::default() };
+        for ay in [0.0, 1.0] {
+            assert_eq!(folded(target, ay, 1.25, reduced), target);
+        }
+    }
 }

@@ -1,5 +1,15 @@
 # Changes
 
+## 0.10.9
+
+Modified on 2026-12-28 from version 0.10.8.
+
+- Keep popovers on the display and button that opened them as the row changes. Keep folder context menus at the click, even for apps with an icon beside Start.
+- Reveal floating Quick settings from the configured edge on Windows 10 and 11. Keep subpages anchored and follow the Windows animation setting.
+- Show red counts on the top-right of app icons and dots for attention requests without a count. Include folders and the overflow menu. Enable or disable App badges under Notifications.
+- Prefer explicit unread totals from supported chat apps. Otherwise count distinct new Windows notifications until dismissed or until you visit the app. Keep Windows history intact.
+- Keep counts local to the current session. Skip ambiguous shared app identities and avoid counting a repeated flash as a new message.
+
 ## 0.10.8
 
 Modified on 2026-12-28 from version 0.10.7.

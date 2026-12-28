@@ -1,7 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use desktop_bar_compose::glass::{fade, go, scale, zoom};
 use desktop_bar_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -483,7 +483,7 @@ impl Page {
                     d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
                 }
                 _ => {
-                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
+                    let changed = live.sprite.draw != s.draw || live.sprite.badge != s.badge || live.sprite.r.w != s.r.w;
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
@@ -496,22 +496,24 @@ impl Page {
                         let more = if s.magnify { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
                             let a = p.area();
-                            draw_sprite(p, &cx.st.pal, &s.draw, a)
+                            s.paint(p, &cx.st.pal, a)
                         })?;
                         l.stretch()?;
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
-                    if fresh {
-                        // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
-                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
-                    }
-                    if fresh && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
-                        if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                    if fresh || live.sprite.r.w != s.r.w {
+                        // The transparent margin leaves the icon's pivot in place.
+                        let pad = s.padding() * k;
+                        let ground = pad + self.ground(cx, r.h - 2.0 * pad);
+                        let pivot = Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 };
+                        l.visual.SetCenterPoint(if s.draw == Drawn::Mark { Vector3 { Y: r.h / 2.0, ..pivot } } else { pivot })?;
+                        if s.magnify {
+                            holder.SetCenterPoint(pivot)?;
                         }
+                    }
+                    if fresh && s.magnify && cx.st.cfg.bar.magnify && !cx.motion.reduced {
+                        cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
                     }
                     if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;

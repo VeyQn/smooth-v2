@@ -226,9 +226,14 @@ pub fn body(ui: &mut Ui) {
                     (name.to_string(), Page::Folder(name.to_string()).action(), Page::Edit(Some(name.to_string())).action())
                 }
             };
-            let s = ui.spot(r, &name, 14.0, action);
+            let badge = st.badge(entry);
+            if ui.p.sees(icon) {
+                crate::ui::draw_badge(ui.p, &c, badge, icon);
+            }
+            let label = badge.label(&name);
+            let s = ui.spot(r, &label, 14.0, action);
             s.alt = alt;
-            s.tip = Some(name.clone());
+            s.tip = Some(label);
             let caption = rect(r.x, r.bottom() - 23.0, r.w, 18.0);
             let size = if ui.p.measure(&name, 11.5, 400) > caption.w { 10.5 } else { 11.5 };
             ui.center(&name, caption, size, 400, c.text);

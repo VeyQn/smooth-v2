@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Icon {
     pub hwnd: isize,
+    pub pid: u32,
     pub uid: u32,
     guid: u128,
     /// Window handles, list positions and tooltips can all change during a session.
@@ -183,6 +184,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             // A program that names its icon by GUID may leave its window out of later requests.
             // Keep the one we know, or the icon is taken for dead and removed.
             if r.hwnd != 0 {
+                if o.hwnd != r.hwnd || at.is_none() {
+                    o.pid = window_pid(r.hwnd);
+                }
                 (o.hwnd, o.uid) = (r.hwnd, r.uid);
             }
             if r.flags & NIF_MESSAGE.0 != 0 {

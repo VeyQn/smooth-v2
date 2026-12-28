@@ -23,6 +23,7 @@
 @add_seconds = s, giây
 @add_timer = hẹn giờ, đếm ngược
 window|windows = cửa sổ
+notification|notifications = thông báo
 day|days = ngày
 Windows did not allow it = Windows không cho phép
 Copied = Đã sao chép
@@ -549,6 +550,9 @@ Recently deleted = Đã xóa gần đây
 Working… = Đang xử lý…
 Compact dock = Thanh ứng dụng gọn
 Smaller icons and closer spacing = Biểu tượng nhỏ và gần nhau hơn
+Needs attention = Cần chú ý
+App badges = Huy hiệu ứng dụng
+Show unread counts and attention dots on app icons = Hiện số tin chưa đọc và chấm thông báo trên biểu tượng ứng dụng
 App folders = Thư mục ứng dụng
 Group pinned apps into folders = Nhóm các ứng dụng đã ghim vào thư mục
 Windows taskbar pins = Đã ghim trên thanh tác vụ Windows

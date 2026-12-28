@@ -20,6 +20,7 @@
 @add_seconds = s, sek, sekunda, sekundy, sekund
 @add_timer = časovač, casovac, minutka
 window|windows = okno|okna|oken
+notification|notifications = oznámení|oznámení|oznámení
 day|days = den|dny|dní
 Windows did not allow it = Windows to nepovolil
 Copied = Zkopírováno
@@ -546,6 +547,9 @@ Recently deleted = Nedávno odstraněné
 Working… = Zpracovávání…
 Compact dock = Kompaktní lišta
 Smaller icons and closer spacing = Menší ikony a menší mezery
+Needs attention = Vyžaduje pozornost
+App badges = Odznaky aplikací
+Show unread counts and attention dots on app icons = Zobrazit počet nepřečtených zpráv a tečky na ikonách aplikací
 App folders = Složky aplikací
 Group pinned apps into folders = Uspořádejte připnuté aplikace do složek
 Windows taskbar pins = Připnuté na hlavním panelu Windows

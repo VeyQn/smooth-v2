@@ -19,6 +19,7 @@
 @add_seconds = sek, sekund, sekunda, sekundę, sekundy
 @add_timer = minutnik
 window|windows = okno|okna|okien
+notification|notifications = powiadomienie|powiadomienia|powiadomień
 day|days = dzień|dni|dni
 Windows did not allow it = Windows na to nie pozwolił
 Copied = Skopiowano
@@ -545,6 +546,9 @@ Recently deleted = Ostatnio usunięte
 Working… = Przetwarzanie…
 Compact dock = Kompaktowy dok
 Smaller icons and closer spacing = Mniejsze ikony i odstępy
+Needs attention = Wymaga uwagi
+App badges = Plakietki aplikacji
+Show unread counts and attention dots on app icons = Pokazuj liczbę nieprzeczytanych wiadomości i kropki na ikonach aplikacji
 App folders = Foldery aplikacji
 Group pinned apps into folders = Grupuj przypięte aplikacje w folderach
 Windows taskbar pins = Przypięte na pasku zadań Windows

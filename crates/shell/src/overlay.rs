@@ -30,13 +30,47 @@ pub struct Panel {
     pub monitor: isize,
     /// What it belongs to: an island, a button, the point of a click.
     pub from: Rect,
+    /// The actual bar surface that was clicked. None for keyboard or panel actions.
+    pub source: Option<Island>,
+}
+
+// A button can move after another panel closes, a dock is scrolled, or
+// widgets collapse. Resolve actions in the painted row of this display only.
+fn opens(act: &Act, what: &What, dock: &crate::dock::Page) -> bool {
+    match (act, what) {
+        (Act::Toggle(What::Quick(Quick::Main)) | Act::Open(What::Quick(Quick::Main)), What::Quick(_)) => true,
+        (Act::Toggle(target) | Act::Open(target), _) => target == what,
+        (Act::App(id), What::Windows(app)) => id == app,
+        (Act::Dock(crate::dock::Action::Show(page)), What::Widget(Island::Apps)) => page == dock,
+        _ => false,
+    }
+}
+
+fn button_in<'a>(row: Rect, buttons: impl Iterator<Item = (&'a Act, Rect)>, what: &What, dock: &crate::dock::Page) -> Option<Rect> {
+    buttons.filter(|(act, _)| opens(act, what, dock)).map(|(_, r)| r.offset(row.x, row.y)).next()
 }
 
 impl Panel {
+    pub fn continues(&self, monitor: isize, next: &What) -> bool {
+        self.monitor == monitor && matches!((&self.what, next), (What::Quick(_), What::Quick(_)))
+    }
+    pub fn expanded(&self, st: &State) -> Option<Island> {
+        // A clock can open Home, or a tray button can open Quick settings.
+        // Expanding the default owner would move the menu away from that button.
+        let owner = grows_from(st, self.monitor, &self.what)?;
+        match (&self.what, self.source) {
+            (What::Home | What::Quick(_), Some(i)) if i != owner => None,
+            _ => Some(owner),
+        }
+    }
+
     /// Closing an expanded Start or Quick panel moves the row of apps. Use the
     /// icon's new position, unless the click is still over that app or it is
     /// in the overflow panel and has no button in the row.
     fn follow_app<'a>(&mut self, row: Rect, buttons: impl Iterator<Item = (&'a Act, Rect)>) {
+        if self.source != Some(Island::Apps) {
+            return;
+        }
         let What::Menu(Menu::App(id)) = &self.what else { return };
         for (act, r) in buttons {
             if matches!(act, Act::App(app) if app == id) {
@@ -449,8 +483,8 @@ impl Overlay {
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
-        let (panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, p.monitor, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let (mut panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        let grown = panel.as_ref().and_then(|p| Some((p.expanded(st)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
@@ -531,6 +565,16 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
+        if let Some(p) = panel.as_mut().filter(|_| grown.is_none()) {
+            // Use the new coordinates, after the expanded panel has returned
+            // to its normal width. A grouped widget has its own button.
+            // A folder opened inside More apps keeps the original grid anchor.
+            if !matches!(p.what, What::Widget(Island::Apps)) && (p.source.is_some() || matches!(p.what, What::Widget(_))) {
+                if let Some(button) = self.button(p.source, &p.what, &st.dock.page) {
+                    p.from = button;
+                }
+            }
+        }
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         if let Some(menu) = &mut menu {
             if let Some((_, row)) = self.bar.iter().find(|b| b.0 == Island::Apps) {
@@ -559,10 +603,15 @@ impl Overlay {
                     let r = rect_of(&p);
                     // The switcher changes its grid when filtered. Its live thumbnails live in
                     // a separate compositor tree that cannot follow a spring on this surface.
-                    let jump = p.what == What::Switcher || matches!(p.what, What::Menu(_)) && s.what != p.what;
+                    let unfold = matches!(p.what, What::Quick(_)) && !matches!(s.what, What::Quick(_));
+                    // Unrelated menus must not travel from the previous button.
+                    let jump = unfold || p.what == What::Switcher || matches!(p.what, What::Menu(_) | What::Widget(_) | What::Weather) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    if unfold {
+                        s.glass.unfold(self.scale, motion)?;
+                    }
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
@@ -574,7 +623,11 @@ impl Overlay {
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
                     let time = if p.what == What::Switcher { switcher_open(motion) } else { motion.popover() };
-                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    if matches!(p.what, What::Quick(_)) {
+                        s.glass.unfold(self.scale, motion)?;
+                    } else {
+                        s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -1067,6 +1120,14 @@ impl Overlay {
         let f = self.surface(s)?;
         Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
     }
+    pub fn button(&self, source: Option<Island>, what: &What, dock: &crate::dock::Page) -> Option<Rect> {
+        self.bar.iter().find_map(|(i, s)| {
+            if source.is_some_and(|wanted| wanted != *i) || !matches!(s.what, What::Island(_)) {
+                return None;
+            }
+            button_in(s.rect, s.page.out.spots.iter().map(|b| (&b.act, b.r)), what, dock)
+        })
+    }
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
@@ -1418,18 +1479,96 @@ mod tests {
     }
 
     #[test]
+    fn grid_menu_keeps_the_click_even_if_the_same_app_has_a_button_beside_start() {
+        let click = rect(1040.0, 412.0, 0.0, 0.0);
+        let mut menu = Panel { what: What::Menu(Menu::App("Chat".into())), monitor: 2, from: click, source: None };
+        let app = Act::App("Chat".into());
+        menu.follow_app(rect(15.0, 7.0, 820.0, 40.0), [(&app, rect(47.0, 0.0, 42.0, 40.0))].into_iter());
+        assert_eq!(menu.from, click);
+    }
+
+    #[test]
+    fn grouped_buttons_follow_their_own_position_on_either_edge_after_start_closes() {
+        use crate::dock::Page;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let disk = What::Widget(Island::Disk);
+        let ram = What::Widget(Island::Memory);
+        let a = Act::Toggle(disk.clone());
+        let b = Act::Toggle(ram.clone());
+        let buttons = [(&a, rect(0., 0., 70., 40.)), (&b, rect(70., 0., 120., 40.))];
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            for (monitor, width, x) in [(1, 1920., 340.), (2, 1536., 52.)] {
+                let ctx = Ctx { monitor, w: width, h: 1080., apps: 20 };
+                let top = if edge == Edge::Top { 10. } else { 1030. };
+                let row = rect(x, top, 190., 40.);
+                for (what, offset) in [(&disk, 35.), (&ram, 130.)] {
+                    let source = button_in(row, buttons.into_iter(), what, &Page::All).unwrap();
+                    assert_eq!(source.cx(), x + offset);
+                    let r = layout::above(&st, ctx, source, (280., 300.), 10.);
+                    assert!(r.x <= source.cx() && source.cx() < r.right());
+                    assert!(if edge == Edge::Top { r.y > row.bottom() } else { r.bottom() < row.y });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quick_navigation_preserves_the_trigger_on_the_same_monitor_only() {
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.floating_panels = false;
+        let mut p = Panel { what: What::Quick(Quick::Main), monitor: 2, from: rect(88., 10., 50., 40.), source: Some(Island::Tray) };
+        for page in [Quick::Sound, Quick::Wifi, Quick::Microphone, Quick::Main] {
+            let next = What::Quick(page);
+            assert!(p.continues(2, &next));
+            assert!(!p.continues(1, &next));
+            assert_eq!(p.expanded(&st), None);
+            p.what = next;
+        }
+        assert!(!p.continues(2, &What::Home));
+        p.source = Some(Island::Status);
+        assert_eq!(p.expanded(&st), Some(Island::Status));
+        p.what = What::Home;
+        assert_eq!(p.expanded(&st), None, "clock should not open Home on a distant media pill");
+        p.what = What::Start;
+        p.source = Some(Island::Apps);
+        let clicked = p.expanded(&st);
+        p.source = None;
+        assert_eq!(clicked, p.expanded(&st), "keep the same Start behavior on mouse and keyboard");
+        st.cfg.bar.floating_panels = true;
+        p.what = What::Quick(Quick::Main);
+        assert_eq!(p.expanded(&st), None);
+    }
+
+    #[test]
+    fn a_numbered_folder_uses_its_button_not_the_entire_app_row() {
+        use crate::dock::Page;
+        let folder = Page::Folder("Work".into());
+        let start = Act::Toggle(What::Start);
+        let more = Page::All.action();
+        let work = folder.clone().action();
+        let buttons = [(&start, rect(5., 0., 42., 40.)), (&work, rect(47., 0., 42., 40.)), (&more, rect(299., 0., 42., 40.))];
+        let row = rect(222., 10., 346., 40.);
+        let apps = What::Widget(Island::Apps);
+        assert_eq!(button_in(row, buttons.into_iter(), &apps, &folder).unwrap().cx(), 290.);
+        assert_eq!(button_in(row, buttons.into_iter(), &apps, &Page::All).unwrap().cx(), 542.);
+    }
+
+    #[test]
     fn app_menu_follows_the_icon_when_start_closes() {
         let act = Act::App("notes".into());
         let other = Act::App("files".into());
         let buttons = [(&other, rect(0.0, 0.0, 40.0, 40.0)), (&act, rect(42.0, 0.0, 40.0, 40.0))];
         let click = rect(156.0, 735.0, 0.0, 0.0);
-        let mut menu = Panel { what: What::Menu(Menu::App("notes".into())), monitor: 1, from: click };
+        let mut menu = Panel { what: What::Menu(Menu::App("notes".into())), monitor: 1, from: click, source: Some(Island::Apps) };
         menu.follow_app(rect(100.0, 720.0, 112.0, 40.0), buttons.into_iter());
         assert_eq!(menu.from, click);
         let row = rect(360.0, 720.0, 112.0, 40.0);
         menu.follow_app(row, buttons.into_iter());
         assert_eq!(menu.from, rect(422.0, 740.0, 0.0, 0.0));
-        let mut overflow = Panel { what: What::Menu(Menu::App("other".into())), monitor: 1, from: click };
+        let mut overflow = Panel { what: What::Menu(Menu::App("other".into())), monitor: 1, from: click, source: Some(Island::Apps) };
         overflow.follow_app(row, buttons.into_iter());
         assert_eq!(overflow.from, click);
     }

@@ -269,6 +269,7 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
     pub bar_only: bool,
+    pub badges: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -387,7 +388,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: false, bar_only: false, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: false, bar_only: false, badges: true, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
     }
 }
 impl Default for Games {

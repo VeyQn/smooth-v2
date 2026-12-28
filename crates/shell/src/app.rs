@@ -611,7 +611,10 @@ impl App {
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
 
-    fn refresh(&mut self, dirty: u32) {
+    fn refresh(&mut self, mut dirty: u32) {
+        if dirty & (topic::APPS | topic::NOTES | topic::TRAY) != 0 && self.st.refresh_badges() {
+            dirty |= topic::APPS;
+        }
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -1066,6 +1069,10 @@ impl App {
         }
         if code == FLASH {
             if h != self.st.active && self.st.attention.insert(h) {
+                if self.st.cfg.alerts.badges {
+                    // Some apps change their unread title at the same time as flashing.
+                    self.after(Tick::Windows, 40);
+                }
                 self.dirty |= topic::APPS;
                 if let Some(id) = self.st.owner.get(&h).cloned() {
                     self.poke(&id, Poke::Hop(LEAP));
@@ -1183,6 +1190,9 @@ impl App {
             self.screen_time();
             self.st.active = h;
             self.st.attention.remove(&h);
+            if let Some(id) = self.st.owner.get(&h) {
+                self.st.badges.acknowledge(id);
+            }
             self.dirty |= topic::APPS;
         }
         if self.st.cfg.screen_time() {
@@ -2352,18 +2362,21 @@ impl App {
             What::Start | What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
-        let from = from.or_else(|| {
-            let s = self.screen(monitor)?;
-            if crate::overlay::panel_owner(&what).is_none() {
-                return s.island(island).or_else(|| s.island(Island::Pill)).or_else(|| s.bar.first().map(|b| b.1.rect));
-            }
-            // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
-            let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))).or_else(|| s.bar.first().map(|b| &b.1));
-            let Some(bar) = bar else { return Some(rect(s.ctx.w / 2.0, 0.0, 0.0, 0.0)) };
-            let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
-            Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
-        });
+        // When a nested Quick page opens, keep the original trigger, even
+        // when the panel was launched from the tray instead of Status.
+        let prior = self.shown.panel.as_ref().filter(|p| p.continues(monitor, &what) && from.is_none());
+        let (from, source) = if let Some(previous) = prior {
+            (previous.from, previous.source)
+        } else if let Some(s) = self.screen(monitor) {
+            let source = from.and_then(|r| s.bar.iter().find(|(_, b)| matches!(b.what, What::Island(_)) && b.rect.contains(r.cx(), r.cy())).map(|(i, _)| *i));
+            let trigger = from.or_else(|| s.button(Some(island), &what, &self.st.dock.page)).or_else(|| s.button(None, &what, &self.st.dock.page)).or_else(|| s.island(island));
+            // Never pick an arbitrary first island. That can be Start on
+            // one monitor and an unrelated widget on the next.
+            let y = if self.st.cfg.bar.edge == Edge::Bottom { s.ctx.h } else { 0.0 };
+            (trigger.unwrap_or(rect(s.ctx.w / 2.0, y, 0.0, 0.0)), source)
+        } else {
+            (Rect::default(), None)
+        };
         if self.covered.contains(&monitor) {
             if let Some(screen) = self.screens.iter_mut().find(|s| s.m.id == monitor) {
                 screen.vanish(false);
@@ -2374,7 +2387,7 @@ impl App {
             self.leave_panel();
         }
         let was = std::mem::take(&mut self.soft);
-        self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
+        self.shown.panel = Some(Panel { what: what.clone(), monitor, from, source });
         self.cancel_launch_focus();
         self.shown.tip = None;
         self.st.monitor = monitor;
@@ -2407,7 +2420,8 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
-        self.shown.panel = Some(Panel { what, monitor, from });
+        let source = matches!(what, What::Windows(_)).then_some(Island::Apps);
+        self.shown.panel = Some(Panel { what, monitor, from, source });
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
@@ -2539,12 +2553,16 @@ impl App {
             self.dirty |= topic::VIEW;
         }
     }
-    pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+    pub fn open_menu(&mut self, what: What, monitor: isize, slot: Slot, x: f32, y: f32) {
         self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
-        self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
+        let source = match slot {
+            Slot::Bar(i) => Some(i),
+            _ => None,
+        };
+        self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0), source });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
@@ -2604,6 +2622,7 @@ impl App {
             notify::Event::Ready => {}
             notify::Event::All(v, new) => {
                 self.st.notes = v;
+                self.st.new_badges(&new);
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
