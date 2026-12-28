@@ -75,7 +75,7 @@ When enabled in **Edit layout**, **Show desktop** keeps its place even with long
 
 Desktop Bar releases the screen edge for fullscreen games and videos, including borderless games that open below the top bar. The bar returns when you switch back to a normal window. On Windows 11, switching away from a borderless fullscreen game leaves the game at the monitor origin behind the new window. Other displays keep their own bars. You can open Settings on the free display while a game is running. A game dialog or a change of focus on another screen leaves the fullscreen display clear. Regular maximized windows still respect **Keep space for the bar**.
 
-With that setting enabled and auto-hide off, Desktop Bar checks the reserved space before launching an app. Windows uses that space to position maximized windows. If a new maximized window with a standard frame still uses the previous full monitor area, the bar adjusts its top edge once. Apps that draw their own splash screens or set their own initial bounds can still overlap the bar briefly.
+With **Keep space for the bar** enabled and auto-hide off, Desktop Bar checks the reserved area before launching an app. It rechecks the active window after a late maximize, an Alt+Tab switch or a change to the work area. This keeps custom title bars like Discord’s accessible even with a fullscreen game behind them. Restored windows and windows you are dragging keep their positions. Apps can still briefly draw a splash screen or set their own initial bounds.
 
 ### Profiles and window previews
 

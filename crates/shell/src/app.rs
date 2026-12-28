@@ -290,6 +290,7 @@ pub struct App {
     /// Hold the existing work area across a launcher's transient full-sized frame.
     strip_grace: HashMap<isize, Instant>,
     alignment: crate::alignment::Alignment,
+    desktop_alignment: crate::alignment::Alignment,
     // A mode or settings change may leave a game offset by the previous strip.
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
@@ -438,6 +439,7 @@ impl App {
             presentations: HashMap::new(),
             strip_grace: HashMap::new(),
             alignment: Default::default(),
+            desktop_alignment: Default::default(),
             previous_strips: Default::default(),
             game_display: None,
             desktop_check: None,
@@ -964,6 +966,9 @@ impl App {
             Ev::Settings(what) => {
                 if what == windows::Win32::UI::WindowsAndMessaging::SPI_SETWORKAREA.0 {
                     self.check_strips();
+                    if self.reserves_space() {
+                        self.after(Tick::Look, 40);
+                    }
                 }
                 // SPI_SETDESKWALLPAPER
                 if what == 0x14 {
@@ -1048,7 +1053,7 @@ impl App {
         const CREATED: u32 = 1;
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
-        if code == CREATED && self.reserves_space() && self.st.cfg.bar.edge == Edge::Top && !self.st.wins.iter().any(|w| w.hwnd == h) {
+        if code == CREATED && self.reserves_space() && !self.run.hands_off && self.st.cfg.bar.edge == Edge::Top && !self.st.wins.iter().any(|w| w.hwnd == h) {
             wins::fit_new_maximized(h, &self.st.cfg.games.exes, |monitor| {
                 self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.strip_height()))
             });
@@ -1513,6 +1518,7 @@ impl App {
         }
         self.screens = ready;
         self.alignment = Default::default();
+        self.desktop_alignment = Default::default();
         // The shell also accepts files on the Recycle Bin when clipboard
         // history is off. Stash still checks its own opt-in for each drag.
         if self.st.cfg.feeds.clipboard || self.st.cfg.bar.shows(Island::Bin) {
@@ -2040,12 +2046,24 @@ impl App {
             }
         }
         self.sync_coverage(covered, presentations, &immediate);
-        if !self.presentations.is_empty() && self.reserves_space() && !self.run.hands_off && front == foreground {
-            // Keep the active desktop app's title bar accessible without
-            // moving or raising the game or affecting a second display.
-            wins::fit_over_game(front, &self.st.cfg.games.exes, |id| {
-                self.screen(id).filter(|_| self.presentations.contains_key(&id) && !self.covered.contains(&id)).map(|s| edge_offset(self.st.cfg.bar.edge, s.strip_height()))
-            });
+        // Some apps maximize only after their shell creation event. Check
+        // the active app again after activation, resize and work-area changes.
+        let fit = if self.reserves_space() && !self.run.hands_off && front == foreground {
+            wins::desktop_fit(front, &self.st.cfg.games.exes, |id| {
+                let s = self.screen(id)?;
+                let background = self.presentations.contains_key(&id);
+                (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(self.st.cfg.bar.edge, s.strip_height()), background))
+            })
+        } else {
+            None
+        };
+        let target = fit.as_ref().map(|f| (front, f.monitor, f.strip));
+        let (move_now, retry) = self.desktop_alignment.poll(Instant::now(), target, false);
+        if let Some(fit) = fit.filter(|_| move_now) {
+            fit.apply();
+        }
+        if let Some(due) = retry {
+            self.at(Tick::Look, due);
         }
         // A passive preview or settings sheet can otherwise keep the entire
         // row (and its input window) alive over a newly fullscreen game.

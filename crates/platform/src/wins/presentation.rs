@@ -48,16 +48,10 @@ impl Frame {
                 return None;
             }
             let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-            let mut client = RECT::default();
-            GetClientRect(w, &mut client).ok()?;
-            if client.right <= 0 || client.bottom <= 0 || style.contains(WS_CHILD) {
+            if style.contains(WS_CHILD) {
                 return None;
             }
-            let mut origin = POINT::default();
-            if !ClientToScreen(w, &mut origin).as_bool() {
-                return None;
-            }
-            client = RECT { left: origin.x, top: origin.y, right: origin.x.checked_add(client.right)?, bottom: origin.y.checked_add(client.bottom)? };
+            let client = client_bounds(w)?;
             Some(Self { raw, client, style, ex, zoomed: IsZoomed(w).as_bool() })
         }
     }

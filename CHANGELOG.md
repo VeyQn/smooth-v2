@@ -1,5 +1,12 @@
 # Changes
 
+## 0.10.5
+
+Modified on 2026-12-28 from version 0.10.4.
+
+- Keep the title bar accessible in maximized apps that draw their own window frame, including Discord over a fullscreen game.
+- Recheck the active window when an app finishes maximizing late or Windows changes the work area. Keep the game behind it at full size and leave restored windows and active drags alone.
+
 ## 0.10.4
 
 Modified on 2026-12-27 from version 0.10.3.

@@ -589,11 +589,12 @@ fn inset_maximized(style: WINDOW_STYLE, raw: RECT, screen: RECT, strip: i32) -> 
     Some(RECT { top: raw.top.checked_add(strip.max(0))?, bottom: raw.bottom.checked_add(strip.min(0))?, ..raw })
 }
 
-fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, height: i32) -> Option<RECT> {
-    if height <= 0 || work != (RECT { top: screen.top.checked_add(height)?, ..screen }) {
+fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32) -> Option<RECT> {
+    let expected = RECT { top: screen.top.checked_add(strip.max(0))?, bottom: screen.bottom.checked_add(strip.min(0))?, ..screen };
+    if work != expected {
         return None;
     }
-    inset_maximized(style, raw, screen, height)
+    inset_maximized(style, raw, screen, strip)
 }
 
 /// With a background game Windows still reports the full display. Fit
@@ -606,55 +607,106 @@ fn over_game_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, 
     inset_maximized(style, raw, screen, strip)
 }
 
-/// Called only at shell creation, never during a drag, activation or resize.
-/// Windows normally maximizes correctly, in which case nothing is written.
+fn client_bounds(w: HWND) -> Option<RECT> {
+    let mut client = RECT::default();
+    let mut origin = POINT::default();
+    unsafe {
+        GetClientRect(w, &mut client).ok()?;
+        if client.right <= 0 || client.bottom <= 0 || !ClientToScreen(w, &mut origin).as_bool() {
+            return None;
+        }
+    }
+    Some(RECT { left: origin.x, top: origin.y, right: origin.x.checked_add(client.right)?, bottom: origin.y.checked_add(client.bottom)? })
+}
+
+// Called after inset_maximized has verified the style and all four borders.
+// Discord and other custom title bars can fill the entire client. In that
+// case require a real maximized resize border *outside* the display. A
+// monitor-sized undecorated video or game must retain its full client.
+fn desktop_client(style: WINDOW_STYLE, raw: RECT, screen: RECT, client: RECT) -> bool {
+    client.bottom - client.top < screen.bottom - screen.top || (client == screen && raw.left < screen.left && style.contains(WS_SYSMENU))
+}
+
+fn moving_or_sizing(w: HWND) -> bool {
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(w, None), &mut info).is_ok() && info.flags.contains(GUI_INMOVESIZE) }
+}
+
+pub struct DesktopFit {
+    h: isize,
+    pub monitor: isize,
+    pub strip: i32,
+    style: WINDOW_STYLE,
+    raw: RECT,
+    fit: RECT,
+}
+
+impl DesktopFit {
+    /// Do not follow an app into the background or fight a user drag.
+    pub fn apply(self) {
+        if foreground() == self.h {
+            self.place();
+        }
+    }
+
+    fn place(self) {
+        let w = hwnd(self.h);
+        unsafe {
+            let mut raw = RECT::default();
+            if moving_or_sizing(w)
+                || WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32) != self.style
+                || !IsZoomed(w).as_bool()
+                || IsIconic(w).as_bool()
+                || GetWindowRect(w, &mut raw).is_err()
+                || raw != self.raw
+            {
+                return;
+            }
+            let fit = self.fit;
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+            let _ = SetWindowPos(w, None, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, flags);
+        }
+    }
+}
+
+/// Shell creation can precede activation. Only use an existing OS reservation here.
 pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>) {
-    fit_maximized(h, games, strip, false);
+    if let Some(fit) = desktop_fit(h, games, |id| Some((strip(id)?, false))) {
+        fit.place();
+    }
 }
 
-/// Restricted to the foreground desktop app over a borderless presentation.
-pub fn fit_over_game(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>) {
-    fit_maximized(h, games, strip, true);
-}
-
-fn fit_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>, over_game: bool) {
+/// Recheck late maximization and work-area changes. The second return value
+/// of the callback allows a virtual edge only over a confirmed presentation.
+pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, bool)>) -> Option<DesktopFit> {
     let w = hwnd(h);
     unsafe {
         if h == 0 || !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
-            return;
+            return None;
         }
+        let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+        let (height, background) = strip(monitor.0 as isize)?;
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut raw = RECT::default();
+        if !GetMonitorInfoW(monitor, &mut m).as_bool() || GetWindowRect(w, &mut raw).is_err() {
+            return None;
+        }
+        let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
+        let layout = if background { over_game_maximize } else { stale_maximize };
+        let fit = layout(style, raw, m.rcMonitor, m.rcWork, height)?;
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         if (ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0
             || taskbar_class(w).is_none()
             || GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+            // A drag should not consume any of the caller's limited retries.
+            || moving_or_sizing(w)
+            || !desktop_client(style, raw, m.rcMonitor, client_bounds(w)?)
+            // Games can acquire their borderless style several frames after creation.
+            || known_game(h, None, games) || foreground() == h && game_running()
         {
-            return;
+            return None;
         }
-        let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
-        let Some(height) = strip(monitor.0 as isize) else { return };
-        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let mut raw = RECT::default();
-        if !GetMonitorInfoW(monitor, &mut m).as_bool() || GetWindowRect(w, &mut raw).is_err() {
-            return;
-        }
-        let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let layout = if over_game { over_game_maximize } else { stale_maximize };
-        let Some(fit) = layout(style, raw, m.rcMonitor, m.rcWork, height) else { return };
-        // A game can acquire its borderless style several frames after
-        // creation. Never push its initial maximized frame down.
-        if known_game(h, None, games) || foreground() == h && game_running() {
-            return;
-        }
-        // Games and videos with a monitor-sized client keep the whole display.
-        let mut client = RECT::default();
-        if GetClientRect(w, &mut client).is_err() || client.bottom <= 0 || client.bottom >= m.rcMonitor.bottom - m.rcMonitor.top {
-            return;
-        }
-        if over_game && (foreground() != h || !IsZoomed(w).as_bool() || IsIconic(w).as_bool()) {
-            return;
-        }
-        let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
-        let _ = SetWindowPos(w, None, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, flags);
+        Some(DesktopFit { h, monitor: monitor.0 as isize, strip: height, style, raw, fit })
     }
 }
 
@@ -997,6 +1049,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_title_bar_with_a_screen_sized_client_still_has_a_maximized_frame() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let raw = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
+        let style = WINDOW_STYLE(0x15cf0000); // Discord
+        let target = RECT { top: 50, ..raw };
+        assert!(desktop_client(style, raw, screen, screen));
+        assert_eq!(over_game_maximize(style, raw, screen, screen, 58), Some(target));
+        assert_eq!(stale_maximize(style, raw, screen, RECT { top: 58, ..screen }, 58), Some(target));
+        assert_eq!(over_game_maximize(style, target, screen, screen, 58), None);
+        assert_eq!(stale_maximize(style, target, screen, RECT { top: 58, ..screen }, 58), None);
+    }
+
+    #[test]
+    fn fullscreen_clients_without_matching_outer_borders_or_origin_are_left_alone() {
+        let screen = RECT { left: -1920, top: 90, right: 0, bottom: 1170 };
+        let raw = RECT { left: -1932, top: 78, right: 12, bottom: 1182 };
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        assert!(desktop_client(style, raw, screen, screen));
+        assert!(desktop_client(style, raw, screen, RECT { top: 122, ..screen }));
+        assert!(!desktop_client(style, screen, screen, screen));
+        assert!(!desktop_client(style & !WS_SYSMENU, raw, screen, screen));
+        assert!(!desktop_client(style, raw, screen, raw));
+        assert!(!desktop_client(style, raw, screen, RECT { top: 148, bottom: 1228, ..screen }));
+        assert!(!desktop_client(style, raw, screen, RECT { left: -1919, ..screen }));
+        assert_eq!(stale_maximize(style, raw, screen, RECT { bottom: 1083, ..screen }, -87), Some(RECT { bottom: 1095, ..raw }));
+        assert_eq!(stale_maximize(style, raw, screen, RECT { bottom: 1083, ..screen }, 87), None);
+    }
+
+    #[test]
     fn virtual_edge_only_fits_an_exact_maximized_desktop_frame() {
         let screen = RECT { left: -1920, top: -90, right: 0, bottom: 990 };
         let raw = RECT { left: -1928, top: -98, right: 8, bottom: 998 };
@@ -1107,7 +1188,7 @@ mod tests {
         assert!(!Desktop::in_order(&[app, game], shell, bounds).hides(id(game), &main));
     }
     #[test]
-    fn only_a_new_maximized_frame_using_the_previous_work_area_needs_a_correction() {
+    fn only_a_maximized_frame_using_the_previous_work_area_needs_a_correction() {
         let screen = RECT { left: -1920, top: -100, right: 0, bottom: 980 };
         let work = RECT { top: -27, ..screen };
         let raw = RECT { left: -1930, top: -110, right: 10, bottom: 990 };

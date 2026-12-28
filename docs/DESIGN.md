@@ -161,7 +161,8 @@ An ordinary foreground app takes precedence over a stale fullscreen entry in the
 briefly appears fullscreen. Known games and displaced borderless windows release the edge immediately.
 Opening Start over a game leaves that game's edge free. Pending placements expire if the bar goes away or the monitor, resolution or DPI changes.
 A settings rebuild releases the old reservations while their windows are still valid. Keep a covered display clear for 320 ms through a mode switch, using the display name if its monitor handle changes.
-On a shell creation event, a new maximized window may still have the previous monitor bounds. Check the actual work area, window style, client size and invisible resize borders before moving its top edge. Skip owned windows, overlays, popups and fullscreen clients. Leave the bottom and z-order intact.
+At shell creation, check maximized apps against the actual top reservation. Recheck the foreground app after activation, resize and work-area changes. On Windows 11 a confirmed background presentation can leave the work area equal to the monitor. In this case fit only the foreground app to the configured edge, leaving the game and global work area unchanged.
+Require a maximized, resizable, unowned frame with equal outer borders at all four edges. If the client covers the whole display, also require a system menu, exact client bounds and a positive invisible border. Skip games, overlays, popups and active drags. Keep the opposite edge, focus and z-order intact. Limit asynchronous retries independently of fullscreen position corrections.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 

@@ -1,4 +1,4 @@
-//! Limit asynchronous position corrections while a fullscreen window settles.
+//! Limit asynchronous position corrections while a fullscreen or maximized window settles.
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
