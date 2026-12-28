@@ -20,7 +20,10 @@ const PREVIEW_GAP: f32 = 6.0;
 
 fn preview_grid(ctx: Ctx, count: usize) -> (usize, usize) {
     let room = ctx.w - 2.0 * (crate::layout::MARGIN + PREVIEW_PAD);
-    let cols = ((room / (PREVIEW.0 + PREVIEW_GAP)) as usize).clamp(1, 4).min(count.max(1));
+    let mut cols = ((room / (PREVIEW.0 + PREVIEW_GAP)) as usize).clamp(1, 4).min(count.max(1));
+    if count.div_ceil(cols) as f32 * 90.0 > ctx.h - 90.0 - PREVIEW_PAD * 2.0 {
+        cols = ((room / 150.0) as usize).clamp(1, 6).min(count.max(1));
+    }
     (cols, count.div_ceil(cols).max(1))
 }
 
@@ -466,10 +469,15 @@ fn app_windows(ui: &mut Ui, id: &str) {
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let (cols, rows) = preview_grid(ui.ctx, list.len());
+    let (cols, mut rows) = preview_grid(ui.ctx, list.len());
+    let mut range = 0..list.len();
+    if (area.h - 2.0 * PREVIEW_PAD) / (rows as f32) < 76.0 && rows > 1 {
+        rows = (((area.h - 2.0 * PREVIEW_PAD - super::switcher::PAGER) / 88.) as usize).max(1);
+        range = super::switcher::page(ui, &mut area, list.len(), cols * rows, st.preview_start);
+    }
     let step_x = ((area.w - 2.0 * PREVIEW_PAD) / cols as f32).min(PREVIEW.0 + PREVIEW_GAP);
     let step_y = ((area.h - 2.0 * PREVIEW_PAD) / rows as f32).min(PREVIEW.1 + PREVIEW_GAP);
-    for (n, w) in list.iter().enumerate() {
+    for (n, w) in list[range].iter().enumerate() {
         let x = PREVIEW_PAD + (n % cols) as f32 * step_x;
         let y = PREVIEW_PAD + (n / cols) as f32 * step_y;
         let r = rect(x, y, step_x, step_y).inset(PREVIEW_GAP / 2.0, PREVIEW_GAP / 2.0);

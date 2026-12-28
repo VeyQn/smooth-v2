@@ -123,7 +123,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let title = desktop_bar_core::i18n::month_year(st.day);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
-    ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
+    ui.spot(t.inset(0.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
     ui.p.icon(if st.month { g::UP } else { g::DOWN }, t.cut_right(20.0), 10.0, c.dim);
     ui.text(&title, t, 14.0, 600, c.text);
 

@@ -2470,6 +2470,9 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if self.panel() != Some(&what) {
+            self.st.preview_start = 0;
+        }
         let source = matches!(what, What::Windows(_)).then_some(Island::Apps);
         self.shown.panel = Some(Panel { what, monitor, from, source });
         self.shown.tip = None;
@@ -2491,6 +2494,9 @@ impl App {
         self.later(Tick::InputLanguage, 500);
     }
     fn prepare(&mut self, w: &What) {
+        if matches!(w, What::Windows(_)) {
+            self.st.preview_start = 0;
+        }
         self.st.mixer = false;
         if (matches!(w, What::Agenda) && self.st.cfg.home.notifications) || (matches!(w, What::Settings(Page::Alerts | Page::Privacy)) && self.st.cfg.reads_notifications()) {
             self.connect_notes();

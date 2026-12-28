@@ -897,6 +897,7 @@ impl App {
         match f {
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
+                self.reveal = true;
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
@@ -950,6 +951,7 @@ impl App {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
                 if n > 0 {
                     self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
+                    self.reveal = true;
                     self.dirty |= topic::SEARCH;
                 }
                 return;
@@ -1373,14 +1375,21 @@ impl App {
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        let windows = s.page.out.spots.iter().filter_map(|s| match s.act {
+            Act::Window(hwnd) => Some((hwnd, s)),
+            _ => None,
+        });
+        let Some(&selected) = self.st.switch.get(self.st.selected) else { return };
+        let Some(here) = windows.clone().find(|(hwnd, _)| *hwnd == selected).map(|(_, s)| s.r) else { return };
+        let best = windows.filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
             d(&a.1.r).total_cmp(&d(&b.1.r))
         });
-        if let Some((i, _)) = best {
+        if let Some(i) = best.and_then(|(h, _)| self.st.switch.iter().position(|&w| w == h)) {
             self.st.selected = i;
             self.dirty |= topic::VIEW;
+        } else if s.page.out.spots.iter().any(|s| matches!(s.act, Act::PreviewPage(_))) {
+            self.choose(if dy < 0.0 { -1 } else { 1 });
         }
     }
     fn filter_switcher(&mut self) {

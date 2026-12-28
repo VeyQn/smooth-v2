@@ -6,6 +6,34 @@ use desktop_bar_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
+pub(super) const PAGER: f32 = 36.0;
+
+/// DWM previews have fixed desktop coordinates. Page very large groups
+/// rather than scrolling live thumbnails under independently moving labels.
+pub(super) fn page(ui: &mut Ui, area: &mut Rect, n: usize, capacity: usize, selected: usize) -> std::ops::Range<usize> {
+    if n <= capacity {
+        return 0..n;
+    }
+    let pages = n.div_ceil(capacity);
+    let index = (selected / capacity).min(pages - 1);
+    let first = index * capacity;
+    let mut foot = area.cut_bottom(PAGER).center(158.0, 32.0);
+    ui.icon_button(foot.cut_left(32.0), g::LEFT, tr("Previous"), Act::PreviewPage((index + pages - 1) % pages * capacity));
+    ui.icon_button(foot.cut_right(32.0), g::RIGHT, tr("Next"), Act::PreviewPage((index + 1) % pages * capacity));
+    ui.center(&format!("{} / {pages}", index + 1), foot, 12.5, 600, ui.c.dim);
+    first..(first + capacity).min(n)
+}
+
+fn page_grid(n: usize, ctx: Ctx) -> (usize, f32, f32, usize) {
+    let (cols, w, h) = grid(n, ctx);
+    if w >= 84.0 {
+        return (cols, w, h, n);
+    }
+    let room = (ctx.w * 0.86 - 2.0 * PAD, ctx.h * 0.74 - 2.0 * PAD - PAGER);
+    let cols = ((room.0 / 112.0) as usize).clamp(1, 9);
+    let rows = ((room.1 / 94.0) as usize).max(1);
+    (cols, room.0 / cols as f32, room.1 / rows as f32, cols * rows)
+}
 
 /// Columns and tile size for `n` windows on this screen.
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
@@ -36,8 +64,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if n == 0 {
         return (380.0, 130.0 + filter);
     }
-    let (cols, w, h) = grid(n, ctx);
-    ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
+    let (cols, w, h, capacity) = page_grid(n, ctx);
+    let pager = if n > capacity { PAGER } else { 0.0 };
+    ((cols as f32 * w + 2.0 * PAD).max(260.0), n.min(capacity).div_ceil(cols) as f32 * h + 2.0 * PAD + filter + pager)
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -55,11 +84,13 @@ pub fn draw(ui: &mut Ui) {
     if st.switch.is_empty() {
         return ui.empty(a, g::WINDOW, tr("No windows"), if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
     }
-    let (cols, w, h) = grid(st.switch.len(), ui.ctx);
+    let (cols, w, h, capacity) = page_grid(st.switch.len(), ui.ctx);
+    let range = page(ui, &mut a, st.switch.len(), capacity, st.selected);
     let left = a.cx() - cols as f32 * w / 2.0;
-    for (i, hwnd) in st.switch.iter().enumerate() {
+    for i in range.clone() {
+        let hwnd = &st.switch[i];
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
-        let (x, y) = cell(i, st.switch.len(), cols);
+        let (x, y) = cell(i - range.start, range.len(), cols);
         let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
         ui.p.fill(r, 16.0, if on { c.accent.alpha(0.14) } else { c.card });
@@ -157,6 +188,20 @@ mod tests {
         assert_eq!(cells(5, 3), [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.5, 1.0), (1.5, 1.0)]);
         assert_eq!(cells(4, 2), [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]);
         assert_eq!(cells(1, 1), [(0.0, 0.0)]);
+    }
+
+    #[test]
+    fn crowded_switcher_pages_keep_live_preview_space_and_valid_selection() {
+        for (w, h) in [(492., 277.), (415., 738.), (1920., 1080.), (960., 540.)] {
+            let ctx = Ctx { w, h, apps: 0, monitor: 1 };
+            for n in [1, 12, 16, 32, 64, 128, 256] {
+                let (cols, width, height, count) = page_grid(n, ctx);
+                assert!(count >= 1 && cols >= 1 && width >= 84.0 && height >= 70.0);
+                assert!(cols as f32 * width + 2.0 * PAD <= w);
+                let pager = if count < n { PAGER } else { 0.0 };
+                assert!(n.min(count).div_ceil(cols) as f32 * height + 2.0 * PAD + pager + 40.0 <= h - 16.0);
+            }
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 
-fn page(p: Page) -> (char, &'static str) {
+pub(super) fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
@@ -35,8 +35,30 @@ pub fn draw(ui: &mut Ui, p: Page) {
     if p == Page::Layout {
         return super::editor::draw(ui);
     }
-    let c = ui.c;
     let mut a = ui.p.area();
+    let narrow = a.h < 80.0 + 31.0 * Page::ALL.len() as f32 || a.w < 754.0;
+    if !narrow {
+        sidebar(ui, &mut a, p);
+    }
+    let mut a = a.inset(if narrow { 16.0 } else { 26.0 }, 16.0);
+    let mut head = a.cut_top(42.0);
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    if narrow {
+        let title = page(p).1;
+        let width = (ui.p.measure(title, 14.0, 600) + 68.0).min(head.w - 8.0);
+        ui.button(head.cut_left(width).inset(0.0, 3.0), Some(g::DOWN), title, Kind::Normal, Act::Open(What::Menu(Menu::Pages))).tip = Some(tr("Settings").to_owned());
+    } else {
+        ui.text(page(p).1, head, 20.0, 600, ui.c.text);
+    }
+    a.cut_top(8.0);
+    // Use the exact same rows when measuring and painting.
+    let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
+    rows(&mut l, p);
+    ui.out.body = Some((a, 1e5 - l.a.h + 12.0));
+}
+
+fn sidebar(ui: &mut Ui, a: &mut Rect, p: Page) {
+    let c = ui.c;
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
     let mut top = nav.cut_top(46.0);
     top.cut_left(8.0);
@@ -57,18 +79,6 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
     }
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
-    let mut a = a.inset(26.0, 16.0);
-    let mut head = a.cut_top(42.0);
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.text(page(p).1, head, 20.0, 600, c.text);
-    a.cut_top(8.0);
-    // Measure the page by laying it out without painting.
-    let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
-        rows(&mut l, p);
-        1e5 - l.a.h
-    };
-    ui.out.body = Some((a, h + 12.0));
 }
 
 pub fn body(ui: &mut Ui, p: Page) {
@@ -101,15 +111,19 @@ impl List<'_, '_, '_> {
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         // The disclosure under a switch needs to remain readable at larger scales and in longer translations.
-        let w = (self.a.w - 2.0 * ROW_PAD - ctl - 14.0).max(1.0);
+        let available = self.a.w - 2.0 * ROW_PAD;
+        let stack = ctl > 44.0 && available - ctl - 14.0 < self.ui.p.measure(title, 13.5, 400).max(105.0);
+        let w = if stack { available } else { (available - ctl - 14.0).max(1.0) };
         let wrap = !sub.is_empty() && self.ui.p.measure(sub, 12.0, 400) > w;
         let sub_height = if wrap { self.ui.p.height(sub, 12.0, 400, w).ceil() } else { 18.0 };
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 44.0 + sub_height }).inset(0.0, 3.0);
+        let line = if sub.is_empty() { 50.0 } else { 44.0 + sub_height };
+        let mut r = self.a.cut_top(line + if stack { 44.0 } else { 0.0 }).inset(0.0, 3.0);
         if self.dry {
             return None;
         }
         let c = self.ui.c;
         self.ui.p.fill(r, ROW_RADIUS, c.card);
+        let controls = if stack { r.cut_bottom(44.0).offset(0.0, -3.0) } else { r };
         let q = r.inset(ROW_PAD, 0.0);
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
@@ -122,7 +136,7 @@ impl List<'_, '_, '_> {
                 self.ui.text(sub, detail, 12.0, 400, c.faint);
             }
         }
-        Some(r)
+        Some(controls)
     }
     fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));

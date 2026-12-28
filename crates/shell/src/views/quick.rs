@@ -51,19 +51,28 @@ fn brightness_never_controls_a_different_screen() {
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
+const FOOT: f32 = 36.0;
+const TILES: f32 = 152.0;
+
+fn grid_height(st: &State, ctx: Ctx) -> f32 {
+    let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
+    let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
+    let history = if st.cfg.home.notifications { 48.0 } else { 0.0 };
+    2.0 * 62.0 + 8.0 + 12.0 + history + sliders * 48.0 + TILES + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 }
+}
+
+fn power_height(st: &State) -> f32 {
+    (if st.battery.is_some() { 76.0 } else { 0.0 }) + if st.mode.is_some() { 80.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
-        Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            let history = if st.cfg.home.notifications { 48.0 } else { 0.0 };
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + history + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
-        }
+        Quick::Main => PAD * 2.0 + grid_height(st, ctx) + FOOT,
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Microphone => (PAD * 2.0 + 48.0 + 80.0 + 28.0 + 44.0 * st.sound.inputs.len().max(1) as f32 + 48.0).min(532.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
-        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Power => PAD * 2.0 + 48.0 + power_height(st),
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -91,7 +100,16 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Microphone => microphone(ui, a),
-        Quick::Power => power(ui, a),
+        Quick::Power => {
+            let mut a = a;
+            head(ui, &mut a, tr("Power"), None);
+            let h = power_height(ui.st);
+            if h > a.h + 0.01 {
+                ui.out.body = Some((a, h))
+            } else {
+                power(ui, a)
+            }
+        }
     }
 }
 
@@ -148,6 +166,21 @@ pub fn mode_name(m: Mode) -> &'static str {
 }
 
 fn main(ui: &mut Ui, mut a: Rect) {
+    // The bottom controls are fixed. On a short display scroll everything
+    // above them together, including mixer sessions and every tray icon.
+    let foot = a.cut_bottom(FOOT);
+    let h = grid_height(ui.st, ui.ctx);
+    if h > a.h + 0.01 {
+        let extra = if ui.st.mixer { (session_height(ui.st) + 40.0 - TILES).max(0.0) } else { 0.0 };
+        ui.out.body = Some((a, h + extra));
+        ui.out.content = ScrollContent::QuickGrid;
+    } else {
+        grid(ui, a, false);
+    }
+    footer(ui, foot);
+}
+
+pub(super) fn grid(ui: &mut Ui, mut a: Rect, scrolling: bool) {
     let (st, c) = (ui.st, ui.c);
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
@@ -205,7 +238,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     toggle.role = Role::Toggle(st.mixer);
     toggle.tip = Some(label.into());
 
-    if st.cfg.home.notifications && a.h >= 48.0 + 152.0 + 36.0 {
+    if st.cfg.home.notifications {
         let r = a.cut_top(38.0);
         a.cut_top(10.0);
         let label = tr("Notification history");
@@ -225,17 +258,18 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
 
     // Use the tile area so the volume control and the tray stay under the pointer.
-    let mut tiles = a.cut_top(152.0);
+    let mut tiles = a.cut_top(if scrolling && st.mixer { TILES.max(session_height(st) + 40.) } else { TILES });
     if st.mixer {
         ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         tiles.cut_bottom(12.0);
-        ui.out.body = Some((tiles, session_height(st)));
+        if scrolling {
+            sessions(ui, tiles)
+        } else {
+            ui.out.body = Some((tiles, session_height(st)));
+        }
     } else {
         shortcuts(ui, tiles);
     }
-    // Keep the footer and the input indicator reachable on displays with
-    // many tray icons. The complete tray remains in the Pin icons page.
-    let mut foot = a.cut_bottom(36.0);
     let icons = tray(st);
     if !icons.is_empty() && a.h >= 28.0 {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
@@ -243,14 +277,17 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS).take((a.h / 42.0) as usize) {
+        for row in icons.chunks(TRAY_COLS) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
                 tray_icon(ui, *i, r.center(38.0, 38.0));
             }
         }
         a.cut_top(8.0);
     }
+}
 
+fn footer(ui: &mut Ui, mut foot: Rect) {
+    let (st, c) = (ui.st, ui.c);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
@@ -371,10 +408,25 @@ fn microphone_tile(ui: &mut Ui, r: Rect) {
 }
 
 fn microphone(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     let mic = st.sound.mic.as_ref();
     let toggle = mic.map(|m| (!m.muted, Act::MicMute(m.id.clone(), !m.muted)));
     head(ui, &mut a, tr("Microphone"), toggle);
+    let buttons = a.cut_bottom(36.0).columns(2, 8.0);
+    ui.button(buttons[0], None, tr("Windows settings"), Kind::Normal, Act::Url("ms-settings:sound".into()));
+    ui.button(buttons[1], Some(g::SHIELD), tr("Privacy"), Kind::Normal, Act::Url("ms-settings:privacy-microphone".into()));
+    a.cut_bottom(12.0);
+    if a.h < 80.0 + 28.0 + 44.0 {
+        ui.out.body = Some((a, 80.0 + 28.0 + st.sound.inputs.len().max(1) as f32 * 44.0));
+        ui.out.content = ScrollContent::Microphone;
+    } else {
+        input_devices(ui, a, false);
+    }
+}
+
+pub(super) fn input_devices(ui: &mut Ui, mut a: Rect, scrolling: bool) {
+    let (st, c) = (ui.st, ui.c);
+    let mic = st.sound.mic.as_ref();
     if let Some(m) = mic {
         let mut title = a.cut_top(28.0).inset(4.0, 0.0);
         let percent = percent(m.volume);
@@ -388,12 +440,10 @@ fn microphone(ui: &mut Ui, mut a: Rect) {
         ui.center(tr("Not available"), a.cut_top(80.0), 13.0, 500, c.dim);
     }
     ui.text(tr("Input device"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-    let buttons = a.cut_bottom(36.0).columns(2, 8.0);
-    ui.button(buttons[0], None, tr("Windows settings"), Kind::Normal, Act::Url("ms-settings:sound".into()));
-    ui.button(buttons[1], Some(g::SHIELD), tr("Privacy"), Kind::Normal, Act::Url("ms-settings:privacy-microphone".into()));
-    a.cut_bottom(12.0);
     if st.sound.inputs.is_empty() {
         ui.center(tr("No microphone"), a, 13.0, 400, c.dim);
+    } else if scrolling {
+        inputs(ui, a);
     } else {
         ui.out.body = Some((a, st.sound.inputs.len() as f32 * 44.0));
     }
@@ -401,7 +451,6 @@ fn microphone(ui: &mut Ui, mut a: Rect) {
 
 fn power(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    head(ui, &mut a, tr("Power"), None);
     if let Some(b) = &st.battery {
         let mut r = a.cut_top(64.0);
         a.cut_top(12.0);
@@ -506,12 +555,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
-        Quick::Microphone => {
-            for d in &st.sound.inputs {
-                let selected = st.sound.mic.as_ref().is_some_and(|m| d.id == m.id);
-                choice(ui, a.cut_top(44.0).inset(0.0, 2.0), &d.name, selected, Act::Input(d.id.clone()));
-            }
-        }
+        Quick::Microphone => inputs(ui, a),
         Quick::Sound => {
             ui.text(tr("Play through"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
             for d in &st.sound.devices {
@@ -524,7 +568,15 @@ pub fn body(ui: &mut Ui, q: Quick) {
             sessions(ui, a);
         }
         Quick::Main if st.mixer => sessions(ui, a),
+        Quick::Power => power(ui, a),
         _ => {}
+    }
+}
+
+fn inputs(ui: &mut Ui, mut a: Rect) {
+    for d in &ui.st.sound.inputs {
+        let selected = ui.st.sound.mic.as_ref().is_some_and(|m| d.id == m.id);
+        choice(ui, a.cut_top(44.0).inset(0.0, 2.0), &d.name, selected, Act::Input(d.id.clone()));
     }
 }
 

@@ -285,12 +285,24 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     }
     more.push(if i.pinned { (g::UNPIN, tr("Unpin"), Act::StashPin(i.id)) } else { (g::PIN, tr("Keep"), Act::StashPin(i.id)) });
     more.push((g::DELETE, tr("Delete"), Act::StashDelete(i.id)));
+    // Keep the main action reachable, including for images with five
+    // secondary actions on narrow monitors. The overflow menu has them all.
+    if row.w < 36.0 * more.len() as f32 + 78.0 {
+        more.clear();
+        more.push((g::MORE, tr("more"), Act::Open(What::Menu(Menu::Stash(i.id)))));
+    }
     for (glyph, label, act) in more.into_iter().rev() {
         ui.icon_button(row.cut_right(36.0).center(34.0, 34.0), glyph, label, act).tip = Some(label.into());
     }
     row.cut_right(6.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
     a.cut_bottom(10.0);
+    if a.h < 88.0 {
+        if a.h > 16.0 {
+            ui.center(&title(i), a, 12.0, 600, c.text);
+        }
+        return;
+    }
 
     let mut facts = vec![ago(st, i.at), about(i)];
     if let Some(p) = i.picture.filter(|p| p.bytes > 0) {
@@ -319,9 +331,9 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 let ink = if col.luminance() > 0.4 { desktop_bar_core::color::Color::BLACK } else { desktop_bar_core::color::Color::WHITE };
                 ui.center(t.trim(), a, 22.0, 600, ink);
             }
-            None if i.link().is_some() => {
+            None if i.link().is_some() && a.h >= 140.0 => {
                 let (t, w) = (t.trim(), a.w - 24.0);
-                let h = ui.p.height(t, 12.5, 400, w).min(120.0);
+                let h = ui.p.height(t, 12.5, 400, w).min(120.0).min(a.h - 116.0);
                 let mut a = a.center(w, 72.0 + 16.0 + 24.0 + 4.0 + h);
                 tile(ui, i, a.cut_top(72.0).center(72.0, 72.0), 20.0);
                 a.cut_top(16.0);

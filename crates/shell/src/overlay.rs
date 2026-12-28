@@ -34,6 +34,27 @@ pub struct Panel {
     pub source: Option<Island>,
 }
 
+/// Geometry belongs to an opening, not to a paint. A track, statistic,
+/// tray pin or incoming message can change while a button is being pressed.
+/// Hold the entire hit layout, including the resolved trigger, until dismissal.
+/// Each display owns its own snapshot and rebuilds it on display changes.
+struct OpenRow {
+    panel: Panel,
+    row: layout::Row,
+    edge: Edge,
+    screen: (f32, f32),
+}
+
+impl OpenRow {
+    fn matches(&self, st: &State, ctx: Ctx, next: &Panel) -> bool {
+        self.edge == st.cfg.bar.edge
+            && self.screen == (ctx.w, ctx.h)
+            && self.panel.monitor == next.monitor
+            && self.panel.source == next.source
+            && (self.panel.what == next.what || self.panel.continues(next.monitor, &next.what))
+    }
+}
+
 // A button can move after another panel closes, a dock is scrolled, or
 // widgets collapse. Resolve actions in the painted row of this display only.
 fn opens(act: &Act, what: &What, dock: &crate::dock::Page) -> bool {
@@ -230,6 +251,7 @@ pub struct Overlay {
     pub scale: f32,
     band: layout::Band,
     pub ctx: Ctx,
+    open_row: Option<OpenRow>,
     pub show: isize,
     pub input: isize,
     pub input_bounds: (i32, i32, i32, i32),
@@ -322,6 +344,7 @@ impl Overlay {
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
+            open_row: None,
             m: m.clone(),
             scale,
             band: layout::band(st),
@@ -542,7 +565,18 @@ impl Overlay {
             });
         }
         let request = panel.as_ref().and_then(|p| Some((p.expansion(st)?, views::size(st, &sh, self.ctx, &p.what))));
-        let layout::Row { mut places, expanded } = layout::islands(st, &sh, &mut self.ctx, request);
+        let drag = shown.held_on(self.m.id);
+        let stable = drag.is_none() && panel.as_ref().is_some_and(|p| !in_the_middle(&p.what) && !matches!(p.what, What::Windows(_)));
+        let current = self.open_row.as_mut().zip(panel.as_mut()).filter(|(held, next)| stable && held.matches(st, self.ctx, next));
+        let resuming = current.is_some();
+        let layout::Row { mut places, expanded } = if let Some((held, next)) = current {
+            next.from = held.panel.from;
+            held.row.update(st, &mut self.ctx, request);
+            held.row.clone()
+        } else {
+            self.open_row = None;
+            layout::islands(st, &sh, &mut self.ctx, request)
+        };
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if expanded == Some(Island::Status) && matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
@@ -555,7 +589,6 @@ impl Overlay {
                 p.1.x = (self.ctx.w - p.1.w) / 2.0;
             }
         }
-        let drag = shown.held_on(self.m.id);
         if let Some((i, x)) = drag {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 p.1.x = x - p.1.w / 2.0;
@@ -628,7 +661,7 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
-        if let Some(p) = panel.as_mut().filter(|_| expanded.is_none()) {
+        if let Some(p) = panel.as_mut().filter(|_| !resuming && expanded.is_none()) {
             // Use the new coordinates, after the expanded panel has returned
             // to its normal width. A grouped widget has its own button.
             // A folder opened inside More apps keeps the original grid anchor.
@@ -652,6 +685,11 @@ impl Overlay {
                 }
             }
         }
+        if !resuming {
+            if let Some(p) = panel.as_ref().filter(|_| stable) {
+                self.open_row = Some(OpenRow { panel: p.clone(), row: layout::Row { places: places.clone(), expanded }, edge: st.cfg.bar.edge, screen: (self.ctx.w, self.ctx.h) });
+            }
+        }
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         if let Some(menu) = &mut menu {
             if let Some((_, row)) = self.bar.iter().find(|b| b.0 == Island::Apps) {
@@ -660,6 +698,7 @@ impl Overlay {
         }
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| expanded.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let pill = places.iter().find(|i| i.0 == Island::Pill).map_or(self.band.pill, |i| i.1.h);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -669,9 +708,7 @@ impl Overlay {
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 // The owner may be hidden on this display. Its panel floats
                 // on the configured edge even with Floating panels off.
-                What::Start | What::Clips | What::Agenda => layout::popover(st, cx.ctx, p.from, s),
-                w if panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
-                _ => layout::above(st, cx.ctx, p.from, s, 10.0),
+                _ => layout::row_popover(st, cx.ctx, p.from, s, pill),
             }
         };
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
@@ -1537,6 +1574,7 @@ mod tests {
             can_seek: true,
             sources: 1,
         });
+        live_panel_geometry(&gfx, &mut st)?;
         st.cfg.general.size = Size::Small;
         st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
         st.cfg.feeds.clipboard = true;
@@ -1649,6 +1687,62 @@ mod tests {
                 assert_eq!(ui.edge_wall.visual.Offset()?.Y, if edge == Edge::Bottom { m.h as f32 - h } else { 0. });
             }
         }
+        Ok(())
+    }
+
+    // Use real composition targets on the test's existing dispatcher. The
+    // original failure changed mode at 13 apps on 1080p or 4 at 125%.
+    fn live_panel_geometry(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
+        st.win11 = true;
+        st.cfg.home.spectrum = true;
+        st.stats.disks = vec![Default::default()];
+        let motion = Motion::default();
+        for (scale, count, floating) in [(1.0, 13, false), (1.25, 4, false), (1.0, 2, false), (1.5, 44, true), (2.0, 36, false)] {
+            let m = Monitor { id: 1, name: "Test".into(), x: 0, y: 0, w: 1920, h: 1080, scale, primary: true };
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                st.cfg.bar.floating_panels = floating;
+                st.tasks = (0..count).map(|i| desktop_bar_core::tasks::Task { id: format!("task{i}"), windows: vec![], pinned: true }).collect();
+                let (show, input) = win::pair(0, 0, m.w, m.h)?;
+                let mut ui = Overlay::inside(gfx, st, &m, show, input)?;
+                let mut shown = Shown::default();
+                for what in [What::Quick(Quick::Main), What::Clips, What::Start, What::Home, What::Agenda] {
+                    for short_first in [true, false] {
+                        let mut titles = ["Hi", "A very long song title that exceeds the maximum width on this monitor"];
+                        if !short_first {
+                            titles.reverse()
+                        }
+                        st.track.as_mut().unwrap().title = titles[0].into();
+                        shown.panel = None;
+                        ui.refresh(st, motion, &shown, views::topic::ALL)?;
+                        let source = panel_owner(&what);
+                        let from = ui.button(source, &what, &st.dock.page).or_else(|| ui.island(Island::Pill)).unwrap();
+                        shown.panel = Some(Panel { what: what.clone(), monitor: m.id, source, from });
+                        ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                        let geometry = |u: &Overlay| (u.pop.as_ref().map(|s| s.rect), u.bar.iter().map(|(i, s)| (*i, s.rect)).collect::<Vec<_>>());
+                        let before = geometry(&ui);
+                        if floating || matches!(what, What::Start | What::Clips | What::Agenda) {
+                            assert!(before.0.is_some());
+                        }
+                        if count == 2 && what == What::Quick(Quick::Main) {
+                            assert!(before.0.is_none(), "inline preference must still work");
+                        }
+                        st.track.as_mut().unwrap().title = titles[1].into();
+                        ui.refresh(st, motion, &shown, views::topic::PILL)?;
+                        assert_eq!(before, geometry(&ui), "{what:?} {edge:?} {scale} {count}");
+                        if what == What::Quick(Quick::Main) {
+                            shown.panel.as_mut().unwrap().what = What::Quick(Quick::Sound);
+                            ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                            assert_eq!(before.0.map(|r| r.x), geometry(&ui).0.map(|r| r.x));
+                            shown.panel.as_mut().unwrap().what = what.clone();
+                            ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                            assert_eq!(before, geometry(&ui));
+                        }
+                    }
+                }
+            }
+        }
+        st.track.as_mut().unwrap().title = "Track".into();
         Ok(())
     }
 

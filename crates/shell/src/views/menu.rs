@@ -108,6 +108,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Pages => Page::ALL
+            .into_iter()
+            .map(|p| {
+                let (icon, title) = super::settings::page(p);
+                i(icon, title, Act::Open(What::Settings(p)))
+            })
+            .collect(),
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

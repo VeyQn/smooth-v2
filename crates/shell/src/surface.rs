@@ -1,7 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{Ctx, Drawn, Out, ScrollContent, Spot, Sprite, Ui};
 use crate::views;
 use desktop_bar_compose::glass::{fade, go, scale, zoom};
 use desktop_bar_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -57,6 +57,7 @@ pub enum Place {
 
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
+    content: ScrollContent,
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
@@ -72,7 +73,7 @@ struct Body {
 }
 
 impl Body {
-    fn new(cx: &Cx, area: Rect, total: f32) -> Result<Body> {
+    fn new(cx: &Cx, area: Rect, total: f32, content: ScrollContent) -> Result<Body> {
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -88,7 +89,7 @@ impl Body {
         thumb.SetBrush(&c.CreateColorBrushWithColor(desktop_bar_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { content, clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -118,7 +119,7 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
-                    views::body(&mut ui, w);
+                    views::body(&mut ui, w, self.content);
                     *out = ui.out;
                 })
             })?;
@@ -166,13 +167,13 @@ impl Body {
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
         // Clear of the edges, where everything fades. At the top the heading above it comes along.
-        const EDGE: f32 = 24.0;
-        if r.y < 60.0 {
+        let edge = ((self.area.h - r.h) * 0.5).clamp(0.0, 24.0);
+        if r.y < 60.0 && r.bottom() <= self.area.h {
             self.go(cx, w, 0.0, spring)
-        } else if r.y - EDGE < self.scroll {
-            self.go(cx, w, r.y - EDGE, spring)
-        } else if r.bottom() + EDGE > self.scroll + self.area.h {
-            self.go(cx, w, r.bottom() + EDGE - self.area.h, spring)
+        } else if r.y - edge < self.scroll {
+            self.go(cx, w, r.y - edge, spring)
+        } else if r.bottom() + edge > self.scroll + self.area.h {
+            self.go(cx, w, r.bottom() + edge - self.area.h, spring)
         } else {
             Ok(())
         }
@@ -330,10 +331,10 @@ impl Page {
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
-            Some((area, total)) if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) => {
-                let mut b = Body::new(cx, area, total)?;
+            Some((area, total)) if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total || b.content != self.out.content) => {
+                let mut b = Body::new(cx, area, total, self.out.content)?;
                 if !swap {
-                    if let Some(old) = &self.body {
+                    if let Some(old) = self.body.as_ref().filter(|o| o.content == b.content) {
                         b.scroll = old.scroll.clamp(0.0, b.limit());
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }

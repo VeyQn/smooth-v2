@@ -32,11 +32,15 @@ fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
+fn results_height(st: &State) -> f32 {
+    let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
+    // Enough for any of them, so that it stays as it is while going through the list.
+    st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE + if matches!(h.icon, IconRef::File(_)) { 14.0 } else { 0.0 }).fold(list, f32::max)
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
-        let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
-        // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
+        let list = results_height(st);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
@@ -101,6 +105,9 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
+    if searching(st) {
+        return result_cards(ui, a);
+    }
     ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
     if pins.is_empty() {
@@ -148,6 +155,16 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
     a.cut_bottom(12.0);
+    let height = results_height(st);
+    if a.h + 0.01 < height && !st.results.is_empty() {
+        ui.out.body = Some((a, height));
+    } else {
+        result_cards(ui, a);
+    }
+}
+
+fn result_cards(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
     let mut side = a.cut_right(a.w * 0.4);
     a.cut_right(14.0);
     if st.results.is_empty() {

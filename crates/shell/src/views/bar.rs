@@ -194,7 +194,49 @@ fn compact(ui: &mut Ui, i: Island) {
             }
             g::PLAY
         }
-        Island::Pill => g::HOME,
+        // A transient can arrive while a panel is holding the row still.
+        // Keep the actual action, icon and an accessible label in its slot.
+        Island::Pill => match st.pill() {
+            Pill::Toast => {
+                if a.w >= 118.0 {
+                    if let Some(t) = &st.toast {
+                        let mut row = a.inset(8.0, 0.0);
+                        let dismiss = row.cut_right(28.0);
+                        ui.icon_button(dismiss.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(t.note.id));
+                        let title = if t.note.title.is_empty() { &t.note.app } else { &t.note.title };
+                        if row.h >= 36.0 && !t.note.body.is_empty() {
+                            ui.text(title, rect(row.x, row.cy() - 17., row.w, 17.), 12.5, 600, c.text);
+                            ui.text(&t.note.body, rect(row.x, row.cy(), row.w, 16.), 11.5, 400, c.dim);
+                        } else {
+                            ui.text(title, row, 12.5, 600, c.text);
+                        }
+                        return;
+                    }
+                }
+                g::BELL
+            }
+            Pill::Volume => {
+                if a.w >= 80.0 {
+                    let mut row = a.inset(10.0, 0.0);
+                    ui.p.icon(volume_glyph(st), row.cut_left(20.0), 16.0, c.text);
+                    ui.center(&percent(if st.sound.muted { 0.0 } else { st.sound.volume }), row, 12.0, 600, c.text);
+                    return;
+                }
+                volume_glyph(st)
+            }
+            Pill::Shot => g::PICTURE,
+            Pill::Agents => g::CODE,
+            Pill::Next(..) => g::CALENDAR,
+            Pill::Timer => g::TIMER,
+            Pill::Code => {
+                if st.code.as_ref().is_some_and(|k| k.copied) {
+                    g::CHECK
+                } else {
+                    g::KEY
+                }
+            }
+            _ => g::HOME,
+        },
         Island::Disk => g::DISK,
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
@@ -251,7 +293,8 @@ fn draw_item(ui: &mut Ui, i: Island) {
         _ => {}
     }
     let raw = natural(st, sh, ctx, i).0;
-    if a.w + 1.5 < raw {
+    let media = i == Island::Pill && st.pill() == Pill::Media && a.w >= media_padding(st) + 30.0;
+    if (a.w + 1.5 < raw && !media) || (i == Island::Pill && st.pill() == Pill::Toast && h < 58.0) {
         if let Some(button) = ui.out.spots.first_mut() {
             button.tip = Some(if button.detail.is_empty() { button.label.clone() } else { format!("{} · {}", button.label, button.detail) });
         }
@@ -697,6 +740,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
+    // A previously empty dock may gain its first task during an open
+    // panel. Keep Start usable without drawing a button outside the glass.
+    if f.ui.as_ref().is_some_and(|ui| ui.p.area().w + 0.01 < 10.0 + 2.0 * slot) {
+        return;
+    }
     let visible = st.dock.view(ctx.monitor, &items, ctx.apps, st.active);
     for index in visible.clone() {
         let item = &items[index];
@@ -817,6 +865,10 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (height - shot) / 2.0, w, shot))
 }
 
+fn media_padding(st: &State) -> f32 {
+    8.0 + 30.0 + 10.0 + 16.0 + if st.cfg.home.spectrum { 14.0 + 28.0 } else { 0.0 }
+}
+
 fn pill(f: &mut Flow, st: &State) {
     // Keep the two label baselines together when the pill is shorter.
     let lines = |r: Rect| {
@@ -873,7 +925,8 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let available = f.ui.as_ref().map_or(210.0, |ui| (ui.p.area().w - media_padding(st)).max(1.0));
+            let shown = w.clamp(60.0, 210.0).min(available);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (lines(r).0, Some(lines(r).1)) };

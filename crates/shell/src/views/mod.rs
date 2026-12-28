@@ -3,6 +3,8 @@ pub mod agenda;
 pub mod bar;
 pub mod bin;
 pub mod clips;
+#[cfg(test)]
+mod coverage;
 pub mod dock;
 pub mod downloads;
 pub mod editor;
@@ -16,7 +18,7 @@ pub mod welcome;
 pub mod widgets;
 
 use crate::state::*;
-use crate::ui::{Ctx, Ui};
+use crate::ui::{Ctx, ScrollContent, Ui};
 use desktop_bar_compose::painter::Shared;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
@@ -102,7 +104,7 @@ pub fn topics(w: &What) -> u32 {
         What::Switcher => APPS | VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | NOTES,
         What::Weather => WEATHER,
-        What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
+        What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA | VIEW,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
@@ -156,8 +158,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Agenda => ("agenda".into(), format!("{:?}", st.active_agenda())),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
-        // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        // The results and the app grid have distinct scroll positions.
+        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),
     };
@@ -207,6 +209,21 @@ pub fn radius(w: &What, h: f32) -> f32 {
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
+    // Fixed-height pages need a scroll surface when the available space
+    // is smaller than the entire page. Use the same draw code and actions.
+    use desktop_bar_core::config::Island::*;
+    if matches!(w, What::Widget(Memory | Cpu | Network | Disk | ScreenTime | Github) | What::Weather | What::Menu(_) | What::Welcome(_) | What::Code | What::Shot) {
+        let natural = size(ui.st, ui.p.shared(), ui.ctx, w).1;
+        if ui.p.area().h + 0.01 < natural {
+            ui.out.body = Some((ui.p.area(), natural));
+            ui.out.content = ScrollContent::Page;
+            return;
+        }
+    }
+    paint(ui, w);
+}
+
+fn paint(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
@@ -233,7 +250,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
-pub fn body(ui: &mut Ui, w: &What) {
+pub fn body(ui: &mut Ui, w: &What, content: ScrollContent) {
+    match content {
+        ScrollContent::Page => return paint(ui, w),
+        ScrollContent::QuickGrid => return quick::grid(ui, ui.p.area(), true),
+        ScrollContent::Microphone => return quick::input_devices(ui, ui.p.area(), true),
+        ScrollContent::List => {}
+    }
     match w {
         What::Home => home::body(ui),
         What::Agenda => agenda::body(ui),

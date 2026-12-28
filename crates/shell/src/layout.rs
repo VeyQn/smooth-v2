@@ -89,9 +89,34 @@ fn arrange(items: &[Item<Island>], plan: &Plan, screen: f32, gap: f32) -> Vec<Pl
     row
 }
 
+#[derive(Clone)]
 pub struct Row {
     pub places: Vec<(Island, Rect)>,
     pub expanded: Option<Island>,
+}
+
+impl Row {
+    /// Keep the slots that the user saw when they opened a panel. Changes in
+    /// task count can use those slots (including More) without moving Start.
+    /// The vertical extent of an expanded page can still follow its content.
+    pub fn update(&mut self, st: &State, ctx: &mut Ctx, request: Option<(Island, (f32, f32))>) {
+        for (i, r) in &mut self.places {
+            if *i == Island::Apps {
+                let slot = bar::dock_slot(st, ctx.monitor);
+                ctx.apps = fit_apps(bar::dock_count(st, ctx.monitor), slot, 10.0 + slot, r.w + 0.001);
+            }
+            if Some(*i) == self.expanded {
+                if let Some((_, (_, h))) = request {
+                    let bottom = st.cfg.bar.edge == Edge::Bottom;
+                    let inset = if bottom { ctx.h - r.bottom() } else { r.y };
+                    r.h = h.min((ctx.h - MARGIN - inset).max(1.0));
+                    if bottom {
+                        r.y = ctx.h - inset - r.h;
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, (f32, f32))>) -> Row {
@@ -203,7 +228,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
     let place = |p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { row.pill } else { row.button };
         let h = match grown {
-            Some((i, s)) if i == p.kind => s.1,
+            Some((i, s)) if i == p.kind => s.1.min((ctx.h - MARGIN - (center - rest / 2.0)).max(1.0)),
             _ if p.kind == Island::Pill => bar::pill_height(st),
             _ => row.button,
         };
@@ -213,10 +238,16 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
     Row { places: placed.into_iter().map(place).collect(), expanded: grown.map(|(i, _)| i) }
 }
 
-/// Keep the whole row clear, even when a notification makes the pill taller.
+#[cfg(test)]
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
+    row_popover(st, ctx, from, size, bar::pill_height(st))
+}
+
+/// Keep the whole painted row clear, including when a notification
+/// expires after opening the menu.
+pub fn row_popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32), pill: f32) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    above(st, ctx, rect(from.cx(), if st.cfg.bar.edge == Edge::Bottom { ctx.h } else { 0.0 }, 0.0, 0.0), size, gap)
+    beside(st, ctx, rect(from.cx(), if st.cfg.bar.edge == Edge::Bottom { ctx.h } else { 0.0 }, 0.0, 0.0), size, gap, pill)
 }
 
 /// One bounded viewport for painting, clipping, scrolling and hit testing.
@@ -227,8 +258,12 @@ fn fit(ctx: Ctx, s: (f32, f32), edge: f32) -> (f32, f32) {
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
+    beside(st, ctx, from, s, gap, bar::pill_height(st))
+}
+
+fn beside(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32, pill: f32) -> Rect {
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    let extent = (band(st).inset + bar::pill_height(st) + gap).max(MARGIN);
+    let extent = (band(st).inset + pill + gap).max(MARGIN);
     let (w, h) = fit(ctx, s, extent);
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
     let offset = if bottom { ctx.h - from.y } else { from.bottom() };

@@ -157,12 +157,23 @@ impl PartialEq for Drawn {
     }
 }
 
+/// Which part of a page is backed by the tiled scrolling surface.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScrollContent {
+    #[default]
+    List,
+    Page,
+    QuickGrid,
+    Microphone,
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
+    pub content: ScrollContent,
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,

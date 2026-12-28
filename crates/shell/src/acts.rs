@@ -148,6 +148,14 @@ impl App {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
+            Act::PreviewPage(at) => {
+                match self.panel() {
+                    Some(What::Windows(_)) => self.st.preview_start = at,
+                    Some(What::Switcher) => self.st.selected = at.min(self.st.switch.len().saturating_sub(1)),
+                    _ => return,
+                }
+                self.dirty |= topic::VIEW;
+            }
             Act::Window(h) => {
                 self.cancel_launch_focus();
                 self.close(false);

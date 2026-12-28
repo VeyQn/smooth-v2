@@ -68,6 +68,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Page selector on displays too small for the settings sidebar.
+    Pages,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -178,6 +180,7 @@ pub enum Act {
     EndTask(String),
     EndProcess(u32),
     Window(isize),
+    PreviewPage(usize),
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -423,6 +426,7 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    pub preview_start: usize,
     pub displays: Vec<(isize, String)>,
     pub monitor: isize,
     /// The main one of the screens with a bar.
@@ -535,6 +539,7 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            preview_start: 0,
             displays: Vec::new(),
             monitor: 0,
             main: 0,

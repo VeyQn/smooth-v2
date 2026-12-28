@@ -1,0 +1,154 @@
+//! Exercise the hit targets returned by the real painter, including the
+//! scrollable surface. No user settings, clipboard or desktop are involved.
+use super::*;
+use crate::ui::Out;
+use desktop_bar_compose::Gfx;
+use desktop_bar_core::{
+    config::{Edge, Island, Size},
+    rect, Rect,
+};
+use windows::Win32::System::WinRT::*;
+
+fn targets(st: &State, ctx: Ctx, w: &What, area: Rect, out: &Out, issues: &mut Vec<String>) {
+    for s in &out.spots {
+        let r = s.r;
+        if r.x < -0.5 || r.y < -0.5 || r.right() > area.w + 0.5 || r.bottom() > area.h + 0.5 || r.h < 12.0 || r.w < 10.0 {
+            issues.push(format!("{w:?} {:.0}x{:.0} {:?} {:?} {:?} outside {area:?}", ctx.w, ctx.h, st.cfg.general.size, s.label, r));
+        }
+    }
+}
+
+#[test]
+fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let _apt = Apartment;
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    let gfx = Gfx::new()?;
+    let mut st = State::new(Default::default(), desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+    st.win11 = true;
+    st.cfg.home.notifications = true;
+    st.cfg.feeds.clipboard = true;
+    st.stats.disks = vec![Default::default(); 6];
+    st.screens.push(desktop_bar_platform::power::Screen { monitor: 2, level: 0.4 });
+    st.sound.inputs = vec![desktop_bar_platform::audio::Device::default(); 12];
+    st.apps = (0..10).map(|n| desktop_bar_platform::apps::App { id: format!("test{n}"), name: format!("Test{n}"), ..Default::default() }).collect();
+    st.drafts.insert(Field::Search, desktop_bar_core::edit::TextBox::new("test"));
+    st.results = crate::search::results(&st, "test");
+    st.selected = 6;
+    for i in 0..12 {
+        use desktop_bar_core::stash::{Picture, StashKind};
+        st.stash.push(StashKind::Image(format!("example-{i}.png")), 10 + i, Some(Picture { w: 640, h: 480, bytes: 42, shot: true }));
+        let mut icon = desktop_bar_platform::tray::Icon::default();
+        icon.pin_key = format!("item{i}");
+        icon.image = Some(std::sync::Arc::new(desktop_bar_platform::image::Pixels { w: 1, h: 1, bgra: vec![0; 4] }));
+        st.tray.push(icon);
+    }
+    st.clips = st.stash.items.iter().map(|i| i.id).collect();
+    st.shot = Some(Shot { id: st.clips[6], until: std::time::Instant::now() + std::time::Duration::from_secs(60), away: false });
+    for hwnd in 1..=16 {
+        st.wins.push(desktop_bar_platform::wins::Win { hwnd, title: "Test".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 2 });
+        st.owner.insert(hwnd, "example".into());
+        st.switch.push(hwnd);
+    }
+    st.sound.sessions = vec![desktop_bar_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
+    let mut pages = vec![What::Start, What::Clips, What::Home, What::Agenda, What::Menu(Menu::Language), What::Menu(Menu::Bar), What::Menu(Menu::Power)];
+    pages.extend([Quick::Main, Quick::Wifi, Quick::Bluetooth, Quick::Sound, Quick::Microphone, Quick::Power, Quick::Tray].map(What::Quick));
+    pages.extend([Island::Memory, Island::Cpu, Island::Network, Island::Disk, Island::Apps, Island::ScreenTime, Island::Downloads, Island::Bin, Island::Ai].map(What::Widget));
+    pages.extend(Page::ALL.map(What::Settings));
+    pages.push(What::Menu(Menu::Pages));
+    pages.extend([What::Shot, What::Windows("example".into()), What::Switcher]);
+    let mut issues = vec![];
+    for (width, height, dpi, size) in [
+        (1920., 1080., 1., Size::Normal),
+        (1366., 768., 1.5, Size::Normal),
+        (1920., 1080., 2., Size::Normal),
+        (1920., 1080., 1.5, Size::Larger),
+        (1366., 768., 1.25, Size::Larger),
+        (1366., 768., 1.5, Size::Larger),
+        (1366., 768., 2.0, Size::Larger),
+        (1280., 720., 2.0, Size::Larger),
+        (1080., 1920., 1.5, Size::Large),
+        (1080., 1920., 2.0, Size::Larger),
+        (1280., 720., 1.0, Size::Small),
+        (1280., 720., 1.75, Size::Veyqn),
+    ] {
+        st.cfg.general.size = size;
+        let scale = dpi * size.factor();
+        let ctx = Ctx { apps: 5, monitor: 2, w: width / scale, h: height / scale };
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            st.mixer = edge == Edge::Bottom;
+            let from = rect(1., 1., 30., 30.);
+            gfx.offscreen(950, 650, 1.0, |p| {
+                for w in &pages {
+                    let requested = super::size(&st, &gfx.shared, ctx, w);
+                    let r = match w {
+                        What::Settings(_) | What::Switcher => crate::layout::middle(ctx, requested),
+                        What::Menu(_) => crate::layout::at(&st, ctx, 0., 0., requested),
+                        _ => crate::layout::popover(&st, ctx, from, requested),
+                    };
+                    assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= ctx.w + 0.01 && r.bottom() <= ctx.h + 0.01, "{w:?}: {r:?}");
+                    let canvas = rect(0., 0., r.w, r.h);
+                    let mut out = Out::default();
+                    p.inner(canvas, |p| {
+                        let mut ui = Ui::new(p, &st, ctx);
+                        draw(&mut ui, w);
+                        out = ui.out;
+                    });
+                    targets(&st, ctx, w, canvas, &out, &mut issues);
+                    let mut list = Out::default();
+                    if let Some((viewport, h)) = out.body {
+                        if viewport.h < 28.0 || viewport.w < 30.0 || viewport.bottom() > r.h + 0.5 || viewport.right() > r.w + 0.5 {
+                            issues.push(format!("{w:?} invalid viewport {viewport:?} on {canvas:?}"));
+                        }
+                        let content = rect(0., 0., viewport.w, h);
+                        p.inner(content, |p| {
+                            let mut ui = Ui::new(p, &st, ctx);
+                            body(&mut ui, w, out.content);
+                            list = ui.out;
+                        });
+                        assert!(list.body.is_none(), "{w:?} nested scrolling surface");
+                        targets(&st, ctx, w, content, &list, &mut issues);
+                    }
+                    match w {
+                        What::Clips => {
+                            assert!(out.spots.iter().any(|s| matches!(s.act, Act::Paste(_)) && s.r.w >= 64.0 && s.r.h >= 34.0));
+                        }
+                        What::Windows(_) | What::Switcher => {
+                            let windows = out.spots.iter().filter(|s| matches!(s.act, Act::Window(_))).count();
+                            assert!(windows > 0);
+                            assert_eq!(windows, out.thumbs.len(), "{w:?}: every visible entry has live preview space");
+                            assert_eq!(windows < 16, out.spots.iter().any(|s| matches!(s.act, Act::PreviewPage(_))));
+                            if w == &What::Switcher {
+                                assert!(out.spots.iter().any(|s| matches!(s.act, Act::Window(7))));
+                            }
+                        }
+                        What::Quick(Quick::Main) => {
+                            assert!(out.spots.iter().any(|s| matches!(s.act, Act::Session(Session::Lock)) && s.r.h >= 35.9));
+                            assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Menu(Menu::Power))) && s.r.h >= 35.9));
+                            assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Settings(Page::General))) && s.r.h >= 35.9));
+                            assert!(out.spots.iter().chain(&list.spots).any(|s| matches!(s.act, Act::NotesOpen) && s.r.h >= 37.9));
+                            assert_eq!(out.spots.iter().chain(&list.spots).filter(|s| matches!(s.act, Act::Tray(_))).count(), 12);
+                        }
+                        What::Start => {
+                            assert!(out.spots.iter().chain(&list.spots).any(|s| matches!(s.act, Act::Result(6)) && s.r.h >= 46.9));
+                            assert!(out.ring.or(list.ring).is_some());
+                        }
+                        _ => {}
+                    }
+                }
+            })?;
+        }
+    }
+    issues.sort();
+    issues.dedup();
+    assert!(issues.is_empty(), "{} issues\n{}", issues.len(), issues.join("\n"));
+    Ok(())
+}
