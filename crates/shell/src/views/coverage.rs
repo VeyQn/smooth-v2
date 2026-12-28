@@ -62,11 +62,27 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         st.switch.push(hwnd);
     }
     st.sound.sessions = vec![desktop_bar_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
-    let mut pages = vec![What::Start, What::Clips, What::Home, What::Agenda, What::Menu(Menu::Language), What::Menu(Menu::Bar), What::Menu(Menu::Power)];
+    st.code = Some(Code { from: "Sample".into(), digits: "12345678".into(), copied: false, until: st.shot.unwrap().until });
+    let mut pages = vec![What::Start, What::Clips, What::Home, What::Agenda, What::Weather, What::Code];
+    pages.extend([0, 1, 2].map(What::Welcome));
+    pages.extend(
+        [
+            Menu::Language,
+            Menu::Bar,
+            Menu::Power,
+            Menu::Pages,
+            Menu::App("example".into()),
+            Menu::StartApp("test0".into()),
+            Menu::Uninstall("test0".into()),
+            Menu::File("example.txt".into()),
+            Menu::Stash(st.clips[0]),
+            Menu::Tray(Some(1), "item1".into()),
+        ]
+        .map(What::Menu),
+    );
     pages.extend([Quick::Main, Quick::Wifi, Quick::Bluetooth, Quick::Sound, Quick::Microphone, Quick::Power, Quick::Tray].map(What::Quick));
     pages.extend([Island::Memory, Island::Cpu, Island::Network, Island::Disk, Island::Apps, Island::ScreenTime, Island::Downloads, Island::Bin, Island::Ai].map(What::Widget));
     pages.extend(Page::ALL.map(What::Settings));
-    pages.push(What::Menu(Menu::Pages));
     pages.extend([What::Shot, What::Windows("example".into()), What::Switcher]);
     let mut issues = vec![];
     for (width, height, dpi, size) in [
@@ -82,6 +98,10 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         (1080., 1920., 2.0, Size::Larger),
         (1280., 720., 1.0, Size::Small),
         (1280., 720., 1.75, Size::Veyqn),
+        (1024., 768., 1.5, Size::Small),
+        (1600., 900., 1.75, Size::Large),
+        (1440., 900., 1.25, Size::Veyqn),
+        (3840., 2160., 2.0, Size::Normal),
     ] {
         st.cfg.general.size = size;
         let scale = dpi * size.factor();
@@ -94,7 +114,7 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                 for w in &pages {
                     let requested = super::size(&st, &gfx.shared, ctx, w);
                     let r = match w {
-                        What::Settings(_) | What::Switcher => crate::layout::middle(ctx, requested),
+                        w if crate::overlay::in_the_middle(w) => crate::layout::middle(ctx, requested),
                         What::Menu(_) => crate::layout::at(&st, ctx, 0., 0., requested),
                         _ => crate::layout::popover(&st, ctx, from, requested),
                     };

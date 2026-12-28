@@ -583,7 +583,11 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (mut panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let switching = panel.as_ref().is_some_and(|p| !self.pop.iter().chain(self.sheet.iter()).chain(self.bar.iter().map(|(_, s)| s)).any(|s| s.what == p.what))
+        // A handoff to another monitor is a replacement too. A local
+        // dismissal fade would put the old panel on screen beside the new one.
+        let switching = (shown.panel.is_some() && panel.is_none())
+            || (shown.menu.is_some() && menu.is_none())
+            || panel.as_ref().is_some_and(|p| !self.pop.iter().chain(self.sheet.iter()).chain(self.bar.iter().map(|(_, s)| s)).any(|s| s.what == p.what))
             || menu.as_ref().is_some_and(|p| self.menu.as_ref().is_none_or(|s| s.what != p.what));
         if switching {
             // A quick close and reopen can straddle two refreshes. Remove
@@ -1739,6 +1743,64 @@ mod tests {
                 let h = ui.strip_height() as f32;
                 assert_eq!(ui.edge_wall.visual.Size()?.Y, h);
                 assert_eq!(ui.edge_wall.visual.Offset()?.Y, if edge == Edge::Bottom { m.h as f32 - h } else { 0. });
+            }
+        }
+        mixed_display_handoff(&gfx, &mut st)
+    }
+
+    // The previous monitor can still have a fading panel when a second
+    // shortcut arrives. Check the composition trees and hit regions together.
+    fn mixed_display_handoff(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
+        use desktop_bar_core::arrange::Zone;
+        st.win11 = true;
+        st.cfg.bar.all_screens = true;
+        st.cfg.bar.floating_panels = true;
+        st.cfg.general.size = desktop_bar_core::config::Size::Normal;
+        st.displays = vec![(1, "Main".into()), (2, "Left".into())];
+        let mut plan = st.cfg.bar.plan("");
+        plan.place(Island::Apps, Zone::Left, 0);
+        st.cfg.bar.save_plan("Left", plan);
+        let main = Monitor { id: 1, name: "Main".into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1., primary: true };
+        let left = Monitor { id: 2, name: "Left".into(), x: -2560, y: -360, w: 2560, h: 1440, scale: 1.5, primary: false };
+        let motion = Motion::default();
+        for edge in [Edge::Bottom, Edge::Top] {
+            st.cfg.bar.edge = edge;
+            let mut screens = [Overlay::new(gfx, st, &main)?, Overlay::new(gfx, st, &left)?];
+            let mut shown = Shown::default();
+            for ui in &mut screens {
+                ui.refresh(st, motion, &shown, views::topic::ALL)?;
+            }
+            for (i, what) in [(0, What::Home), (1, What::Clips), (0, What::Start), (1, What::Start), (0, What::Clips), (1, What::Agenda)] {
+                st.monitor = screens[i].m.id;
+                // Simulate a stale origin from the other monitor's music panel.
+                let from = screens[1 - i].island(Island::Pill).unwrap();
+                shown.panel = Some(Panel { what: what.clone(), monitor: st.monitor, source: None, from });
+                for ui in &mut screens {
+                    ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                    if ui.m.id != st.monitor {
+                        assert!(ui.pop.is_none());
+                        assert_eq!(ui.panels.Children()?.Count()?, 0, "old panel still drawn after changing monitors");
+                        continue;
+                    }
+                    let panel = ui.pop.as_ref().unwrap();
+                    let r = panel.rect;
+                    assert_eq!(panel.what, what);
+                    assert_eq!(ui.panels.Children()?.Count()?, 1);
+                    let anchor = panel.glass.root.CenterPoint()?;
+                    let near = if edge == Edge::Bottom { r.bottom() } else { r.y };
+                    assert!((anchor.Y - near * ui.scale).abs() < 1.0);
+                    for (_, bar) in &ui.bar {
+                        assert!(if edge == Edge::Bottom { r.bottom() < bar.rect.y } else { r.y > bar.rect.bottom() });
+                    }
+                    let x = (r.cx() * ui.scale).round() as i32;
+                    let y = (r.cy() * ui.scale).round() as i32;
+                    let (lx, ly) = ui.desktop_point(x + ui.m.x, y + ui.m.y);
+                    assert!(matches!(ui.hit(st, lx, ly), Some((Slot::Pop, _))));
+                    assert!(ui.region.iter().any(|&(l, t, r, b, _)| l <= x && x < r && t <= y && y < b));
+                    if what == What::Start && i == 1 {
+                        assert_eq!(r.x, layout::MARGIN, "left-aligned Start must follow its own display");
+                    }
+                }
             }
         }
         Ok(())
