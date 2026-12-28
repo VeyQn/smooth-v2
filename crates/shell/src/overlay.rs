@@ -907,7 +907,7 @@ impl Overlay {
     /// button, including when a different panel has grown across it.
     fn bin_rects(&self, st: &State) -> Option<(Rect, crate::landing::Zone)> {
         use crate::landing::{overlaps, zone};
-        if self.kept_off || self.side != Side::Here || self.input_hidden || !st.cfg.bar.shows(Island::Bin) {
+        if self.kept_off || self.side != Side::Here || self.input_hidden || !st.order_on(self.m.id).contains(&Island::Bin) {
             return None;
         }
         let k = self.scale;

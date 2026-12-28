@@ -277,6 +277,7 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
+        Island::ScreenTime if !st.cfg.screen_time() => tr("Off").into(),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
     }
@@ -315,6 +316,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::Downloads => w("Downloads"),
         Island::Bin => w("Recycle Bin"),
+        Island::ScreenTime if !st.cfg.screen_time() => Some((tr("Screen time").into(), Act::Open(What::Settings(Page::Privacy)))),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
@@ -596,6 +598,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
                 f.gap(if i > 0 { 3.0 } else { 0.0 });
             }
+        }
+        Island::ScreenTime if !st.cfg.screen_time() => {
+            f.gap(13.0);
+            f.icon(g::CLOCK, 15.0, c.dim);
+            f.gap(6.0);
+            f.text(tr("Off"), 12.5, 500, c.dim);
+            f.gap(13.0);
         }
         Island::ScreenTime => {
             for (id, _) in st.screen.top(day, 3) {

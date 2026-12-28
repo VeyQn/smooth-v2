@@ -601,3 +601,5 @@ Drop to recycle = Pustit do koše
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} je spuštěný. Nainstalovat verzi {} pro tento účet Windows a restartovat Desktop Bar?
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Nastavení a připnuté položky zůstanou zachovány. Restartováním se vymažou nepřipnuté položky v historii schránky.
 Could not verify Desktop Bar. Please try again. = Desktop Bar se nepodařilo ověřit. Zkuste to znovu.
+Enable recording in Privacy = Zapněte záznam v Soukromí
+Paused until a connected display shows Screen time = Pozastaveno, dokud se na připojené obrazovce nezobrazí Čas u obrazovky

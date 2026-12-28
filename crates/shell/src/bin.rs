@@ -61,7 +61,7 @@ impl App {
     pub fn refresh_bin(&mut self) {
         let panel = self.panel() == Some(&What::Widget(Island::Bin));
         self.later(Tick::Bin, if panel { 3500 } else { 15000 });
-        if self.run.hands_off || self.st.bin.busy || self.st.bin.pending || (!panel && !self.st.cfg.bar.shows(Island::Bin)) {
+        if self.run.hands_off || self.st.bin.busy || self.st.bin.pending || (!panel && !self.st.uses(Island::Bin)) {
             return;
         }
         let generation = self.st.bin.generation;
@@ -125,7 +125,7 @@ impl App {
 
     pub fn bin_capture(&mut self, h: isize, on: bool) {
         if on {
-            if self.st.bin.busy || !self.st.cfg.bar.shows(Island::Bin) {
+            if self.st.bin.busy || !self.st.uses(Island::Bin) {
                 return;
             }
             self.st.bin.capture = Some(h);

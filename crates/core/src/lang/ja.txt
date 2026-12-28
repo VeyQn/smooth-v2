@@ -603,3 +603,5 @@ Drop to recycle = 離してごみ箱に移動
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} を実行中です。この Windows アカウントにバージョン {} をインストールし、Desktop Bar を再起動しますか？
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = 設定とピン留めした項目は保持されます。再起動するとクリップボードの履歴からピン留めしていない項目が削除されます。
 Could not verify Desktop Bar. Please try again. = Desktop Bar を確認できませんでした。もう一度お試しください。
+Enable recording in Privacy = プライバシーで記録を有効にする
+Paused until a connected display shows Screen time = 接続中のディスプレイにスクリーンタイムが表示されるまで一時停止中

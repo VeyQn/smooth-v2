@@ -603,3 +603,5 @@ Drop to recycle = Soltar en la papelera
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} está en ejecución. ¿Instalar la versión {} para esta cuenta de Windows y reiniciar Desktop Bar?
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Se conservarán los ajustes y los elementos fijados. Al reiniciar se borrarán los elementos sin fijar del historial del portapapeles.
 Could not verify Desktop Bar. Please try again. = No se pudo verificar Desktop Bar. Inténtalo de nuevo.
+Enable recording in Privacy = Activa el registro en Privacidad
+Paused until a connected display shows Screen time = En pausa hasta que una pantalla conectada muestre el tiempo de uso

@@ -1418,7 +1418,7 @@ impl App {
     pub fn dragged(&mut self, h: isize, at: Option<(i32, i32, bool)>) {
         self.drag_bin(h, at);
         let stash = self.st.cfg.feeds.clipboard && !crate::take::OURS.load(Relaxed);
-        if !stash && !self.st.cfg.bar.shows(Island::Bin) {
+        if !stash && !self.st.uses(Island::Bin) {
             return;
         }
         let Some(n) = self.index(h) else { return };

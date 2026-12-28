@@ -604,3 +604,5 @@ Drop to recycle = Thả vào Thùng rác
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} đang chạy. Cài đặt phiên bản {} cho tài khoản Windows này và khởi động lại Desktop Bar?
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Cài đặt và các mục đã ghim được giữ lại. Khi khởi động lại, các mục chưa ghim trong lịch sử bảng tạm sẽ bị xóa.
 Could not verify Desktop Bar. Please try again. = Không thể xác minh Desktop Bar. Vui lòng thử lại.
+Enable recording in Privacy = Bật ghi lại trong Quyền riêng tư
+Paused until a connected display shows Screen time = Tạm dừng cho đến khi màn hình được kết nối hiển thị thời gian sử dụng

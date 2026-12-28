@@ -436,6 +436,17 @@ pub struct State {
 }
 
 impl State {
+    /// Only the currently managed displays count. A saved override can
+    /// outlive the monitor or be set aside by single-bar mode.
+    pub fn order_on(&self, monitor: isize) -> &[Island] {
+        self.cfg.bar.order_on(self.display_key(monitor))
+    }
+    pub fn uses(&self, island: Island) -> bool {
+        self.displays.iter().any(|(m, _)| self.order_on(*m).contains(&island))
+    }
+    pub fn record_screen(&self) -> bool {
+        self.cfg.screen_time() && self.uses(Island::ScreenTime)
+    }
     pub fn display_key(&self, monitor: isize) -> &str {
         // Single-bar mode edits the default plan. Keep display overrides on
         // disk so switching back to multiple screens restores each one.
@@ -647,6 +658,7 @@ impl State {
             && self.cfg.feeds.clipboard
             && self.cfg.alerts.copy_feedback
             && !self.cfg.alerts.do_not_disturb
+            && !self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
             && matches!(self.pill(), Pill::Idle | Pill::Media | Pill::Next(..) | Pill::Agents | Pill::Timer)
     }
     pub fn pill(&self) -> Pill {
@@ -743,6 +755,25 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inactive_displays_neither_record_screen_time_nor_poll_for_their_widgets() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.displays = vec![(1, "A".into()), (2, "B".into())];
+        let mut p = st.cfg.bar.plan("B");
+        p.show(Island::ScreenTime, true);
+        st.cfg.bar.save_plan("B", p);
+        st.cfg.bar.use_preset("", desktop_bar_core::arrange::Preset::Minimal);
+        assert!(st.uses(Island::Cpu));
+        assert!(!st.record_screen());
+        st.cfg.feeds.screen_time = true;
+        assert!(st.record_screen());
+        st.cfg.bar.all_screens = false;
+        assert!(!st.record_screen() && !st.uses(Island::Cpu));
+        st.cfg.bar.all_screens = true;
+        st.displays.pop();
+        assert!(!st.record_screen() && !st.uses(Island::Cpu));
+    }
+
     #[test]
     fn single_bar_and_editor_share_the_default_without_losing_an_override() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

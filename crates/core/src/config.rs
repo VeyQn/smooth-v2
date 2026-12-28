@@ -217,11 +217,23 @@ impl Bar {
     }
 
     pub fn toggle_tray_pin(&mut self, key: &str) {
+        self.toggle_tray_pin_on("", key);
+    }
+
+    pub fn toggle_tray_pin_on(&mut self, display: &str, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
         } else {
             self.tray_pins.push(key.to_owned());
-            if !self.order.contains(&Island::Tray) {
+            if self.has_override(display) {
+                let mut p = self.plan(display);
+                if !p.order.contains(&Island::Tray) {
+                    let z = p.zone(Island::Status);
+                    let index = p.order.iter().take_while(|&&i| i != Island::Status).filter(|&&i| p.zone(i) == z).count();
+                    p.place(Island::Tray, z, index);
+                    self.save_plan(display, p);
+                }
+            } else if !self.order.contains(&Island::Tray) {
                 let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
                 self.order.insert(at, Island::Tray);
             }
@@ -294,6 +306,8 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// The presence of a widget (including an imported one) is never consent.
+    pub screen_time: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -335,13 +349,13 @@ impl Default for General {
 impl Default for Look {
     fn default() -> Self {
         Self {
-            theme: Theme::Auto,
+            theme: Theme::Dark,
             glass: Glass::Live,
-            tint: 0.62,
+            tint: 0.34,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
-            speed: MotionSpeed::Normal,
+            speed: MotionSpeed::Relaxed,
             marquee: true,
             album_colour: true,
         }
@@ -351,13 +365,13 @@ impl Default for Bar {
     fn default() -> Self {
         use Island::*;
         Self {
-            edge: Edge::Bottom,
+            edge: Edge::Top,
             layout_version: 2,
             layouts: Default::default(),
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Bin, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
-            floating_panels: false,
+            floating_panels: true,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
@@ -457,7 +471,7 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn screen_time(&self) -> bool {
-        self.bar.shows(Island::ScreenTime)
+        self.feeds.screen_time
     }
     pub fn repair(&mut self) {
         // Old preferences must never turn online providers back on.
@@ -491,7 +505,7 @@ impl Config {
         }
         self.bar.repair_plans();
         self.dock.repair(self.bar.pins.as_deref());
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { Look::default().tint };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -585,7 +599,9 @@ mod tests {
         assert!(c.weather.town.is_none() && c.feeds.github.is_empty() && c.feeds.calendars.is_empty());
         assert!(!c.ai.enabled() && c.alerts.agents == Agents::Off);
         let c = Config::parse("[home]\nmedia = false\n[bar]\norder = [\"screen-time\"]");
-        assert!(!c.home.media && c.screen_time());
+        assert!(!c.home.media && !c.screen_time());
+        assert!(c.bar.order.contains(&Island::ScreenTime));
+        assert!(Config::parse("[feeds]\nscreen_time=true").screen_time());
     }
     #[test]
     fn legacy_feeds_stay_off_and_updating_is_independent() {
@@ -630,8 +646,8 @@ order = ["github", "apps"]
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
-        assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
-        c.bar.floating_panels = true;
+        assert!(Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        c.bar.floating_panels = false;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
@@ -666,7 +682,7 @@ order = ["github", "apps"]
     #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", Size::Normal));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, Look::default().tint, "Ola", Size::Normal));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }

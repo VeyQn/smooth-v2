@@ -24,8 +24,9 @@ fn tray_label(st: &State, i: usize) -> String {
     }
 }
 
-pub(super) fn toggle_pin(key: String) -> Act {
-    Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
+pub(super) fn toggle_pin(display: &str, key: String) -> Act {
+    let display = display.to_owned();
+    Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin_on(&display, &key)))
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
@@ -457,7 +458,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let label = tray_label(st, i);
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
+                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(st.display_key(ui.ctx.monitor), key));
                 let mut row = r.inset(12.0, 0.0);
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(10.0);

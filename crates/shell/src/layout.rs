@@ -216,21 +216,24 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = band(st).inset + bar::pill_height(st) + gap;
-    let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
-    let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
-    let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
-    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
-    rect(x, y, w, h)
+    above(st, ctx, rect(from.cx(), if st.cfg.bar.edge == Edge::Bottom { ctx.h } else { 0.0 }, 0.0, 0.0), size, gap)
+}
+
+/// One bounded viewport for painting, clipping, scrolling and hit testing.
+/// All measurements are logical pixels, including the inset on a scaled output.
+fn fit(ctx: Ctx, s: (f32, f32), edge: f32) -> (f32, f32) {
+    (s.0.min((ctx.w - 2.0 * MARGIN).max(1.0)), s.1.min((ctx.h - edge - MARGIN).max(1.0)))
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
-    let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
-    let row = band(st);
-    let extent = row.inset + bar::pill_height(st);
-    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(ctx.h - extent + 3.0) - gap - s.1 } else { from.bottom().max(extent - 3.0) + gap };
-    rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
+    let bottom = st.cfg.bar.edge == Edge::Bottom;
+    let extent = (band(st).inset + bar::pill_height(st) + gap).max(MARGIN);
+    let (w, h) = fit(ctx, s, extent);
+    let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
+    let offset = if bottom { ctx.h - from.y } else { from.bottom() };
+    let inset = (offset + gap).clamp(extent, (ctx.h - h - MARGIN).max(extent));
+    rect(x, if bottom { ctx.h - inset - h } else { inset }, w, h)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
@@ -240,10 +243,13 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     if if bottom { y > ctx.h - strip } else { y < strip } {
         return above(st, ctx, rect(x, if bottom { ctx.h - strip } else { strip }, 0.0, 0.0), s, 4.0);
     }
-    let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
-    rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
+    let (w, h) = fit(ctx, s, strip + 4.0);
+    let (lo, hi) = if bottom { (MARGIN, ctx.h - strip - 4.0) } else { (strip + 4.0, ctx.h - MARGIN) };
+    let top = if y + h > hi { y - h } else { y };
+    rect(x.clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN)), top.clamp(lo, (hi - h).max(lo)), w, h)
 }
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
+    let s = fit(ctx, s, MARGIN);
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
 
@@ -447,12 +453,15 @@ mod tests {
     fn start_and_search_share_an_anchor() {
         let (ctx, mut st) = screen(1920.0, 1080.0);
         st.cfg.bar.magnify = false;
-        let button = rect(902.0, 1033.0, 36.0, 32.0);
-        for size in [(640.0, 615.0), (800.0, 478.0)] {
-            let r = popover(&st, ctx, button, size);
-            assert_eq!((r.w, r.h), size);
-            assert_eq!(r.cx(), button.cx());
-            assert_eq!(r.bottom(), ctx.h - MARGIN - bar::PILL_H - 10.0);
+        for edge in [Edge::Bottom, Edge::Top] {
+            st.cfg.bar.edge = edge;
+            let button = rect(902.0, if edge == Edge::Top { 15.0 } else { 1033.0 }, 36.0, 32.0);
+            for size in [(640.0, 615.0), (800.0, 478.0)] {
+                let r = popover(&st, ctx, button, size);
+                assert_eq!((r.w, r.h), size);
+                assert_eq!(r.cx(), button.cx());
+                assert_eq!(if edge == Edge::Top { r.y } else { ctx.h - r.bottom() }, MARGIN + bar::PILL_H + 10.0);
+            }
         }
     }
     #[test]
@@ -576,12 +585,25 @@ mod tests {
     }
     #[test]
     fn panels_and_menus_stay_on_the_screen() {
-        let (ctx, st) = screen(1366.0, 768.0);
-        for x in [0.0, 700.0, 1366.0] {
-            let r = above(&st, ctx, rect(x, 720.0, 40.0, 40.0), (400.0, 600.0), 10.0);
-            assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.y >= MARGIN && r.bottom() < 720.0);
-            let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
-            assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
+        for (w, h) in [(1366.0, 768.0), (960.0, 540.0), (512.0, 288.0)] {
+            let (ctx, mut st) = screen(w, h);
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                let bottom = edge == Edge::Bottom;
+                for x in [0.0, w / 2.0, w] {
+                    for size in [(400.0, 600.0), (800.0, 900.0), (200.0, 300.0)] {
+                        for r in [
+                            above(&st, ctx, rect(x, if bottom { h - 48.0 } else { 8.0 }, 40.0, 40.0), size, 10.0),
+                            at(&st, ctx, x, h - 1.0, size),
+                            at(&st, ctx, x, 1.0, size),
+                            at(&st, ctx, x, h / 2.0, size),
+                        ] {
+                            assert!(r.x >= MARGIN && r.right() <= w - MARGIN && r.y >= MARGIN && r.bottom() <= h - MARGIN, "{r:?}");
+                            assert!(if bottom { r.bottom() <= h - STRIP } else { r.y >= STRIP }, "{r:?}");
+                        }
+                    }
+                }
+            }
         }
     }
 }

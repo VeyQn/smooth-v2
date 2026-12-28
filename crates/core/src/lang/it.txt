@@ -600,3 +600,5 @@ Drop to recycle = Rilascia nel Cestino
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} è in esecuzione. Installare la versione {} per questo account Windows e riavviare Desktop Bar?
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Le impostazioni e gli elementi fissati verranno conservati. Il riavvio cancella gli elementi non fissati dalla cronologia degli Appunti.
 Could not verify Desktop Bar. Please try again. = Impossibile verificare Desktop Bar. Riprova.
+Enable recording in Privacy = Attiva la registrazione in Privacy
+Paused until a connected display shows Screen time = In pausa finché uno schermo collegato non mostra il tempo di utilizzo

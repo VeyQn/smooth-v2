@@ -603,3 +603,5 @@ Drop to recycle = 放開以移至資源回收筒
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} 正在執行。要為此 Windows 帳戶安裝版本 {} 並重新啟動 Desktop Bar 嗎？
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = 設定和已釘選的項目會保留。重新啟動會清除剪貼簿歷程記錄中未釘選的項目。
 Could not verify Desktop Bar. Please try again. = 無法驗證 Desktop Bar。請再試一次。
+Enable recording in Privacy = 在隱私權設定中啟用記錄
+Paused until a connected display shows Screen time = 已暫停，直到已連接的顯示器顯示螢幕使用時間

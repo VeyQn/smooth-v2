@@ -212,10 +212,12 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
-fn island_toggle(l: &mut List, i: Island) {
-    let on = l.ui.st.cfg.bar.order.contains(&i);
-    let sub = if i == Island::ScreenTime { tr("Records time spent in each app on this PC.") } else { "" };
-    l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| c.bar.set_island(i, !on))));
+fn island_toggle(l: &mut List, i: Island, label: &str) {
+    let st = l.ui.st;
+    let key = st.display_key(l.ui.ctx.monitor).to_owned();
+    let on = st.cfg.bar.order_on(&key).contains(&i);
+    let sub = if i == Island::ScreenTime && !st.cfg.screen_time() { tr("Enable recording in Privacy") } else { "" };
+    l.switch(label, sub, on, Act::Set(Rc::new(move |c| c.bar.set_island_on(&key, i, !on))));
 }
 
 fn notifications(l: &mut List) {
@@ -374,16 +376,19 @@ fn rows(l: &mut List, p: Page) {
                 tr("Touch the screen edge to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
-            if cfg.bar.hide == Hide::Never {
+            if cfg.bar.hide == Hide::Never && cfg.general.replace_taskbar {
                 l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
             }
-            l.section(tr("Islands"));
+            let monitor = l.ui.ctx.monitor;
+            let display = st.displays.iter().position(|(m, _)| *m == monitor).filter(|_| cfg.bar.has_override(st.display_key(monitor)));
+            let scope = display.map_or_else(|| tr("Default").to_owned(), |i| format!("{} {}", tr("Display"), i + 1));
+            l.section(&format!("{} · {scope}", tr("Islands")));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Github)) {
-                island_toggle(l, i);
+                island_toggle(l, i, island_name(i));
             }
-            if cfg.bar.order.contains(&Island::Disk) {
+            if st.order_on(monitor).contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
@@ -576,8 +581,7 @@ fn rows(l: &mut List, p: Page) {
             );
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
-            let on = cfg.bar.order.contains(&Island::Ai);
-            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })));
+            island_toggle(l, Island::Ai, tr("Show this island"));
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
@@ -597,7 +601,20 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("What stays here"));
             l.note(tr("Settings, to-dos and calendar entries are saved on this PC."));
-            island_toggle(l, Island::ScreenTime);
+            let key = st.display_key(l.ui.ctx.monitor).to_owned();
+            let on = cfg.screen_time();
+            let detail = if on && !st.record_screen() { tr("Paused until a connected display shows Screen time") } else { tr("Records time spent in each app on this PC.") };
+            l.switch(
+                tr("Screen time"),
+                detail,
+                on,
+                Act::Set(Rc::new(move |c| {
+                    c.feeds.screen_time = !on;
+                    if !on {
+                        c.bar.set_island_on(&key, Island::ScreenTime, true);
+                    }
+                })),
+            );
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(desktop_bar_platform::util::data_dir().to_string_lossy().into_owned()));

@@ -601,3 +601,5 @@ Drop to recycle = Dobás a Lomtárba
 Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = A Desktop Bar {} fut. Telepíti a(z) {} verziót ehhez a Windows-fiókhoz, és újraindítja a Desktop Bart?
 Settings and pinned items are kept. Restarting clears unpinned clipboard history. = A beállítások és a rögzített elemek megmaradnak. Az újraindítás törli a vágólap előzményeiből a nem rögzített elemeket.
 Could not verify Desktop Bar. Please try again. = Nem sikerült ellenőrizni a Desktop Bart. Próbálja újra.
+Enable recording in Privacy = Rögzítés engedélyezése az Adatvédelem alatt
+Paused until a connected display shows Screen time = Szünetel, amíg egy csatlakoztatott kijelzőn meg nem jelenik a Képernyőidő

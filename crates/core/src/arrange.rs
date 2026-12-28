@@ -241,11 +241,25 @@ impl Bar {
     pub fn has_override(&self, key: &str) -> bool {
         self.layouts.displays.contains_key(key)
     }
-    pub fn shows(&self, i: Island) -> bool {
-        self.any_visible(|v| *v == i)
+    /// A saved profile is not proof that its display is connected. Callers
+    /// supply a live display key (or "" for the shared layout).
+    pub fn order_on(&self, key: &str) -> &[Island] {
+        self.layouts.displays.get(key).map_or(&self.order, |p| &p.order)
     }
-    pub fn any_visible(&self, test: impl Fn(&Island) -> bool) -> bool {
-        self.order.iter().any(&test) || self.layouts.displays.values().any(|p| p.order.iter().any(&test))
+
+    /// Edit an existing override, or the shared default for a display which
+    /// follows it. A switch must read and write the very same layout.
+    pub fn set_island_on(&mut self, key: &str, i: Island, show: bool) {
+        if self.order_on(key).contains(&i) == show {
+            return;
+        }
+        if self.has_override(key) {
+            let mut plan = self.plan(key);
+            plan.show(i, show);
+            self.save_plan(key, plan);
+        } else {
+            self.set_island(i, show);
+        }
     }
     pub(crate) fn opted_out(&self, i: Island) -> bool {
         self.layouts.base.hidden.contains(&i)
@@ -301,6 +315,31 @@ mod tests {
     use super::*;
     use crate::config::{Config, Island::*};
     use Zone::*;
+
+    #[test]
+    fn display_switches_do_not_clobber_the_default_or_authorize_history() {
+        let mut c = Config::default();
+        let mut plan = c.bar.plan("");
+        plan.show(ScreenTime, true);
+        plan.gap = 12;
+        c.bar.save_plan("B", plan);
+        assert!(!c.screen_time());
+        c.bar.set_island_on("B", Downloads, false);
+        assert!(!c.bar.order_on("B").contains(&Downloads));
+        assert!(c.bar.order_on("A").contains(&Downloads));
+        c.bar.toggle_tray_pin_on("B", "pin");
+        assert!(c.bar.order_on("B").contains(&Tray));
+        assert!(!c.bar.order_on("A").contains(&Tray));
+        assert_eq!(c.bar.plan("B").gap, 12);
+        c.feeds.screen_time = true;
+        assert!(c.screen_time());
+        c.feeds.screen_time = false;
+        c.bar.all_screens = false;
+        let saved = Config::parse(&toml::to_string(&c).unwrap());
+        assert!(!saved.screen_time());
+        assert!(saved.bar.order_on("B").contains(&ScreenTime));
+        assert!(!saved.bar.order_on("").contains(&ScreenTime));
+    }
 
     #[test]
     fn grouping_is_explicit_and_moving_a_member_does_not_retarget_it() {
@@ -370,6 +409,6 @@ mod tests {
         plan.show(Bin, false);
         let mut bar = old;
         bar.bar.save_plan("", plan);
-        assert!(!Config::parse(&toml::to_string_pretty(&bar).unwrap()).bar.shows(Bin));
+        assert!(!Config::parse(&toml::to_string_pretty(&bar).unwrap()).bar.order_on("").contains(&Bin));
     }
 }

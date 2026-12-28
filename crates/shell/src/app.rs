@@ -305,7 +305,7 @@ pub struct App {
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
-    used: (String, i64),
+    used: Option<(String, i64)>,
     /// The last notification shown, and when.
     said: (String, Instant),
     banners: os::banners::Banners,
@@ -381,9 +381,6 @@ impl App {
             }
         }
         st.stash.set_limits(st.cfg.history, util::now());
-        if st.cfg.screen_time() {
-            st.screen = store::load(&file("screen.json"));
-        }
         st.battery = power::battery();
         st.claude_ready = st.cfg.ai.claude && crate::install::claude_ready();
         let to = Services {
@@ -450,7 +447,7 @@ impl App {
             game: false,
             visible: true,
             listening: None,
-            used: (String::new(), util::now()),
+            used: None,
             said: (String::new(), Instant::now()),
             banners: Default::default(),
             notes_epoch: 0,
@@ -501,7 +498,6 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        a.after(Tick::Bin, 1000);
         a.after(Tick::Trim, 12_000);
         for t in [Tick::Minute, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
@@ -654,13 +650,12 @@ impl App {
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.any_visible(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || self.visible && self.screens.iter().any(|s| s.side == Side::Here && self.st.order_on(s.m.id).iter().any(measured));
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -693,7 +688,7 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
-        let dance = self.st.cfg.home.spectrum && self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
+        let dance = self.st.cfg.home.spectrum && self.visible && playing && !self.motion.reduced && self.screens.iter().any(|s| !self.covered.contains(&s.m.id) && s.has_wave());
         let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
         if player != self.listening {
             self.listening = player.clone();
@@ -785,8 +780,7 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-                let disk_bar = bar && self.st.cfg.bar.shows(Island::Disk);
+                let disk_bar = self.visible && self.screens.iter().any(|s| s.side == Side::Here && self.st.order_on(s.m.id).contains(&Island::Disk));
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
@@ -903,7 +897,7 @@ impl App {
             Tick::Limits if !self.st.cfg.ai.enabled() => (),
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.shows(Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.uses(Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = desktop_bar_platform::agents::root().and_then(|r| desktop_bar_platform::agents::stamp(&r));
@@ -1196,8 +1190,8 @@ impl App {
             }
             self.dirty |= topic::APPS;
         }
-        if self.st.cfg.screen_time() {
-            self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
+        if let Some((id, _)) = &mut self.used {
+            *id = self.st.owner.get(&h).cloned().unwrap_or_default();
         }
     }
 
@@ -1533,16 +1527,19 @@ impl App {
         self.screens = ready;
         self.alignment = Default::default();
         self.desktop_alignment.clear();
-        // The shell also accepts files on the Recycle Bin when clipboard
-        // history is off. Stash still checks its own opt-in for each drag.
-        if self.st.cfg.feeds.clipboard || self.st.cfg.bar.shows(Island::Bin) {
-            for s in &self.screens {
-                crate::drop::accept(s.input);
-            }
-        }
         self.st.monitor = self.screens[0].m.id;
         self.st.main = self.st.monitor;
         self.st.displays = self.screens.iter().map(|s| (s.m.id, s.m.name.clone())).collect();
+        self.sync_screen_activity();
+        self.sync_banners();
+        for s in &self.screens {
+            if self.st.cfg.feeds.clipboard || self.st.order_on(s.m.id).contains(&Island::Bin) {
+                crate::drop::accept(s.input);
+            }
+        }
+        if self.st.uses(Island::Bin) {
+            self.after(Tick::Bin, 1000);
+        }
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1625,6 +1622,9 @@ impl App {
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Give all screens back to Explorer until a retry succeeds.
                 self.screens.clear();
+                self.st.displays.clear();
+                self.sync_screen_activity();
+                self.sync_banners();
                 self.game = false;
                 self.explorer = None;
                 self.cancel(Tick::Cover);
@@ -2252,7 +2252,7 @@ impl App {
                 revealed: self.revealed == Some(id) || (s.reveal.open() && panel != Some(true)),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: !full && (pointed || shot || self.news()),
+                news: !full && (pointed || shot || Self::news(&self.st)),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -2268,13 +2268,13 @@ impl App {
         }
     }
     /// Transient updates are confined to screens without a fullscreen app.
-    fn news(&self) -> bool {
-        let (st, now) = (&self.st, Instant::now());
+    fn news(st: &State) -> bool {
+        let now = Instant::now();
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code
+        st.volume_until.is_some_and(|t| t > now) || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code || st.copy_feedback()
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -2314,17 +2314,32 @@ impl App {
         let _ = self.to.power.send(power::Pick::Refresh);
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
+    fn sync_screen_activity(&mut self) {
+        match (self.st.record_screen(), self.used.is_some()) {
+            (true, false) => {
+                if !self.unsaved.screen {
+                    self.st.screen = store::load(&file("screen.json"));
+                }
+                self.used = Some((self.st.owner.get(&self.st.active).cloned().unwrap_or_default(), util::now()));
+            }
+            (false, true) => {
+                self.used = None;
+                self.save();
+                if !self.unsaved.screen {
+                    self.st.screen = Default::default();
+                }
+            }
+            _ => {}
+        }
+    }
     /// Give the time since the last look to the app that was in front, unless nobody was there.
     fn screen_time(&mut self) {
-        if !self.st.cfg.screen_time() {
-            return;
-        }
+        let Some((id, since)) = &mut self.used else { return };
         let now = util::now();
-        let secs = now - self.used.1;
-        self.used.1 = now;
-        if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
-            let id = self.used.0.clone();
-            self.st.screen.add(self.st.today(), &id, secs);
+        let secs = now - *since;
+        *since = now;
+        if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !id.is_empty() {
+            self.st.screen.add(self.st.today(), id, secs);
             self.unsaved.screen = true;
             self.after(Tick::Save, 60_000);
             self.dirty |= topic::SCREEN;
@@ -2629,7 +2644,7 @@ impl App {
 
     fn sync_banners(&mut self) {
         let cfg = &self.st.cfg;
-        let allow = bar_only(cfg, self.run, self.st.notes_ready) && self.screens.iter().any(|s| cfg.bar.plan(self.st.display_key(s.m.id)).order.contains(&Island::Pill));
+        let allow = bar_only(cfg, self.run, self.st.notes_ready) && self.st.uses(Island::Pill);
         self.banners.update(allow);
     }
 
@@ -2980,18 +2995,7 @@ impl App {
                 self.reserve();
             }
         }
-        if was.screen_time() != now.screen_time() {
-            if now.screen_time() {
-                self.st.screen = store::load(&file("screen.json"));
-                self.used = (self.st.owner.get(&self.st.active).cloned().unwrap_or_default(), util::now());
-            } else {
-                self.save();
-                self.used = Default::default();
-                if !self.unsaved.screen {
-                    self.st.screen = Default::default();
-                }
-            }
-        }
+        self.sync_screen_activity();
         if was.general.auto_update != now.general.auto_update {
             self.st.updates.reset();
             self.cancel(Tick::Updates);
@@ -3026,17 +3030,23 @@ impl App {
         if was.history != now.history || was.feeds.clipboard != now.feeds.clipboard {
             self.st.stash.set_limits(now.history, util::now());
         }
-        if !was.bar.shows(Island::Bin) && now.bar.shows(Island::Bin) {
-            self.after(Tick::Bin, 0);
-        }
-        let drops = |c: &Config| c.feeds.clipboard || c.bar.shows(Island::Bin);
-        if !rebuild && drops(&was) != drops(&now) {
+        if !rebuild {
+            let mut added = false;
             for s in &self.screens {
-                if drops(&now) {
-                    crate::drop::accept(s.input);
-                } else {
-                    crate::drop::refuse(s.input);
+                let key = self.st.display_key(s.m.id);
+                let before = was.bar.order_on(key).contains(&Island::Bin);
+                let after = now.bar.order_on(key).contains(&Island::Bin);
+                added |= !before && after;
+                match (was.feeds.clipboard || before, now.feeds.clipboard || after) {
+                    (false, true) => crate::drop::accept(s.input),
+                    (true, false) => crate::drop::refuse(s.input),
+                    _ => {}
                 }
+            }
+            if added {
+                self.after(Tick::Bin, 0);
+            } else if !self.st.uses(Island::Bin) {
+                self.cancel(Tick::Bin);
             }
         }
         if was.alerts != now.alerts || was.feeds.clipboard != now.feeds.clipboard {
@@ -3078,7 +3088,7 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
-        if (was.bar.order != now.bar.order || was.bar.layouts != now.bar.layouts || was.bar.disk != now.bar.disk) && now.bar.shows(Island::Disk) {
+        if (was.bar.order != now.bar.order || was.bar.layouts != now.bar.layouts || was.bar.disk != now.bar.disk) && self.st.uses(Island::Disk) {
             self.later(Tick::Stats, 0);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
@@ -3241,6 +3251,20 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_can_reveal_a_hidden_island_without_other_alerts() {
+        let mut st = State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.bar.hide = Hide::Always;
+        st.cfg.feeds.clipboard = true;
+        st.copy_until = Some(Instant::now() + Duration::from_secs(1));
+        assert!(App::news(&st));
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(!App::news(&st));
+        st.cfg.alerts.do_not_disturb = false;
+        st.copy_until = Some(Instant::now());
+        assert!(!App::news(&st));
+    }
 
     #[test]
     fn desktop_click_only_retries_the_same_blocking_game_once() {

@@ -100,10 +100,14 @@ impl App {
         self.st.wanted.borrow_mut().retain(|k| !preview(k));
     }
 
+    fn available_pill(&self) -> bool {
+        self.screens.iter().any(|s| !self.covered.contains(&s.m.id) && self.st.order_on(s.m.id).contains(&Island::Pill))
+    }
+
     // Reuse the existing, filtered notification. Never create a Windows
     // notification, store the text again or take focus to acknowledge a copy.
     fn confirm_text(&mut self) {
-        if self.game || self.quiet() || !self.st.cfg.alerts.copy_feedback {
+        if !self.available_pill() || self.quiet() || !self.st.cfg.alerts.copy_feedback {
             return;
         }
         self.st.copy_until = Some(Instant::now() + Duration::from_millis(1400));
@@ -362,7 +366,7 @@ impl App {
     // A screenshot on offer.
 
     fn offer(&mut self, id: u64, p: Pixels, fresh: bool) {
-        if !self.st.cfg.feeds.clipboard || !self.st.cfg.alerts.shots || self.game {
+        if !self.st.cfg.feeds.clipboard || !self.st.cfg.alerts.shots || !self.available_pill() {
             return;
         }
         let Some(path) = self.st.stash.get(id).and_then(|i| i.face()).map(str::to_string) else { return };
@@ -391,7 +395,7 @@ impl App {
         let Some(f) = self.flight.take() else { return };
         let m = util::monitor_at(f.at.0, f.at.1);
         let (st, motion) = (&self.st, self.motion);
-        let time = self.screens.iter_mut().find(|s| s.m.id == m).and_then(|s| s.fly(st, motion, &f));
+        let time = self.screens.iter_mut().find(|s| s.m.id == m && !self.covered.contains(&m)).and_then(|s| s.fly(st, motion, &f));
         // Switch from the moving picture to the thumbnail in the same compositor update.
         self.at(Tick::Land, Instant::now() + time.unwrap_or_default());
     }
