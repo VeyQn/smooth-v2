@@ -596,3 +596,6 @@ Pop-ups only on Desktop Bar = Felugró értesítések csak a Desktop Baron
 Temporarily hide Windows app banners. History and system alerts stay on. = Ideiglenesen elrejti a Windows alkalmazások értesítési szalagjait. Az előzmények és a rendszerjelzések megmaradnak.
 Connecting… = Kapcsolódás…
 Drop to recycle = Dobás a Lomtárba
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = A Desktop Bar {} fut. Telepíti a(z) {} verziót ehhez a Windows-fiókhoz, és újraindítja a Desktop Bart?
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = A beállítások és a rögzített elemek megmaradnak. Az újraindítás törli a vágólap előzményeiből a nem rögzített elemeket.
+Could not verify Desktop Bar. Please try again. = Nem sikerült ellenőrizni a Desktop Bart. Próbálja újra.

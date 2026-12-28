@@ -510,13 +510,29 @@ pub fn retiring() {
     STOPPING.set(true);
 }
 
-/// Acknowledge receipt in the window procedure, before doing any UI work.
-pub fn call(c: Call) -> Option<u32> {
+fn running_host() -> Option<(HWND, u32)> {
     unsafe {
         let h = FindWindowW(HOST, &crate::guard::instance_name()).ok()?;
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == 0 {
+        (pid != 0).then_some((h, pid))
+    }
+}
+
+pub fn host_pid() -> Option<u32> {
+    running_host().map(|(_, pid)| pid)
+}
+
+pub fn call(c: Call) -> Option<u32> {
+    call_host(c, None)
+}
+
+/// Acknowledge receipt in the window procedure, before doing any UI work.
+/// A prompt can outlive the instance that the user agreed to close.
+pub fn call_host(c: Call, expected: Option<u32>) -> Option<u32> {
+    unsafe {
+        let (h, pid) = running_host()?;
+        if expected.is_some_and(|id| id != pid) {
             return None;
         }
         if c == Call::Show {

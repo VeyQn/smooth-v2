@@ -50,6 +50,14 @@ fn button_in<'a>(row: Rect, buttons: impl Iterator<Item = (&'a Act, Rect)>, what
     buttons.filter(|(act, _)| opens(act, what, dock)).map(|(_, r)| r.offset(row.x, row.y)).next()
 }
 
+// Only related views can animate inside an existing surface. A panel
+// opened from a different button starts with its own glass and origin.
+fn shares_glass(old: &What, next: &What) -> bool {
+    old == next
+        || matches!((old, next), (What::Quick(_), What::Quick(_)) | (What::Settings(_), What::Settings(_)) | (What::Welcome(_), What::Welcome(_)) | (What::Windows(_), What::Windows(_)))
+        || views::flows(old, next)
+}
+
 impl Panel {
     pub fn continues(&self, monitor: isize, next: &What) -> bool {
         self.monitor == monitor && matches!((&self.what, next), (What::Quick(_), What::Quick(_)))
@@ -286,10 +294,13 @@ fn strip_recheck(now: Instant, due: Option<Instant>, pending: impl FnOnce() -> b
 impl Overlay {
     pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
         let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
-        Self::inside(gfx, st, m, show, input).inspect_err(|_| {
+        let overlay = Self::inside(gfx, st, m, show, input).inspect_err(|_| {
             win::destroy(input);
             win::destroy(show);
-        })
+        })?;
+        win::visible(show, true);
+        win::visible(input, true);
+        Ok(overlay)
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.cfg.general.size.factor();
@@ -353,8 +364,6 @@ impl Overlay {
             input_hidden: false,
             hide_at: None,
         };
-        win::visible(show, true);
-        win::visible(input, true);
         Ok(o)
     }
     /// Pixels of the window as units of the interface.
@@ -480,6 +489,19 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (mut panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        let switching = panel.as_ref().is_some_and(|p| !self.pop.iter().chain(self.sheet.iter()).chain(self.bar.iter().map(|(_, s)| s)).any(|s| s.what == p.what))
+            || menu.as_ref().is_some_and(|p| self.menu.as_ref().is_none_or(|s| s.what != p.what));
+        if switching {
+            // A quick close and reopen can straddle two refreshes. Remove
+            // fading panels before showing a replacement, retaining drags.
+            self.leaving.retain(|(s, carrier)| {
+                if carrier.is_some() || matches!(s.what, What::Carried(_)) {
+                    return true;
+                }
+                let _ = self.panels.Children().and_then(|c| c.Remove(&s.glass.root));
+                false
+            });
+        }
         let request = panel.as_ref().and_then(|p| Some((p.expansion(st)?, views::size(st, &sh, self.ctx, &p.what))));
         let layout::Row { mut places, expanded } = layout::islands(st, &sh, &mut self.ctx, request);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
@@ -507,6 +529,9 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
+        // An inline menu can be larger than the whole music section.
+        // Restore the row before placing a separate menu at its button.
+        let restore_row = switching && expanded.is_none() && self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_)));
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().filter(|_| expanded == Some(*i)).map(|p| p.what.clone()).unwrap_or(What::Island(*i));
@@ -517,7 +542,7 @@ impl Overlay {
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
-                        _ if held || unseen => None,
+                        _ if held || unseen || restore_row => None,
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
@@ -601,10 +626,8 @@ impl Overlay {
         };
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
-            // Start and an unrelated popover have different origins. Reusing
-            // the glass would animate the new page across the entire bar.
             if let (Some(old), Some(next)) = (slot.as_ref(), want.as_ref()) {
-                if (old.what == What::Start) != (next.what == What::Start) {
+                if !shares_glass(&old.what, &next.what) {
                     self.panels.Children()?.Remove(&old.glass.root)?;
                     *slot = None;
                 }
@@ -612,22 +635,13 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
-                    // The switcher changes its grid when filtered. Its live thumbnails live in
-                    // a separate compositor tree that cannot follow a spring on this surface.
-                    let unfold = matches!(p.what, What::Quick(_)) && !matches!(s.what, What::Quick(_));
-                    // Unrelated menus must not travel from the previous button.
-                    let jump = unfold || p.what == What::Switcher || matches!(p.what, What::Menu(_) | What::Widget(_) | What::Weather) && s.what != p.what;
-                    // From one app to the next the pointer is waiting for the pictures.
+                    // DWM switcher thumbnails cannot follow a spring.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
-                    if unfold {
-                        s.glass.unfold(self.scale, motion)?;
-                    }
+                    s.update(&cx, &p.what, r, dirty, if p.what == What::Switcher { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
-                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
@@ -639,13 +653,13 @@ impl Overlay {
                     } else {
                         s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
                     }
+                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    if s.what == What::Switcher {
-                        // DWM removes its pictures immediately. A fading, empty grid would
-                        // briefly cover the newly activated window or the next Alt+Tab.
+                    if switching || s.what == What::Switcher {
+                        // Only fade out on a standalone dismissal.
                         self.panels.Children()?.Remove(&s.glass.root)?;
                     } else {
                         s.glass.pop_out(motion.popover().mul_f32(0.8))?;
@@ -1445,6 +1459,95 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_bar_menus_leaves_only_the_new_panel_and_keeps_music_in_place() -> Result<()> {
+        use desktop_bar_core::config::Size;
+        use windows::Win32::System::WinRT::*;
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        win::register()?;
+        let gfx = Gfx::new()?;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.home.media = true;
+        st.track = Some(desktop_bar_platform::media::Track {
+            app: "Player".into(),
+            title: "Track".into(),
+            artist: "Artist".into(),
+            cover: None,
+            playing: true,
+            position: 1.,
+            duration: 120.,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        });
+        st.cfg.general.size = Size::Small;
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.edge = Edge::Top;
+        st.tasks = (0..29).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
+        let m = Monitor { id: 1, name: "Test".into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1., primary: true };
+        let motion = Motion::default();
+        for (win11, floating) in [(false, false), (true, true), (true, false)] {
+            st.win11 = win11;
+            st.cfg.bar.floating_panels = floating;
+            // Use the real composition target but never show either window.
+            let (show, input) = win::pair(0, 0, m.w, m.h)?;
+            let mut ui = Overlay::inside(&gfx, &st, &m, show, input)?;
+            let mut shown = Shown::default();
+            ui.refresh(&st, motion, &shown, views::topic::ALL)?;
+            let music = ui.island(Island::Pill).unwrap();
+            let start = ui.button(Some(Island::Apps), &What::Start, &st.dock.page).unwrap();
+            // No delay or tick between clicks. Include a close followed immediately by Start.
+            for what in [Some(What::Home), Some(What::Start), Some(What::Quick(Quick::Main)), Some(What::Home), None, Some(What::Start)] {
+                let prior = ui.pop.as_ref().map(|s| s.glass.root.clone());
+                shown.panel = what.clone().map(|what| Panel { what, monitor: m.id, from: music, source: None });
+                ui.refresh(&st, motion, &shown, views::topic::VIEW)?;
+                if what.is_some() {
+                    if let Some(previous) = prior {
+                        assert!(previous.Parent().is_err());
+                    }
+                    assert!(ui.leaving.is_empty());
+                    assert_eq!(ui.panels.Children()?.Count()?, i32::from(ui.pop.is_some()));
+                }
+                if what == Some(What::Start) {
+                    let popup = ui.pop.as_ref().unwrap();
+                    assert_eq!(popup.what, What::Start);
+                    assert_eq!(ui.island(Island::Pill), Some(music));
+                    assert_eq!(ui.surface(Slot::Bar(Island::Pill)).unwrap().what, What::Island(Island::Pill));
+                    assert!(popup.rect.y > music.bottom());
+                    assert!((popup.rect.cx() - start.cx()).abs() < 1.);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_menus_do_not_reuse_the_previous_glass() {
+        let panels = [
+            What::Start,
+            What::Home,
+            What::Quick(Quick::Main),
+            What::Clips,
+            What::Widget(Island::Bin),
+            What::Widget(Island::Downloads),
+            What::Widget(Island::Cpu),
+            What::Windows("demo".into()),
+            What::Switcher,
+        ];
+        for old in &panels {
+            for next in &panels {
+                assert_eq!(shares_glass(old, next), old == next, "{old:?} to {next:?}");
+            }
+        }
+        assert!(shares_glass(&What::Quick(Quick::Sound), &What::Quick(Quick::Main)));
+        assert!(shares_glass(&What::Settings(Page::General), &What::Settings(Page::Look)));
+    }
+
     #[test]
     fn drag_coordinates_are_local_to_the_source_display() {
         let shown = Shown { held: Some((2, Island::Apps, 1520.0)), ..Default::default() };

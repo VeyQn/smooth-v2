@@ -119,9 +119,9 @@ pub struct Key {
 pub enum Change {
     /// The same list: paint in place.
     InPlace,
-    /// The same panel, another list in it: the chrome stays, only the list cross-fades.
+    /// The same panel keeps its header and replaces its list.
     Content,
-    /// Another panel: the whole page cross-fades.
+    /// A different page replaces all the content.
     Page,
 }
 

@@ -598,3 +598,6 @@ Pop-ups only on Desktop Bar = Desktop Bar のみにポップアップを表示
 Temporarily hide Windows app banners. History and system alerts stay on. = Windows のアプリ通知バナーを一時的に非表示にします。通知履歴とシステム警告は引き続き有効です。
 Connecting… = 接続中…
 Drop to recycle = 離してごみ箱に移動
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} を実行中です。この Windows アカウントにバージョン {} をインストールし、Desktop Bar を再起動しますか？
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = 設定とピン留めした項目は保持されます。再起動するとクリップボードの履歴からピン留めしていない項目が削除されます。
+Could not verify Desktop Bar. Please try again. = Desktop Bar を確認できませんでした。もう一度お試しください。

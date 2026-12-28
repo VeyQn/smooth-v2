@@ -598,3 +598,6 @@ Pop-ups only on Desktop Bar = 只在 Desktop Bar 顯示彈出通知
 Temporarily hide Windows app banners. History and system alerts stay on. = 暫時隱藏 Windows 應用程式通知橫幅。保留通知歷程記錄和系統警示。
 Connecting… = 正在連線…
 Drop to recycle = 放開以移至資源回收筒
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} 正在執行。要為此 Windows 帳戶安裝版本 {} 並重新啟動 Desktop Bar 嗎？
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = 設定和已釘選的項目會保留。重新啟動會清除剪貼簿歷程記錄中未釘選的項目。
+Could not verify Desktop Bar. Please try again. = 無法驗證 Desktop Bar。請再試一次。

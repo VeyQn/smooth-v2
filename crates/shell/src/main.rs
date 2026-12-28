@@ -62,12 +62,6 @@ fn main() {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
-    let end = |r: windows::core::Result<()>| {
-        if let Err(e) = r {
-            install::failed(&e);
-            std::process::exit(1);
-        }
-    };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // Commands that just talk to another instance need no theme or language setup.
     if !matches!(first, "" | "--try" | signin::ARG | "--recover" | "--quit" | "--restore" | "--version" | "--desktop-bar-claude") {
@@ -101,6 +95,13 @@ fn main() {
     }
 }
 
+fn end(result: windows::core::Result<()>) {
+    if let Err(error) = result {
+        install::failed(&error);
+        std::process::exit(1);
+    }
+}
+
 fn run(mode: &str) {
     let trial = mode == "--try";
     let since = Instant::now();
@@ -108,6 +109,10 @@ fn run(mode: &str) {
         // A sign-in notification after a manual start must never open Settings.
         if mode == signin::ARG {
             return;
+        }
+        // A newer download must not silently open the old copy's settings.
+        if let Some(result) = install::offer_upgrade(mode) {
+            return end(result);
         }
         // A running host acknowledges the request as soon as it queues it.
         // Only retry across the brief gap while a host starts or retires.

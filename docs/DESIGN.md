@@ -44,7 +44,11 @@ A `Glass` shares its position, size and corner radius across its backdrop, tint,
 and menus have no drop shadows. Drag feedback uses a separate visual. On Windows 10 panels always float, so opening
 them leaves each display’s row intact. On both systems Start is a separate popover anchored to the current
 Start button, including keyboard invocation. Switching to or from Start creates a fresh surface at the new
-anchor. Windows 11 honors the floating panel preference for other panels. Compute the closed row first and
+anchor. Unrelated menus use separate surfaces. Navigation within one panel prepares the new page or list off the
+visual tree and detaches its predecessor during the same refresh. Fading panels from an earlier dismissal are
+removed when the next menu opens. Track changes can still cross-fade within the music section.
+
+Windows 11 honors the floating panel preference for other panels. Compute the closed row first and
 allow inline expansion only when the owner is visible, all apps fit and the panel fits without hiding any
 neighbours. Hit testing and keyboard navigation use the resulting surfaces.
 
@@ -143,6 +147,11 @@ If a new window appears or flashes while the previous owner still has focus, the
 cancels the pending handoff. Windows ultimately controls which applications may take foreground focus.
 
 ## Taskbar
+
+Opening a newer local copy with no arguments checks for an older Desktop Bar host on the default profile.
+A confirmation shows both versions before a per-user install and restart. A manual upgrade checks the host
+process again before requesting exit and rechecks the target after exit in case a pending update was installed.
+Test profiles and startup launches skip this prompt.
 
 At sign-in, a logon trigger scoped to the current user starts the installed executable with `--startup`. It uses the interactive token with normal privileges, no delay and no execution time limit. A repeat request exits quietly. The installer registers the task before removing a previously enabled Run entry. Settings and the welcome screen query the scheduler only when needed.
 

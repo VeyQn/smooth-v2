@@ -596,3 +596,6 @@ Pop-ups only on Desktop Bar = Bannières dans Desktop Bar uniquement
 Temporarily hide Windows app banners. History and system alerts stay on. = Masque temporairement les bannières des applications Windows. L’historique et les alertes système restent actifs.
 Connecting… = Connexion…
 Drop to recycle = Déposer dans la corbeille
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} est en cours d’exécution. Installer la version {} pour ce compte Windows et redémarrer Desktop Bar ?
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Les paramètres et les éléments épinglés seront conservés. Le redémarrage efface les éléments non épinglés de l’historique du presse-papiers.
+Could not verify Desktop Bar. Please try again. = Impossible de vérifier Desktop Bar. Veuillez réessayer.

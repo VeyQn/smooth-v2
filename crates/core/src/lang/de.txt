@@ -596,3 +596,6 @@ Pop-ups only on Desktop Bar = Pop-ups nur in Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Blendet Windows-App-Banner vorübergehend aus. Verlauf und Systemwarnungen bleiben aktiv.
 Connecting… = Verbindung wird hergestellt…
 Drop to recycle = In den Papierkorb
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} wird ausgeführt. Version {} für dieses Windows-Konto installieren und Desktop Bar neu starten?
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Einstellungen und angeheftete Elemente bleiben erhalten. Beim Neustart werden nicht angeheftete Einträge im Zwischenablageverlauf gelöscht.
+Could not verify Desktop Bar. Please try again. = Desktop Bar konnte nicht überprüft werden. Bitte erneut versuchen.

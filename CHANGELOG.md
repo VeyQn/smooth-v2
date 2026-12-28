@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.12
+
+Modified on 2026-12-28 from version 0.10.11.
+
+- Open each bar menu at its own button and immediately detach the previous menu, even on a fast close and reopen. Keep the Quick settings reveal and the music animation.
+- Restore the row before Start opens from an expanded panel. Test rapid menu switches with music playing on both Windows layout paths.
+- When you open a newer download while an older copy is running, Desktop Bar shows both versions and offers to install and restart. Settings and pinned clipboard items carry over.
+
 ## 0.10.11
 
 Modified on 2026-12-28 from version 0.10.10.

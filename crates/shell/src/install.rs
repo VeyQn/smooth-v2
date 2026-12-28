@@ -1,9 +1,10 @@
 //! Current-user installation, Start menu shortcut, startup and optional Claude Code connection.
 use crate::signin::{SignIn, ARG};
-use crate::win::{call, Call};
-use desktop_bar_core::i18n::tr;
+use crate::update::{self, Version};
+use crate::win::{self, Call};
+use desktop_bar_core::i18n::{self, tr};
 use desktop_bar_core::{APP, APP_ID};
-use desktop_bar_platform::{apps, taskbar, util};
+use desktop_bar_platform::{apps, clipboard::local_path, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,8 +74,9 @@ fn paths() -> Result<(PathBuf, PathBuf)> {
 }
 
 /// Wait for the UI to save its settings and give the taskbar back before touching either.
-fn stop() -> Result<()> {
-    if call(Call::Quit).is_some_and(|pid| !crate::guard::ended(pid, Duration::from_secs(10))) {
+fn stop(expected: Option<u32>) -> Result<()> {
+    let host = win::call_host(Call::Quit, expected);
+    if (expected.is_some() && host != expected) || host.is_some_and(|pid| !crate::guard::ended(pid, Duration::from_secs(10))) {
         return Err(Error::new(E_FAIL, tr("Desktop Bar is still running")));
     }
     Ok(())
@@ -91,18 +93,69 @@ fn wait_for_file(file: &Path) -> Result<()> {
     Err(Error::new(E_FAIL, tr("Desktop Bar is still running")))
 }
 
-/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
+fn host_version(pid: u32) -> Option<Version> {
+    let path = util::process_path(pid)?;
+    if !local_path(&path) {
+        return None;
+    }
+    update::product_version(Path::new(&path))
+}
+
+fn manual_launch(mode: &str, configured: impl Fn(&str) -> bool) -> bool {
+    mode.is_empty() && !["DESKTOP_BAR_TEST", "DESKTOP_BAR_HOME", "DESKTOP_BAR_SCREEN"].into_iter().any(configured)
+}
+
+fn upgrade_from(running: Option<Version>, incoming: Version) -> Option<Version> {
+    running.filter(|v| *v < incoming)
+}
+
+/// Only an explicit launch of a newer local download may offer installation.
+/// Declining is handled here, without even opening the running bar's settings.
+pub fn offer_upgrade(mode: &str) -> Option<Result<()>> {
+    if !manual_launch(mode, |key| std::env::var_os(key).is_some()) {
+        return None;
+    }
+    let pid = win::host_pid()?;
+    let incoming = update::version(env!("CARGO_PKG_VERSION"))?;
+    let old = upgrade_from(host_version(pid), incoming)?;
+    let source = std::env::current_exe().ok()?;
+    if !local_path(source.to_str()?) || update::product_version(&source) != Some(incoming) {
+        return None;
+    }
+    let cfg = desktop_bar_core::store::read(&crate::app::file("config.toml")).map(|s| desktop_bar_core::config::Config::parse(&s)).unwrap_or_default();
+    i18n::set_language(i18n::resolve(&cfg.general.language, util::system_look().language));
+    let (a, b, c) = old;
+    let ask = tr("Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar?").replacen("{}", &format!("{a}.{b}.{c}"), 1).replace("{}", env!("CARGO_PKG_VERSION"));
+    let detail = tr("Settings and pinned items are kept. Restarting clears unpinned clipboard history.");
+    let message = HSTRING::from(format!("{ask}\n\n{detail}"));
+    let answer = unsafe { MessageBoxW(None, &message, &HSTRING::from(APP), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND) };
+    Some(if answer == IDYES { install_for(Some((pid, old))) } else { Ok(()) })
+}
+
 pub fn install() -> Result<()> {
+    install_for(None)
+}
+
+/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
+fn install_for(replacing: Option<(u32, Version)>) -> Result<()> {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (home, shortcut) = paths()?;
     let (from, to) = (std::env::current_exe()?, home.join(EXE));
+    let incoming = update::version(env!("CARGO_PKG_VERSION")).ok_or_else(|| Error::from(E_FAIL))?;
+    if !local_path(&from.to_string_lossy()) || update::product_version(&from) != Some(incoming) || replacing.is_some_and(|(pid, old)| host_version(pid) != Some(old)) {
+        return Err(Error::new(E_FAIL, tr("Could not verify Desktop Bar. Please try again.")));
+    }
+    update::install_target(&to, incoming).map_err(|_| Error::new(E_FAIL, tr("Could not verify Desktop Bar. Please try again.")))?;
+    let launch = from != to || replacing.is_some();
+    if launch {
+        stop(replacing.map(|(pid, _)| pid))?;
+    }
     if from != to {
-        stop()?;
         wait_for_file(&to)?;
         std::fs::create_dir_all(&home)?;
-        std::fs::copy(&from, &to)?;
     }
+    let _installed = update::install_copy(&from, &to, incoming)?;
     let path = to.to_string_lossy();
     apps::write_link(&shortcut, &path, "", tr("A shell for Windows 11"))?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
@@ -118,7 +171,7 @@ pub fn install() -> Result<()> {
     for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
-    if from != to {
+    if launch {
         // Only migrate an enabled registration. Respect opt-outs made in Windows.
         if autostart() {
             enable_startup(&to)?;
@@ -139,7 +192,7 @@ pub fn uninstall() -> Result<()> {
     let (home, shortcut) = paths()?;
     let to = home.join(EXE);
     let this_copy = std::env::current_exe()? == to;
-    stop()?;
+    stop(None)?;
     desktop_bar_platform::banners::restore();
     taskbar::restore();
     crate::guard::cleanup();
@@ -453,6 +506,24 @@ mod claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_upgrade_requires_a_newer_local_build_on_the_default_profile() {
+        assert!(manual_launch("", |_| false));
+        for arg in [ARG, "--try", "--quit", "--install", "--recover"] {
+            assert!(!manual_launch(arg, |_| false));
+        }
+        for key in ["DESKTOP_BAR_HOME", "DESKTOP_BAR_TEST", "DESKTOP_BAR_SCREEN"] {
+            assert!(!manual_launch("", |var| var == key));
+        }
+        let next = (0, 10, 12);
+        for old in [(0, 9, 99), (0, 10, 9), (0, 10, 11)] {
+            assert_eq!(upgrade_from(Some(old), next), Some(old));
+        }
+        for old in [None, Some(next), Some((0, 10, 13)), Some((1, 0, 0))] {
+            assert_eq!(upgrade_from(old, next), None);
+        }
+    }
 
     #[test]
     fn install_paths_stay_in_the_expected_profile_folders() {

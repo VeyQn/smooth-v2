@@ -597,3 +597,6 @@ Pop-ups only on Desktop Bar = Desktop Bar에만 팝업 표시
 Temporarily hide Windows app banners. History and system alerts stay on. = Windows 앱 배너를 일시적으로 숨깁니다. 기록과 시스템 경고는 계속 유지됩니다.
 Connecting… = 연결 중…
 Drop to recycle = 놓아서 휴지통으로 이동
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} 버전이 실행 중입니다. 이 Windows 계정에 {} 버전을 설치하고 Desktop Bar를 다시 시작할까요?
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = 설정과 고정된 항목은 유지됩니다. 다시 시작하면 클립보드 기록에서 고정되지 않은 항목이 삭제됩니다.
+Could not verify Desktop Bar. Please try again. = Desktop Bar를 확인할 수 없습니다. 다시 시도하세요.

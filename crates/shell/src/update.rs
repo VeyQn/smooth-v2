@@ -1,7 +1,10 @@
 //! Check public releases of this fork in the background. Installation only
 //! happens on exit and never starts the downloaded binary.
 use crate::jobs::{Link, Msg};
-use desktop_bar_platform::{clipboard::local_path, web};
+use desktop_bar_platform::{
+    clipboard::{local_destination, local_path},
+    web,
+};
 use serde_json::Value;
 use std::fs;
 use std::io::{self, Write};
@@ -12,9 +15,9 @@ use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDL
 use windows::Win32::Storage::FileSystem::*;
 
 const FILE: &str = "desktop-bar.exe";
-type Version = (u32, u32, u32);
+pub type Version = (u32, u32, u32);
 
-fn version(s: &str) -> Option<Version> {
+pub fn version(s: &str) -> Option<Version> {
     let mut parts = s.split('.');
     let (a, b, c): Version = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
     (s == format!("{a}.{b}.{c}")).then_some((a, b, c))
@@ -183,7 +186,7 @@ pub fn check(link: &Link, id: u64) -> bool {
 
 // Check the product metadata emitted by build.rs. An existing backup is only
 // eligible for rotation if it is an older Desktop Bar binary.
-fn product_version(path: &Path) -> Option<Version> {
+pub fn product_version(path: &Path) -> Option<Version> {
     let info = fs::symlink_metadata(path).ok()?;
     if !info.is_file() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return None;
@@ -277,6 +280,60 @@ pub fn install(package: &Package) -> io::Result<()> {
         let _lock = verified_file(&staged, &package.release)?;
         replace(&exe, &staged, &backup)
     })
+}
+
+/// An exiting host can apply a pending update, so check again after it exits.
+pub fn install_target(path: &Path, incoming: Version) -> io::Result<Option<Version>> {
+    if local_destination(&path.to_string_lossy()) {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        if let Some(old) = product_version(path).filter(|v| *v <= incoming) {
+            return Ok(Some(old));
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "The installation path is unsafe or contains a different or newer application"))
+}
+
+/// Publish only this image to the per-user installation. Never copy over a file
+/// in place. Hold a read lock on the exact installed bytes through process start.
+pub fn install_copy(source: &Path, target: &Path, incoming: Version) -> io::Result<fs::File> {
+    let lock = |path: &Path| fs::File::options().read(true).share_mode(FILE_SHARE_READ.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path);
+    let image = lock(source)?;
+    if product_version(source) != Some(incoming) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected source application"));
+    }
+    if source == target {
+        return Ok(image);
+    }
+    let bytes = fs::read(source)?;
+    let staged = target.with_extension(format!("install-{}.exe", std::process::id()));
+    let backup = target.with_extension(format!("old-{}.exe", std::process::id()));
+    let previous = install_target(target, incoming)?;
+    stage(&staged, &bytes, || {
+        if previous.is_some() {
+            move_file(target, &backup, false)?;
+        }
+        // A competing installer may have changed the destination. Check the
+        // actual displaced image and never overwrite a racing file.
+        let swap = if previous.is_some() && product_version(&backup) != previous {
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "The installed application changed"))
+        } else {
+            move_file(&staged, target, false)
+        };
+        if swap.is_err() && previous.is_some() {
+            move_file(&backup, target, false)?;
+        }
+        swap
+    })?;
+    let installed = lock(target)?;
+    if !local_path(&target.to_string_lossy()) || product_version(target) != Some(incoming) || fs::read(target)? != bytes {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The installed file did not match the application"));
+    }
+    if previous.is_some() && product_version(&backup) == previous {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(installed)
 }
 
 #[cfg(test)]
@@ -467,6 +524,28 @@ mod tests {
         assert!(!staged.exists());
         fs::remove_file(exe)?;
         fs::remove_file(backup)?;
+
+        // A manual installer uses only its own bytes. It must refuse a
+        // downgrade, a different application and a colliding staging path.
+        let target = dir.join(FILE);
+        assert_eq!(install_target(&target, version)?, None);
+        fs::write(&target, b"other")?;
+        assert!(install_copy(&source, &target, version).is_err());
+        assert_eq!(fs::read(&target)?, b"other");
+        fs::remove_file(&target)?;
+        let lock = install_copy(&source, &target, version)?;
+        assert!(fs::remove_file(&target).is_err());
+        assert!(fs::File::options().write(true).open(&target).is_err());
+        drop(lock);
+        assert!(install_target(&target, (0, 0, 0)).is_err());
+        let conflict = target.with_extension(format!("install-{}.exe", std::process::id()));
+        fs::write(&conflict, b"other")?;
+        assert!(install_copy(&source, &target, version).is_err());
+        assert_eq!(fs::read(&conflict)?, b"other");
+        fs::remove_file(conflict)?;
+        drop(install_copy(&source, &target, version)?);
+        assert_eq!(fs::read(&target)?, bytes);
+        fs::remove_file(target)?;
         fs::remove_dir(dir)
     }
 

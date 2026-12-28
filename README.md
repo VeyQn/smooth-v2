@@ -1,11 +1,15 @@
 # Desktop Bar
 
-A floating taskbar for Windows 11, written in Rust. Each monitor starts with a centered bar without a drop shadow. You can customize its layout independently. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, to-dos and your calendar.
+A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts with a centered bar without a drop shadow. You can customize its layout independently. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, to-dos and your calendar.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/bar-light.png">
   <img src="docs/bar-dark.png" alt="Centered Desktop Bar with system readings, clock, Home and pinned apps" width="100%">
 </picture>
+
+## Updating a running copy
+
+Open a newer `desktop-bar.exe` while your existing bar is running. On the default profile, the prompt shows both versions. Choose **Yes** to install for this Windows account and restart, or **No** to leave the running copy alone. Pin any clipboard items you want to keep before restarting. Verify the running version in **Settings → About**.
 
 ## Try it first
 

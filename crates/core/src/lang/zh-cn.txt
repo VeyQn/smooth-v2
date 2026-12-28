@@ -598,3 +598,6 @@ Pop-ups only on Desktop Bar = 仅在 Desktop Bar 显示弹窗
 Temporarily hide Windows app banners. History and system alerts stay on. = 暂时隐藏 Windows 应用通知横幅。保留通知历史记录和系统警报。
 Connecting… = 正在连接…
 Drop to recycle = 松开移到回收站
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} 正在运行。要为此 Windows 帐户安装版本 {} 并重启 Desktop Bar 吗？
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = 设置和已固定的项目将保留。重启会清除剪贴板历史记录中未固定的项目。
+Could not verify Desktop Bar. Please try again. = 无法验证 Desktop Bar。请重试。

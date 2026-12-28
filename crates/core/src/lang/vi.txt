@@ -599,3 +599,6 @@ Pop-ups only on Desktop Bar = Chỉ hiện thông báo trên Desktop Bar
 Temporarily hide Windows app banners. History and system alerts stay on. = Tạm ẩn biểu ngữ thông báo của ứng dụng Windows. Lịch sử và cảnh báo hệ thống vẫn bật.
 Connecting… = Đang kết nối…
 Drop to recycle = Thả vào Thùng rác
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} đang chạy. Cài đặt phiên bản {} cho tài khoản Windows này và khởi động lại Desktop Bar?
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Cài đặt và các mục đã ghim được giữ lại. Khi khởi động lại, các mục chưa ghim trong lịch sử bảng tạm sẽ bị xóa.
+Could not verify Desktop Bar. Please try again. = Không thể xác minh Desktop Bar. Vui lòng thử lại.

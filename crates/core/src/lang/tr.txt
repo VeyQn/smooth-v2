@@ -598,3 +598,6 @@ Pop-ups only on Desktop Bar = Yalnızca Desktop Bar’da göster
 Temporarily hide Windows app banners. History and system alerts stay on. = Windows uygulama bildirim başlıklarını geçici olarak gizler. Geçmiş ve sistem uyarıları açık kalır.
 Connecting… = Bağlanıyor…
 Drop to recycle = Geri Dönüşüm Kutusu’na bırak
+Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar? = Desktop Bar {} çalışıyor. Bu Windows hesabı için {} sürümü yüklenip Desktop Bar yeniden başlatılsın mı?
+Settings and pinned items are kept. Restarting clears unpinned clipboard history. = Ayarlar ve sabitlenen öğeler korunur. Yeniden başlatma, pano geçmişindeki sabitlenmemiş öğeleri siler.
+Could not verify Desktop Bar. Please try again. = Desktop Bar doğrulanamadı. Lütfen yeniden deneyin.

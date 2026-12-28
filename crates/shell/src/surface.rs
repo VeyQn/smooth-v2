@@ -72,7 +72,7 @@ struct Body {
 }
 
 impl Body {
-    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32) -> Result<Body> {
+    fn new(cx: &Cx, area: Rect, total: f32) -> Result<Body> {
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -88,7 +88,6 @@ impl Body {
         thumb.SetBrush(&c.CreateColorBrushWithColor(desktop_bar_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
-        host.Children()?.InsertAtTop(&clip)?;
         Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
@@ -235,8 +234,7 @@ pub enum Poke {
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
 
-/// One content of the glass. Another panel is a new page fading in; another list under the
-/// same chrome keeps this page and cross-fades only the list.
+/// Painted off the visual tree so a new page never exposes a half-drawn frame.
 pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
@@ -260,13 +258,11 @@ pub struct Page {
 }
 
 impl Page {
-    fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
+    fn new(cx: &Cx) -> Result<Page> {
         let c = &cx.gfx.compositor;
         let (root, above) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
         root.Children()?.InsertAtTop(&chrome.visual)?;
-        glass.content.Children()?.InsertAtTop(&root)?;
-        glass.above.Children()?.InsertAtTop(&above)?;
         Ok(Page {
             root,
             above,
@@ -294,12 +290,9 @@ impl Page {
         }
     }
 
-    /// The list that was there fades out under the new one, then goes.
-    fn retire(&mut self, cx: &Cx, old: Body) -> Result<()> {
-        let out = cx.motion.content_out();
-        fade(&old.clip, None, 0.0, out, Duration::ZERO)?;
-        self.gone.push((self.root.clone(), old.clip.cast()?, Instant::now() + out));
-        Ok(())
+    fn attach(&self, glass: &Glass) -> Result<()> {
+        glass.content.Children()?.InsertAtTop(&self.root)?;
+        glass.above.Children()?.InsertAtTop(&self.above)
     }
 
     fn paint_chrome(&mut self, st: &State, ctx: Ctx, k: f32, w: &What, at: Rect) -> Result<()> {
@@ -320,7 +313,7 @@ impl Page {
     }
 
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
-    /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
+    /// chrome, starting at the top of the new list.
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
@@ -337,34 +330,29 @@ impl Page {
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
-            Some((area, total)) => {
-                if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
-                    let was = self.body.take();
-                    let mut b = Body::new(cx, &self.root, area, total)?;
-                    if swap {
-                        b.scroll = 0.0;
-                        fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        if let Some(old) = was {
-                            self.retire(cx, old)?;
-                        }
-                    } else if let Some(old) = was {
-                        self.drop_part(&old.clip);
+            Some((area, total)) if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) => {
+                let mut b = Body::new(cx, area, total)?;
+                if !swap {
+                    if let Some(old) = &self.body {
                         b.scroll = old.scroll.clamp(0.0, b.limit());
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
-                    // It must be in its place before it is seen for the first time.
-                    b.mark(k, None)?;
-                    self.body = Some(b);
                 }
-                self.body.as_mut().unwrap().paint(cx, w, true)?;
+                b.mark(k, None)?;
+                b.paint(cx, w, true)?;
+                if swap {
+                    // Keep the fixed header. Only the incoming list animates.
+                    fade(&b.clip, Some(0.65), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                }
+                self.root.Children()?.InsertAtTop(&b.clip)?;
+                if let Some(old) = self.body.replace(b) {
+                    self.drop_part(&old.clip);
+                }
             }
+            Some(_) => self.body.as_mut().unwrap().paint(cx, w, true)?,
             None => {
                 if let Some(b) = self.body.take() {
-                    if swap {
-                        self.retire(cx, b)?;
-                    } else {
-                        self.drop_part(&b.clip);
-                    }
+                    self.drop_part(&b.clip);
                 }
             }
         }
@@ -800,9 +788,10 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
+        s.page.attach(&s.glass)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
@@ -833,15 +822,16 @@ impl Surface {
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
-            // The chrome is painted again where it stands; only the list cross-fades.
+            // Keep the current header while replacing its list.
             self.key = key;
             self.swapped = true;
             self.page.paint(cx, &self.glass, what, r, true)?;
         } else if change == views::Change::Page {
             self.key = key;
-            let ring = self.page.ring.as_ref().and_then(|f| f.at());
-            let mut next = Page::new(cx, &self.glass)?;
-            // The selection frame crosses over from the old page.
+            let island_update = !other && matches!(what, What::Island(_));
+            let ring = self.page.ring.as_ref().filter(|_| island_update).and_then(|f| f.at());
+            let mut next = Page::new(cx)?;
+            // Selection can carry over within the same island, never between panels.
             if let Some(at) = ring {
                 let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
                 f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
@@ -856,15 +846,21 @@ impl Surface {
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
+                    fade(v, Some(if island_update { 0.0 } else { 0.65 }), 1.0, into, Duration::ZERO)?;
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    zoom(v, Some(if island_update { 0.95 } else { 0.985 }), 1.0, into)?;
                 }
             }
+            next.attach(&self.glass)?;
             let was = std::mem::replace(&mut self.page, next);
-            was.leave(out)?;
-            self.old.push((was, Instant::now() + out));
+            if island_update && !out.is_zero() {
+                // Track and notification changes in the pill can still cross-fade.
+                was.leave(out)?;
+                self.old.push((was, Instant::now() + out));
+            } else {
+                was.remove(&self.glass);
+                self.clear_old();
+            }
         } else if sized
             || other
             || dirty == views::topic::ALL
@@ -876,17 +872,21 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
-    /// Colours or sizes changed: start over, without a transition.
-    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
+    fn clear_old(&mut self) {
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
-        let mut next = Page::new(cx, &self.glass)?;
+    }
+    /// Repaint changes to colours or sizes without a transition.
+    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
+        self.glass.style(style, &cx.st.pal)?;
+        self.clear_old();
+        let mut next = Page::new(cx)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll)?;
         }
+        next.attach(&self.glass)?;
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
@@ -911,6 +911,49 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn navigation_detaches_previous_content_before_the_next_frame() -> Result<()> {
+        use crate::state::{Page as Settings, Quick};
+        use desktop_bar_compose::Backdrop;
+        use windows::Win32::System::WinRT::*;
+
+        // No HWND, messages, sleep or animation tick between these transitions.
+        // The compositor tree must already hold only the incoming content.
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let gfx = Gfx::new()?;
+        let lens = Lens::new(&gfx)?;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
+        let st = State::new(Default::default(), look);
+        let ctx = Ctx { monitor: 1, w: 1920., h: 1080., apps: 30 };
+        for reduced in [false, true] {
+            let motion = Motion { reduced, ..Default::default() };
+            let cx = Cx { gfx: &gfx, st: &st, motion, ctx, scale: 1., lens: &lens };
+            let style = GlassStyle::new(Backdrop::Solid, 1.);
+            let bounds = |what: &What| {
+                let (w, h) = views::size(&st, &gfx.shared, ctx, what);
+                rect(100., 70., w, h)
+            };
+            let first = What::Quick(Quick::Main);
+            let mut panel = Surface::new(&cx, &style, (1920., 1080.), &first, bounds(&first), (0.5, 0.))?;
+            for what in [What::Quick(Quick::Sound), What::Quick(Quick::Main), What::Settings(Settings::General), What::Settings(Settings::Look), What::Start] {
+                let old = panel.page.root.clone();
+                let body = panel.page.body.as_ref().map(|b| b.clip.clone());
+                let same_header = matches!(what, What::Settings(Settings::Look));
+                panel.update(&cx, &what, bounds(&what), views::topic::ALL, motion.panel())?;
+                assert_eq!(panel.glass.content.Children()?.Count()?, 1);
+                assert_eq!(panel.glass.above.Children()?.Count()?, 1);
+                assert_eq!(old.Parent().is_ok(), same_header);
+                if same_header {
+                    assert!(body.unwrap().Parent().is_err());
+                }
+                assert!(panel.old.is_empty());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
         for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
