@@ -529,12 +529,6 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.PopAxisAlignedClip() }
         }
     }
-    /// Black pixels of a rounded, blurred box: the shadow texture.
-    pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
-        if let Some(img) = self.upload_pixels(w, h, bgra) {
-            unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
-        }
-    }
 }
 
 impl Drop for Painter<'_> {

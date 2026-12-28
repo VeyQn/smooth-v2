@@ -285,7 +285,6 @@ pub struct App {
     pub covered: Vec<isize>,
     /// Windows 11 can reposition a background game on every AppBar change.
     /// Keep the last fullscreen HWND per display as a hint, never as proof.
-    win11: bool,
     presentations: HashMap<isize, isize>,
     /// Hold the existing work area across a launcher's transient full-sized frame.
     strip_grace: HashMap<isize, Instant>,
@@ -436,7 +435,6 @@ impl App {
             tray_menu: None,
             explorer: None,
             covered: vec![],
-            win11: util::win11(),
             presentations: HashMap::new(),
             strip_grace: HashMap::new(),
             alignment: Default::default(),
@@ -1059,9 +1057,9 @@ impl App {
         const CREATED: u32 = 1;
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
-        if code == CREATED && self.reserves_space() && !self.run.hands_off && self.st.cfg.bar.edge == Edge::Top && !self.st.wins.iter().any(|w| w.hwnd == h) {
+        if code == CREATED && self.reserves_space() && !self.run.hands_off && (!self.st.win11 || self.st.cfg.bar.edge == Edge::Top) && !self.st.wins.iter().any(|w| w.hwnd == h) {
             wins::fit_new_maximized(h, &self.st.cfg.games.exes, |monitor| {
-                self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(Edge::Top, s.strip_height()))
+                self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(self.st.cfg.bar.edge, s.strip_height()))
             });
         }
         if code == FLASH && self.pass_to(h) {
@@ -1492,7 +1490,7 @@ impl App {
         !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
+        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !self.st.win11)
     }
     pub fn restyle(&mut self) {
         let solid = self.solid();
@@ -1917,7 +1915,7 @@ impl App {
             (!wins::is_shell(pid)).then(|| DesktopCheck { monitor, window, pid, front, started: Instant::now() })
         });
         self.close(false);
-        let win10_game = !self.win11 && candidate.is_some();
+        let win10_game = !self.st.win11 && candidate.is_some();
         let sent = !self.run.hands_off && taskbar::toggle_desktop(win10_game);
         // Leave native Windows 11 toggling alone. If Explorer is unavailable,
         // the same narrowly scoped fallback also works on a private desktop.
@@ -1956,17 +1954,38 @@ impl App {
         let mut fits = Vec::new();
         let edge = self.st.cfg.bar.edge;
         let games = &self.st.cfg.games.exes;
-        if let Some(fit) = wins::desktop_fit(front, games, |id| {
-            let s = self.screen(id)?;
-            let background = self.presentations.contains_key(&id);
-            (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(edge, s.strip_height()), background))
-        }) {
-            fits.push(fit);
-        }
-        for (&id, &game) in &self.presentations {
-            if front != game && !self.covered.contains(&id) {
-                if let Some(s) = self.screen(id) {
-                    fits.extend(self.lister.fits_above_game(front, game, &s.m, edge_offset(edge, s.strip_height()), games));
+        if !self.st.win11 {
+            let mut check = None;
+            for s in &mut self.screens {
+                if self.covered.contains(&s.m.id) || !s.reserved() {
+                    continue;
+                }
+                // Explorer can lose a secondary work area without notifying
+                // the bar. Reuse the existing check and its pending deadline.
+                if let Some(due) = s.check_strip(&self.st) {
+                    check = Some(check.map_or(due, |old: Instant| old.min(due)));
+                }
+                let previous = self.previous_strips.get(&s.m.name).map_or(0, |p| p.0);
+                if let Some(fit) = self.lister.win10_fit(front, &s.m, edge_offset(edge, s.strip_height()), previous, games) {
+                    fits.push(fit);
+                }
+            }
+            if let Some(due) = check {
+                self.at(Tick::Strip, due);
+            }
+        } else {
+            if let Some(fit) = wins::desktop_fit(front, games, |id| {
+                let s = self.screen(id)?;
+                let background = self.presentations.contains_key(&id);
+                (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(edge, s.strip_height()), background))
+            }) {
+                fits.push(fit);
+            }
+            for (&id, &game) in &self.presentations {
+                if front != game && !self.covered.contains(&id) {
+                    if let Some(s) = self.screen(id) {
+                        fits.extend(self.lister.fits_above_game(front, game, &s.m, edge_offset(edge, s.strip_height()), games));
+                    }
                 }
             }
         }
@@ -2040,7 +2059,7 @@ impl App {
             // Alt+Tab may promote a normal app before the updated window
             // list arrives. Never register a strip for a single frame in
             // between: Explorer would move the game underneath that app.
-            if let Some(h) = keep_presentation(self.win11, reserve, p.map(|p| p.hwnd), || self.lister.background_fullscreen(front, &s.m, self.presentations.get(&id).copied(), [strip, previous])) {
+            if let Some(h) = keep_presentation(self.st.win11, reserve, p.map(|p| p.hwnd), || self.lister.background_fullscreen(front, &s.m, self.presentations.get(&id).copied(), [strip, previous])) {
                 presentations.insert(id, h);
             }
             let Some(p) = p else {

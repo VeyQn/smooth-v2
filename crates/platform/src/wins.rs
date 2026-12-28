@@ -630,6 +630,36 @@ fn measured_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, s
     Some(RECT { top: raw.top.checked_add(strip.max(0))?, bottom: raw.bottom.checked_add(strip.min(0))?, ..raw })
 }
 
+/// Windows 10 can publish the previous work area while Explorer is still
+/// registering the replacement bar. Accept only an exact maximized frame
+/// around a known work area. Preserve reservations made by other apps.
+fn win10_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32, previous: i32, visible: impl FnOnce() -> Option<RECT>) -> Option<RECT> {
+    let target = inset_maximized(style, screen, screen, strip)?;
+    if work == screen || work == target {
+        if let Some(fit) = inset_maximized(style, raw, screen, strip) {
+            return Some(fit);
+        }
+        if previous != 0 && previous != strip {
+            let old = inset_maximized(style, screen, screen, previous)?;
+            let pad = old.left.checked_sub(raw.left)?;
+            if (0..=48).contains(&pad) && raw.right.checked_sub(old.right)? == pad && old.top.checked_sub(raw.top)? == pad && raw.bottom.checked_sub(old.bottom)? == pad {
+                return Some(RECT { top: target.top.checked_sub(pad)?, bottom: target.bottom.checked_add(pad)?, ..raw });
+            }
+        }
+        return measured_maximize(style, raw, screen, work, strip, visible);
+    }
+    // A second AppBar (e.g. a native bottom taskbar) can coexist with
+    // ours. Only take the missing pixels on our own edge.
+    if work.left < screen.left || work.top < screen.top || work.right > screen.right || work.bottom > screen.bottom || work.right <= work.left || work.bottom <= work.top {
+        return None;
+    }
+    let remaining = if strip > 0 { target.top.checked_sub(work.top)?.max(0) } else { target.bottom.checked_sub(work.bottom)?.min(0) };
+    if remaining == 0 {
+        return None;
+    }
+    inset_maximized(style, raw, work, remaining)
+}
+
 fn client_bounds(w: HWND) -> Option<RECT> {
     let mut client = RECT::default();
     let mut origin = POINT::default();
@@ -670,11 +700,51 @@ fn moving_or_sizing(w: HWND) -> bool {
     unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(w, None), &mut info).is_ok() && info.flags.contains(GUI_INMOVESIZE) }
 }
 
+enum FitGuard {
+    Foreground,
+    AboveGame { front: isize, game: isize },
+    OtherDesktopWindow { front: isize, process: u32 },
+}
+
+// A stale task list must not move a different window that inherited a
+// handle, or one now hidden by a game, the desktop or a maximized app.
+fn still_exposed(h: isize, monitor: isize, process: u32) -> bool {
+    let w = hwnd(h);
+    unsafe {
+        if process == 0 || pid(w) != process || MonitorFromWindow(w, MONITOR_DEFAULTTONULL).0 as isize != monitor || taskbar_class(w).is_none() {
+            return false;
+        }
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(HMONITOR(monitor as _), &mut m).as_bool() {
+            return false;
+        }
+        let mut above = w;
+        let shell = GetShellWindow();
+        for _ in 0..256 {
+            let Ok(next) = GetWindow(above, GW_HWNDPREV) else { return true };
+            if next.is_invalid() {
+                return true;
+            }
+            above = next;
+            if !IsWindowVisible(next).as_bool() || IsIconic(next).as_bool() || pid(next) == GetCurrentProcessId() {
+                continue;
+            }
+            let mut raw = RECT::default();
+            if GetWindowRect(next, &mut raw).is_err() {
+                continue;
+            }
+            let covers = presentation::covers(raw, m.rcMonitor);
+            if (covers || IsZoomed(next).as_bool() && MonitorFromWindow(next, MONITOR_DEFAULTTONULL).0 as isize == monitor) && (next == shell || taskbar_class(next).is_some()) {
+                return false;
+            }
+        }
+    }
+    false
+}
+
 pub struct DesktopFit {
     pub h: isize,
-    // A secondary window may be visible between the active app and a
-    // background presentation. Confirm that order again before moving it.
-    above: Option<(isize, isize)>,
+    guard: FitGuard,
     pub monitor: isize,
     pub strip: i32,
     style: WINDOW_STYLE,
@@ -687,9 +757,10 @@ impl DesktopFit {
     /// Do not follow an app into the background or fight a user drag.
     pub fn apply(self) {
         let current = foreground();
-        let allowed = match self.above {
-            None => current == self.h,
-            Some((front, game)) => current == front && front != game && still_above(self.h, game),
+        let allowed = match self.guard {
+            FitGuard::Foreground => current == self.h,
+            FitGuard::AboveGame { front, game } => current == front && front != game && still_above(self.h, game),
+            FitGuard::OtherDesktopWindow { front, process } => current == front && still_exposed(self.h, self.monitor, process),
         };
         if allowed {
             self.place();
@@ -732,30 +803,45 @@ pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -
 /// Recheck late maximization and work-area changes. The second return value
 /// of the callback allows a virtual edge only over a confirmed presentation.
 pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, bool)>) -> Option<DesktopFit> {
+    desktop_fit_inner(h, games, |id| {
+        let (height, background) = strip(id)?;
+        Some((height, if background { DesktopArea::AboveGame } else { DesktopArea::Reserved }))
+    })
+}
+
+enum DesktopArea {
+    Reserved,
+    AboveGame,
+    Win10(i32),
+}
+
+fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, DesktopArea)>) -> Option<DesktopFit> {
     let w = hwnd(h);
     unsafe {
         if h == 0 || !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
             return None;
         }
         let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
-        let (height, background) = strip(monitor.0 as isize)?;
+        let (height, area) = strip(monitor.0 as isize)?;
         let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let mut raw = RECT::default();
         if !GetMonitorInfoW(monitor, &mut m).as_bool() || GetWindowRect(w, &mut raw).is_err() {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let layout = if background && m.rcWork == m.rcMonitor { over_game_maximize } else { stale_maximize };
-        let fit = layout(style, raw, m.rcMonitor, m.rcWork, height).or_else(|| {
-            if !background && m.rcWork == m.rcMonitor {
-                return None;
+        let visible = || {
+            let mut frame = RECT::default();
+            DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32).ok()?;
+            Some(frame)
+        };
+        let fit = match area {
+            DesktopArea::Win10(previous) => win10_maximize(style, raw, m.rcMonitor, m.rcWork, height, previous, visible),
+            DesktopArea::Reserved if m.rcWork == m.rcMonitor => None,
+            _ => {
+                let layout = if m.rcWork == m.rcMonitor { over_game_maximize } else { stale_maximize };
+                layout(style, raw, m.rcMonitor, m.rcWork, height).or_else(|| measured_maximize(style, raw, m.rcMonitor, m.rcWork, height, visible))
             }
-            measured_maximize(style, raw, m.rcMonitor, m.rcWork, height, || {
-                let mut frame = RECT::default();
-                DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32).ok()?;
-                Some(frame)
-            })
-        })?;
+        }?;
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         if (ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0
             || GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
@@ -769,7 +855,7 @@ pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Opti
         if known_game(h, None, games) || foreground() == h && game_running() {
             return None;
         }
-        Some(DesktopFit { h, above: None, monitor: monitor.0 as isize, strip: height, style, flags, raw, fit })
+        Some(DesktopFit { h, guard: FitGuard::Foreground, monitor: monitor.0 as isize, strip: height, style, flags, raw, fit })
     }
 }
 
@@ -791,6 +877,31 @@ fn still_above(h: isize, game: isize) -> bool {
 }
 
 impl Lister {
+    /// Find the frontmost maximized desktop frame on one uncovered display.
+    /// A small active window on either display is not a reason to skip it.
+    pub fn win10_fit(&self, front: isize, m: &crate::util::Monitor, strip: i32, previous: i32, games: &[String]) -> Option<DesktopFit> {
+        let stack = self.stack.borrow();
+        let candidates = std::iter::once(front).chain(stack.iter().filter(|(h, titled)| *h != front && *titled).map(|(h, _)| *h));
+        for h in candidates {
+            let w = hwnd(h);
+            if self.behind_desktop(h, m) || unsafe { !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || MonitorFromWindow(w, MONITOR_DEFAULTTONULL).0 as isize != m.id } {
+                continue;
+            }
+            if taskbar_class(w).is_none() {
+                continue;
+            }
+            // Stop at this frame even when it is already fitted. Apps
+            // behind it are not visible and need no work.
+            let process = pid(w);
+            let mut fit = desktop_fit_inner(h, games, |id| (id == m.id).then_some((strip, DesktopArea::Win10(previous))))?;
+            if h != front {
+                fit.guard = FitGuard::OtherDesktopWindow { front, process };
+            }
+            return Some(fit);
+        }
+        None
+    }
+
     /// A small foreground window can leave other title bars visible.
     /// Only consider apps stacked above the confirmed fullscreen window.
     pub fn fits_above_game(&self, front: isize, game: isize, m: &crate::util::Monitor, strip: i32, games: &[String]) -> Vec<DesktopFit> {
@@ -803,7 +914,7 @@ impl Lister {
                     return None;
                 }
                 let mut fit = desktop_fit(h, games, |id| (id == m.id).then_some((strip, true)))?;
-                fit.above = Some((front, game));
+                fit.guard = FitGuard::AboveGame { front, game };
                 Some(fit)
             })
             .collect()
@@ -1237,6 +1348,59 @@ mod tests {
             assert_eq!(original, RECT { left: 0, top: 0, right: 320, bottom: 240 });
             assert_eq!(fitted, RECT { top: 58, ..original });
         }
+    }
+
+    #[test]
+    fn win10_corrects_stale_maximized_frames_without_applying_an_inset_twice() {
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        for screen in [RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, RECT { left: -1920, top: -40, right: 0, bottom: 1040 }] {
+            for strip in [30, -30, 58, -58, 73, -73] {
+                let work = RECT { top: screen.top + strip.max(0), bottom: screen.bottom + strip.min(0), ..screen };
+                for pad in [0, 8, 12] {
+                    let bordered = |a: RECT| RECT { left: a.left - pad, top: a.top - pad, right: a.right + pad, bottom: a.bottom + pad };
+                    let expected = bordered(work);
+                    for observed in [screen, work] {
+                        assert_eq!(win10_maximize(style, bordered(screen), screen, observed, strip, 0, || None), Some(expected));
+                        assert_eq!(win10_maximize(style, expected, screen, observed, strip, 0, || Some(work)), None);
+                        for previous in [30, -30, 58, -58] {
+                            let old = bordered(RECT { top: screen.top + previous.max(0), bottom: screen.bottom + previous.min(0), ..screen });
+                            assert_eq!(win10_maximize(style, old, screen, observed, strip, previous, || None), (previous != strip).then_some(expected));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn win10_keeps_another_appbars_reservation() {
+        let screen = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        for (strip, work, expected) in [
+            (58, RECT { bottom: 1040, ..screen }, RECT { bottom: 1040, top: 58, ..screen }),
+            (-58, RECT { top: 40, ..screen }, RECT { top: 40, bottom: 1022, ..screen }),
+            (58, RECT { top: 30, ..screen }, RECT { top: 58, ..screen }),
+        ] {
+            assert_eq!(win10_maximize(style, work, screen, work, strip, 0, || None), Some(expected));
+            assert_eq!(win10_maximize(style, expected, screen, work, strip, 0, || None), None);
+        }
+        let larger = RECT { top: 80, ..screen };
+        assert_eq!(win10_maximize(style, larger, screen, larger, 58, 0, || None), None);
+    }
+
+    #[test]
+    fn win10_requires_a_real_maximized_desktop_frame() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        for other in [WS_POPUP, WS_POPUP | WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, style & !WS_CAPTION, style | WS_CHILD, style | WS_POPUP] {
+            assert_eq!(win10_maximize(other, screen, screen, screen, 58, 0, || Some(screen)), None);
+        }
+        for raw in [RECT { right: 960, ..screen }, RECT { top: 15, ..screen }, RECT { bottom: 1040, ..screen }] {
+            assert_eq!(win10_maximize(style, raw, screen, screen, 58, 0, || None), None);
+        }
+        let asymmetric = RECT { left: -8, top: -1, right: 1928, bottom: 1088 };
+        assert_eq!(win10_maximize(style, asymmetric, screen, screen, 58, 0, || None), None);
+        assert_eq!(win10_maximize(style, asymmetric, screen, screen, 58, 0, || Some(screen)), Some(RECT { top: 57, ..asymmetric }));
     }
 
     #[test]

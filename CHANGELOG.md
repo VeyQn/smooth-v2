@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.10
+
+Modified on 2026-12-28 from version 0.10.9.
+
+- Open Windows 10 Start at its button, including left-aligned and crowded layouts. Float panels without moving or collapsing the bar. Keep the Windows 11 panel preference.
+- Check each uncovered Windows 10 display for maximized windows behind the bar. Handle lost reservations, previous bar sizes and edge changes while respecting other app bars.
+- Remove card, menu and panel shadows on both versions of Windows. Keep outlines, blur, animation and drag feedback.
+
 ## 0.10.9
 
 Modified on 2026-12-28 from version 0.10.8.

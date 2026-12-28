@@ -40,9 +40,9 @@ The identity of the pressed application survives changes to the accessible label
 
 ## Glass
 
-A `Glass` shares its position, size and corner radius across its backdrop, tint, rim and content. The drop shadow is disabled
-on floating bar items. An expanded panel can enable it, and returning to the bar disables it again. With floating panels enabled,
-the bar stays in place while the panel opens separately.
+A `Glass` shares its position, size and corner radius across its backdrop, tint, rim and content. Bar items, panels
+and menus have no drop shadows. Drag feedback uses a separate visual. On Windows 10 panels always float, so opening
+them leaves each display’s row intact. Windows 11 honors the floating panel preference.
 
 The live backdrop samples the windows behind the shell. The wallpaper option shows a blurred image instead. Solid mode also applies
 when Windows transparency is off. Menus can overlap panels within the same window, so `Glass::over` adds a second blur there.
@@ -182,6 +182,11 @@ the game on Alt+Tab. Check the last presentation handle first, then the current 
 styles, visibility and ownership. Ignore minimized, cloaked and desktop-hidden clients. Fit only the foreground desktop
 window if it has a standard maximized frame and the work area still equals the entire display. Restore the reservation when
 no fullscreen client remains. Windows 10 continues to use visible coverage alone.
+
+On Windows 10 check the first maximized desktop frame on each uncovered display with a requested edge. A smaller
+foreground app can leave another title bar exposed. Before moving a background frame, revalidate its process,
+monitor, visibility and stacking order. Use the existing work-area checks for lost reservations. Accept the previous
+bar height or edge briefly after a rebuild, and preserve space reserved by other app bars.
 
 A frameless window with both window and client sized to the monitor can open at the work area's origin. If its only
 displacement is exactly one or two scaled strip heights along the configured edge, the shell checks its foreground

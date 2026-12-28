@@ -99,7 +99,9 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
+    // On Windows 10 a panel always floats. Expanding the media pill for
+    // Start would anchor it to the wrong lane and displace a crowded row.
+    if !st.win11 || st.cfg.bar.floating_panels {
         None
     } else {
         panel_owner(w).filter(|i| st.cfg.bar.plan(st.display_key(monitor)).order.contains(i))
@@ -314,7 +316,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
+            style: GlassStyle::new(Backdrop::Solid, scale),
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -354,13 +356,6 @@ impl Overlay {
         win::visible(input, true);
         Ok(o)
     }
-    fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
-        }
-    }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
         (x as f32 / self.scale, y as f32 / self.scale)
@@ -398,7 +393,7 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        self.style = GlassStyle::new(backdrop, self.scale);
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
@@ -569,7 +564,7 @@ impl Overlay {
             // Use the new coordinates, after the expanded panel has returned
             // to its normal width. A grouped widget has its own button.
             // A folder opened inside More apps keeps the original grid anchor.
-            if !matches!(p.what, What::Widget(Island::Apps)) && (p.source.is_some() || matches!(p.what, What::Widget(_))) {
+            if !matches!(p.what, What::Widget(Island::Apps)) && (p.source.is_some() || matches!(p.what, What::Widget(_)) || !st.win11 && p.what == What::Start) {
                 if let Some(button) = self.button(p.source, &p.what, &st.dock.page) {
                     p.from = button;
                 }
@@ -1518,6 +1513,7 @@ mod tests {
     fn quick_navigation_preserves_the_trigger_on_the_same_monitor_only() {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.win11 = true;
         st.cfg.bar.floating_panels = false;
         let mut p = Panel { what: What::Quick(Quick::Main), monitor: 2, from: rect(88., 10., 50., 40.), source: Some(Island::Tray) };
         for page in [Quick::Sound, Quick::Wifi, Quick::Microphone, Quick::Main] {
@@ -1595,9 +1591,38 @@ mod tests {
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
     }
     #[test]
+    fn win10_panels_never_displace_the_row_and_start_tracks_its_own_button() {
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.win11 = false;
+        st.cfg.bar.all_screens = true;
+        st.displays.push((2, "Other".into()));
+        let start = Act::Toggle(What::Start);
+        let buttons = [(&start, rect(5., 0., 42., 40.))];
+        for floating in [false, true] {
+            st.cfg.bar.floating_panels = floating;
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                for (monitor, x) in [(1, 8.), (2, 620.)] {
+                    let ctx = Ctx { monitor, w: 1920., h: 1080., apps: 34 };
+                    let row = rect(x, if edge == Edge::Top { 10. } else { 1030. }, 1018., 40.);
+                    for w in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Quick(Quick::Main), What::Quick(Quick::Sound)] {
+                        assert_eq!(grows_from(&st, monitor, &w), None);
+                    }
+                    let button = button_in(row, buttons.into_iter(), &What::Start, &crate::dock::Page::All).unwrap();
+                    let panel = layout::popover(&st, ctx, button, (640., 680.));
+                    assert_eq!(panel.x, (button.cx() - 320.).max(8.));
+                    assert!(if edge == Edge::Top { panel.y >= row.bottom() } else { panel.bottom() <= row.y });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn floating_panels_leave_their_islands_in_place() {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.win11 = true;
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot] {
@@ -1611,6 +1636,7 @@ mod tests {
     fn hidden_owners_float_on_the_correct_display_and_edge() {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.win11 = true;
         st.cfg.bar.floating_panels = false;
         st.cfg.bar.all_screens = true;
         st.displays.push((2, "Second".into()));

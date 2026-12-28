@@ -326,6 +326,7 @@ pub enum Pill {
 
 pub struct State {
     pub cfg: Config,
+    pub win11: bool,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -437,6 +438,7 @@ impl State {
         let accent = desktop_bar_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            win11: os::util::win11(),
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
