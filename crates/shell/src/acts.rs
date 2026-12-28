@@ -448,6 +448,13 @@ impl App {
             Act::RevealDownload(path) => self.open_download(path, true),
             Act::Arrange(edit) => self.edit_layout(edit),
             Act::CheckUpdates => self.check_updates(),
+            Act::ShareStyle(export) => self.share_style(export),
+            Act::StandardStyle => self.shared_style(Ok(Some(desktop_bar_core::preset::BarStyle::capture(&Default::default())))),
+            Act::UndoStyle => {
+                if let Some(old) = self.st.style_undo.take() {
+                    self.set(|c| old.apply(c));
+                }
+            }
             Act::InstallUpdate => {
                 self.st.updates.approve();
                 self.st.updates.mark_ready();

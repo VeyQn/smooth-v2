@@ -1464,6 +1464,7 @@ impl App {
                 self.dirty |= topic::WALL;
             }
             Msg::LayoutShared(key, outcome) => self.shared_plan(key, outcome),
+            Msg::StyleShared(outcome) => self.shared_style(outcome),
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
@@ -3018,6 +3019,9 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if self.st.style_undo.is_some() && desktop_bar_core::preset::BarStyle::capture(&was) != desktop_bar_core::preset::BarStyle::capture(&now) {
+            self.st.style_undo = None;
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);

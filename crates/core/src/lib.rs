@@ -13,6 +13,7 @@ pub mod i18n;
 pub mod ics;
 pub mod layout;
 pub mod looks;
+pub mod preset;
 pub mod quickadd;
 pub mod removal;
 pub mod search;

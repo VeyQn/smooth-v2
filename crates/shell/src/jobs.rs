@@ -63,6 +63,7 @@ pub enum Msg {
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     LayoutShared(String, Result<Option<Box<desktop_bar_core::arrange::Plan>>, ()>),
+    StyleShared(Result<Option<desktop_bar_core::preset::BarStyle>, ()>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }

@@ -410,6 +410,14 @@ fn rows(l: &mut List, p: Page) {
         Page::Layout => unreachable!("The editor uses the full settings panel"),
         Page::Bar => {
             l.button(tr("Islands"), tr("Drag widgets between sections or select one to customize it."), tr("Edit layout"), Act::Open(What::Settings(Page::Layout)));
+            l.choose(
+                tr("Bar preset"),
+                tr("Size, position, panels, glass and motion. Keeps your layout and permissions."),
+                &[(tr("Standard").into(), false, Act::StandardStyle), (tr("Import").into(), false, Act::ShareStyle(false)), (tr("Export").into(), false, Act::ShareStyle(true))],
+            );
+            if st.style_undo.is_some() {
+                l.button(tr("Previous appearance"), "", tr("Undo"), Act::UndoStyle);
+            }
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
