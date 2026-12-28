@@ -32,6 +32,10 @@ jobs:
       - run: CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$USERPROFILE=/build" cargo build --release --locked -p desktop-bar-shell
       - name: It says what it should
         run: test "$(target/release/desktop-bar.exe --version | tr -d '\r')" = "Desktop Bar ${TAG#v}"
+      - name: Verify product metadata and swap disposable copies
+        run: |
+          export DESKTOP_BAR_VERIFY_EXE="$(cygpath -w "$PWD/target/release/desktop-bar.exe")"
+          cargo test --locked -p desktop-bar-shell update::tests::verify_product_and_swap_disposable_copies -- --exact
       - run: mkdir out && cp target/release/desktop-bar.exe notes.md out && cd out && sha256sum -t desktop-bar.exe > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:

@@ -49,7 +49,11 @@ fn enable_startup(exe: &Path) -> Result<()> {
 
 pub fn set_autostart(on: bool) -> Result<()> {
     if on {
-        return enable_startup(&std::env::current_exe()?);
+        // A second copy opened from Downloads should not leave a sign-in
+        // action pointing at a file the user is likely to delete.
+        let running = std::env::current_exe()?;
+        let current = update::version(env!("CARGO_PKG_VERSION")).ok_or_else(|| Error::from(E_FAIL))?;
+        return enable_startup(&update_destination(&running, current));
     }
     if let Ok(s) = SignIn::connect() {
         s.remove()?;
@@ -135,18 +139,18 @@ pub fn inspect() -> Info {
     Info { installed, running_installed, updates_installed, startup }
 }
 
-/// When the same release was opened from Downloads, apply its update
-/// to the registered sign-in copy. Separate profiles and an explicitly
-/// declined upgrade continue using their own copy.
+/// Choose the same image for sign-in and updates. Separate profiles and
+/// an explicitly declined upgrade continue using their own copy.
 pub fn update_destination(running: &Path, current: Version) -> PathBuf {
-    let installed = installed_exe().filter(|p| {
-        same_path(p, running)
-            || (manual_launch("", |key| std::env::var_os(key).is_some())
-                && local_path(&p.to_string_lossy())
-                && update::product_version(p) == Some(current)
-                && util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayIcon").is_some_and(|icon| same_path(Path::new(&icon), p)))
-    });
-    installed.unwrap_or_else(|| running.to_owned())
+    let Some(path) = installed_exe().filter(|p| !same_path(p, running) && manual_launch("", |key| std::env::var_os(key).is_some()) && local_path(&p.to_string_lossy())) else {
+        return running.to_owned();
+    };
+    let registered = util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayIcon").map(PathBuf::from);
+    registered_copy(&path, registered.as_deref(), current, update::product_version(&path)).unwrap_or(running).to_owned()
+}
+
+fn registered_copy<'a>(installed: &'a Path, registered: Option<&Path>, current: Version, found: Option<Version>) -> Option<&'a Path> {
+    (found == Some(current) && registered.is_some_and(|p| same_path(installed, p))).then_some(installed)
 }
 
 pub fn updated(exe: &Path, version: Version) {
@@ -611,6 +615,19 @@ mod claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_only_share_startup_and_updates_with_a_matching_registration() {
+        let exe = Path::new(r"C:\Programs\DesktopBar\desktop-bar.exe");
+        let find = |registration, build| registered_copy(exe, registration, (0, 11, 0), build);
+        let current = Some((0, 11, 0));
+        assert_eq!(find(Some(Path::new(r"c:\programs\DesktopBar\DESKTOP-BAR.exe")), current), Some(exe));
+        assert!(find(None, current).is_none());
+        assert!(find(Some(Path::new(r"C:\Elsewhere\desktop-bar.exe")), current).is_none());
+        for other in [None, Some((0, 10, 14)), Some((0, 11, 1))] {
+            assert!(find(Some(exe), other).is_none());
+        }
+    }
 
     #[test]
     fn startup_is_compared_without_reading_or_executing_any_other_target() {

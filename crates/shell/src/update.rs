@@ -655,6 +655,45 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_an_older_disposable_install_with_the_held_release() -> io::Result<()> {
+        let Some(previous) = std::env::var_os("DESKTOP_BAR_VERIFY_PREVIOUS") else { return Ok(()) };
+        let previous = std::env::current_dir()?.join(previous);
+        let candidate = std::env::current_dir()?.join(std::env::var_os("DESKTOP_BAR_VERIFY_EXE").expect("candidate required"));
+        assert!(local_path(&candidate.to_string_lossy()) && local_path(&previous.to_string_lossy()));
+        let current = product_version(&previous).expect("previous product");
+        let next = product_version(&candidate).expect("candidate product");
+        assert!(next > current);
+        let bytes = fs::read(candidate)?;
+        let release = Release { id: 1, size: bytes.len(), hash: sha256(&bytes).unwrap(), version: next };
+        let mut package = release.verify(bytes.clone()).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("desktop-bar-upgrade-{}-{now}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let exe = dir.join(FILE);
+        let backup = dir.join("desktop-bar.previous.exe");
+        let old = fs::read(previous)?;
+        fs::write(&exe, &old)?;
+        package.hold(&dir)?;
+        // Denied replacement must leave the old image usable and the
+        // held package available for a fresh verification and retry.
+        let busy = fs::File::options().read(true).share_mode(FILE_SHARE_READ.0).open(&exe)?;
+        assert!(install_at(&package, &exe, current).is_err());
+        assert_eq!(fs::read(&exe)?, old);
+        assert!(!backup.exists());
+        drop(busy);
+        install_at(&package, &exe, current)?;
+        assert_eq!(fs::read(&exe)?, bytes);
+        assert_eq!(fs::read(&backup)?, old);
+        assert!(install_at(&package, &exe, current).is_err());
+        assert!(install_copy(&backup, &exe, current).is_err());
+        assert_eq!(product_version(&exe), Some(next));
+        drop(package);
+        fs::remove_file(exe)?;
+        fs::remove_file(backup)?;
+        fs::remove_dir(dir)
+    }
+
+    #[test]
     fn verify_product_and_swap_disposable_copies() -> io::Result<()> {
         let Some(source) = std::env::var_os("DESKTOP_BAR_VERIFY_EXE") else { return Ok(()) };
         let source = std::env::current_dir()?.join(source);

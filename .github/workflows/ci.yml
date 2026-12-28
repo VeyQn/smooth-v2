@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, privacy-and-stability]
   pull_request:
 
 permissions:
@@ -40,6 +40,10 @@ jobs:
           $env:RUSTFLAGS += " --remap-path-prefix=$env:USERPROFILE=/build"
           cargo build --release --locked -p desktop-bar-shell
       - run: target\release\desktop-bar.exe --version
+      - name: Verify product metadata and swap disposable copies
+        run: |
+          $env:DESKTOP_BAR_VERIFY_EXE = (Resolve-Path target/release/desktop-bar.exe).Path
+          cargo test --locked -p desktop-bar-shell update::tests::verify_product_and_swap_disposable_copies -- --exact
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-bar-x64
