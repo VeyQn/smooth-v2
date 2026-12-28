@@ -57,6 +57,12 @@ or the tallest menu opened in this sequence. Limit the extra height on short dis
 buttons and panel belong to the Windows input region. Dismissal returns to the compact bounds.
 Fullscreen suppression and the reveal button use their own tight bounds.
 
+On the first opening and final dismissal, change the input bounds during the
+[window-position message](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging)
+sent by [SetWindowRgn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowrgn).
+Only the target window on the calling thread consumes the pending bounds. Verify the result and
+use a separate move if Windows overrode the placement. Retain the previous region on failure.
+
 Floating Start animates from the live grid button on the selected monitor. Inline Start uses the closed
 row without changing icon positions, overflow or widget widths. Extend the inner edge of the app strip
 down or up. Match the strip width between 420 and 640 logical pixels, constrained by the viewport.

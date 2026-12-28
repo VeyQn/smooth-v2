@@ -77,6 +77,12 @@ pub enum Call {
     Quit = 2,
 }
 
+#[derive(Clone, Copy)]
+struct RegionPlacement {
+    window: isize,
+    bounds: (i32, i32, i32, i32),
+}
+
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
@@ -85,6 +91,7 @@ thread_local! {
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    static REGION_PLACEMENT: Cell<Option<RegionPlacement>> = const { Cell::new(None) };
 }
 
 pub const WAKE: u32 = WM_APP + 1;
@@ -130,6 +137,20 @@ fn call_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("DesktopBarShellCall")) }
 }
 
+// SetWindowRgn sends WM_WINDOWPOSCHANGING synchronously. Move this one
+// input window with its new region, so a bottom row never spends a frame
+// at the old offset inside a taller window.
+fn place_region(window: isize, pos: &mut WINDOWPOS) {
+    let Some(pending) = REGION_PLACEMENT.get() else { return };
+    if pending.window != window || id(pos.hwnd) != window {
+        return;
+    }
+    REGION_PLACEMENT.set(None);
+    (pos.x, pos.y, pos.cx, pos.cy) = pending.bounds;
+    pos.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
+    pos.flags |= SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER;
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let me = id(h);
@@ -141,6 +162,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         };
         let [shell, explorer, call] = IDS.get();
         match m {
+            WM_WINDOWPOSCHANGING if l.0 != 0 && REGION_PLACEMENT.get().is_some_and(|p| p.window == me) => {
+                place_region(me, &mut *(l.0 as *mut WINDOWPOS));
+                return DefWindowProcW(h, m, w, l);
+            }
             WM_MOUSEMOVE => {
                 if WATCHED.replace(me) != me {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -359,21 +384,42 @@ pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
     }
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
-pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)], placement: Option<(i32, i32, i32, i32)>) {
+pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)], placement: Option<(i32, i32, i32, i32)>) -> bool {
     let (ox, oy) = origin;
     unsafe {
         let all = CreateRectRgn(0, 0, 0, 0);
+        if all.is_invalid() {
+            return false;
+        }
         for (l, t, r, b, q) in boxes {
             let one = CreateRoundRectRgn(*l - ox, *t - oy, *r - ox + 1, *b - oy + 1, *q * 2, *q * 2);
-            CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+            if one.is_invalid() {
+                let _ = DeleteObject(all.into());
+                return false;
+            }
+            let kind = CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
             let _ = DeleteObject(one.into());
+            if kind == RGN_ERROR {
+                let _ = DeleteObject(all.into());
+                return false;
+            }
         }
-        // A bottom panel changes the origin of the input window. Build the
-        // entire mask first so the old one spends less time at the new origin.
+        let prior = REGION_PLACEMENT.replace(placement.map(|bounds| RegionPlacement { window: input, bounds }));
+        let ok = SetWindowRgn(hwnd(input), Some(all), false) != 0;
+        REGION_PLACEMENT.set(prior);
+        if !ok {
+            // Windows takes ownership only on success.
+            let _ = DeleteObject(all.into());
+            return false;
+        }
         if let Some((x, y, w, h)) = placement {
-            place(input, x, y, w, h);
+            // Some window managers can override the proposed position.
+            let mut actual = RECT::default();
+            if GetWindowRect(hwnd(input), &mut actual).is_err() || (actual.left, actual.top, actual.right - actual.left, actual.bottom - actual.top) != (x, y, w, h) {
+                place(input, x, y, w, h);
+            }
         }
-        SetWindowRgn(hwnd(input), Some(all), false);
+        true
     }
 }
 pub fn visible(h: isize, on: bool) {
@@ -564,6 +610,26 @@ pub fn call_host(c: Call, expected: Option<u32>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn region_placement_follows_only_its_own_window_once() {
+        let bounds = (-1910, -666, 1899, 666);
+        let pending = RegionPlacement { window: 101, bounds };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED;
+        let mut pos = WINDOWPOS { hwnd: hwnd(102), flags, ..Default::default() };
+        REGION_PLACEMENT.set(Some(pending));
+        place_region(102, &mut pos);
+        place_region(101, &mut pos);
+        assert_eq!(pos.flags, flags);
+        pos.hwnd = hwnd(101);
+        place_region(101, &mut pos);
+        assert_eq!((pos.x, pos.y, pos.cx, pos.cy), bounds);
+        assert_eq!(pos.flags, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER);
+        pos.y = 123;
+        place_region(101, &mut pos);
+        assert_eq!(pos.y, 123);
+        assert!(REGION_PLACEMENT.get().is_none());
+    }
+
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

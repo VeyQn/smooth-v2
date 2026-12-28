@@ -419,7 +419,7 @@ impl Overlay {
         let m = &self.m;
         win::place(self.show, m.x, m.y, m.w, m.h);
         let (x, y, w, h) = self.input_bounds;
-        win::region(self.input, (x, y), &self.region, Some((m.x + x, m.y + y, w, h)));
+        let _ = win::region(self.input, (x, y), &self.region, Some((m.x + x, m.y + y, w, h)));
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
@@ -1310,9 +1310,8 @@ impl Overlay {
         }
         if v != self.region {
             let mut bounds = desktop_bar_core::layout::input_bounds(&v, self.m.w, self.m.h);
-            // Moving the window before replacing its old region can briefly
-            // move every bottom button. Use one origin for ordinary panels
-            // up to the height of Start. Only the exact regions take clicks.
+            // Keep a stable origin between bottom panels to avoid needless
+            // window moves. Only the exact regions take clicks.
             let bottom_menu =
                 self.side == Side::Here && !self.kept_off && self.menu.is_none() && self.open_row.as_ref().is_some_and(|row| row.edge == Edge::Bottom && panel_owner(&row.panel.what).is_some());
             if bottom_menu && bounds.1 > 0 && bounds.1 + bounds.3 == self.m.h {
@@ -1329,9 +1328,10 @@ impl Overlay {
                 self.panel_top = None;
             }
             let placement = (bounds != self.input_bounds).then_some((self.m.x + bounds.0, self.m.y + bounds.1, bounds.2, bounds.3));
-            win::region(self.input, (bounds.0, bounds.1), &v, placement);
-            self.input_bounds = bounds;
-            self.region = v;
+            if win::region(self.input, (bounds.0, bounds.1), &v, placement) {
+                self.input_bounds = bounds;
+                self.region = v;
+            }
         }
     }
 
