@@ -603,3 +603,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Nem sikerült ellenőrizni a Desktop Bart. Próbálja újra.
 Enable recording in Privacy = Rögzítés engedélyezése az Adatvédelem alatt
 Paused until a connected display shows Screen time = Szünetel, amíg egy csatlakoztatott kijelzőn meg nem jelenik a Képernyőidő
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = A Desktop Bar {} telepítve van. Frissít erre a verzióra ({})? A Nem gomb egyszer indítja el a letöltött verziót.
+The last update did not finish. Check for updates in About. = Az utolsó frissítés nem fejeződött be. Keressen frissítéseket a Névjegy oldalon.
+Installed copy = Telepített példány
+Running copy = Futó példány
+Portable copy = Hordozható példány
+Another copy = Másik példány
+Multiple startup entries = Több indítási bejegyzés
+Update target = Frissítés célja
+Fullscreen = Teljes képernyő
+Fullscreen in background = Teljes képernyő a háttérben
+Waiting for Explorer = Várakozás az Intézőre
+Space reserved = Lefoglalt hely
+No reserved space = Nincs lefoglalt hely

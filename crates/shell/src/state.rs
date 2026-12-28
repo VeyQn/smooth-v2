@@ -336,6 +336,15 @@ pub enum Pill {
     Idle,
 }
 
+#[derive(PartialEq)]
+pub struct DisplayInfo {
+    pub width: i32,
+    pub height: i32,
+    pub scale: i32,
+    pub reserved: i32,
+    pub state: &'static str,
+}
+
 pub struct State {
     pub cfg: Config,
     pub win11: bool,
@@ -434,6 +443,9 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub updates: crate::update::Updates,
+    pub installation: Option<crate::install::Info>,
+    pub install_query: u64,
+    pub display_info: Vec<DisplayInfo>,
     pub downloads: crate::downloads::Downloads,
     pub bin: crate::bin::Bin,
     pub dock: crate::dock::DockState,
@@ -545,6 +557,9 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            installation: None,
+            install_query: 0,
+            display_info: Vec::new(),
             updates: Default::default(),
             downloads: Default::default(),
             bin: Default::default(),

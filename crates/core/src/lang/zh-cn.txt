@@ -605,3 +605,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = 无法验证 Desktop Bar。请重试。
 Enable recording in Privacy = 在隐私设置中启用记录
 Paused until a connected display shows Screen time = 已暂停，直到连接的显示器显示屏幕使用时间
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = 已安装 Desktop Bar {}。是否升级到 {}？选择“否”可仅运行一次下载的版本。
+The last update did not finish. Check for updates in About. = 上次更新未完成。请在“关于”中检查更新。
+Installed copy = 已安装版本
+Running copy = 运行中的版本
+Portable copy = 便携版
+Another copy = 其他副本
+Multiple startup entries = 多个启动项
+Update target = 更新目标
+Fullscreen = 全屏
+Fullscreen in background = 后台全屏
+Waiting for Explorer = 正在等待资源管理器
+Space reserved = 已预留空间
+No reserved space = 未预留空间

@@ -602,3 +602,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Impossibile verificare Desktop Bar. Riprova.
 Enable recording in Privacy = Attiva la registrazione in Privacy
 Paused until a connected display shows Screen time = In pausa finché uno schermo collegato non mostra il tempo di utilizzo
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = Desktop Bar {} è installato. Aggiornare alla versione {}? Scegli No per avviare il download una sola volta.
+The last update did not finish. Check for updates in About. = L’ultimo aggiornamento non è terminato. Cerca aggiornamenti in Informazioni.
+Installed copy = Copia installata
+Running copy = Copia in esecuzione
+Portable copy = Copia portatile
+Another copy = Altra copia
+Multiple startup entries = Più voci di avvio
+Update target = Destinazione aggiornamento
+Fullscreen = Schermo intero
+Fullscreen in background = Schermo intero in background
+Waiting for Explorer = In attesa di Esplora file
+Space reserved = Spazio riservato
+No reserved space = Nessuno spazio riservato

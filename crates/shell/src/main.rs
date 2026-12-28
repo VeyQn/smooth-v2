@@ -111,7 +111,7 @@ fn run(mode: &str) {
             return;
         }
         // A newer download must not silently open the old copy's settings.
-        if let Some(result) = install::offer_upgrade(mode) {
+        if let Some(result) = install::offer_upgrade(mode, false) {
             return end(result);
         }
         // A running host acknowledges the request as soon as it queues it.
@@ -120,6 +120,11 @@ fn run(mode: &str) {
             return;
         }
         std::thread::sleep(Duration::from_millis(25));
+    }
+    // The downloaded program can be newer than the sign-in copy even
+    // when there is no running host. We own the instance mutex here.
+    if let Some(result) = install::offer_upgrade(mode, true) {
+        return end(result);
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("DESKTOP_BAR_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));

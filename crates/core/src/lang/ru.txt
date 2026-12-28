@@ -602,3 +602,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Не удалось проверить Desktop Bar. Повторите попытку.
 Enable recording in Privacy = Включите запись в разделе «Конфиденциальность»
 Paused until a connected display shows Screen time = Приостановлено, пока на подключённом экране не появится «Экранное время»
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = Установлена версия Desktop Bar {}. Обновить до {}? Выберите «Нет», чтобы запустить загруженную копию один раз.
+The last update did not finish. Check for updates in About. = Последнее обновление не завершено. Проверьте обновления в разделе «О программе».
+Installed copy = Установленная копия
+Running copy = Запущенная копия
+Portable copy = Портативная копия
+Another copy = Другая копия
+Multiple startup entries = Несколько записей автозапуска
+Update target = Цель обновления
+Fullscreen = Полный экран
+Fullscreen in background = Полный экран в фоне
+Waiting for Explorer = Ожидание Проводника
+Space reserved = Место зарезервировано
+No reserved space = Место не зарезервировано

@@ -605,3 +605,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Desktop Bar doğrulanamadı. Lütfen yeniden deneyin.
 Enable recording in Privacy = Gizlilik bölümünde kaydı etkinleştirin
 Paused until a connected display shows Screen time = Bağlı bir ekranda Ekran süresi gösterilene kadar duraklatıldı
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = Desktop Bar {} yüklü. {} sürümüne yükseltilsin mi? İndirilen sürümü bir kez çalıştırmak için Hayır’ı seçin.
+The last update did not finish. Check for updates in About. = Son güncelleme tamamlanamadı. Hakkında bölümünden güncellemeleri kontrol edin.
+Installed copy = Yüklü kopya
+Running copy = Çalışan kopya
+Portable copy = Taşınabilir kopya
+Another copy = Başka bir kopya
+Multiple startup entries = Birden fazla başlangıç girdisi
+Update target = Güncelleme hedefi
+Fullscreen = Tam ekran
+Fullscreen in background = Arka planda tam ekran
+Waiting for Explorer = Gezgin bekleniyor
+Space reserved = Yer ayrıldı
+No reserved space = Yer ayrılmadı

@@ -450,6 +450,7 @@ impl App {
             Act::CheckUpdates => self.check_updates(),
             Act::InstallUpdate => {
                 self.st.updates.approve();
+                self.st.updates.mark_ready();
                 self.dirty |= topic::VIEW;
             }
             Act::Autostart(on) => {

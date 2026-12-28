@@ -7,7 +7,7 @@ use desktop_bar_platform::{
 };
 use serde_json::Value;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use windows::core::HSTRING;
@@ -17,10 +17,43 @@ use windows::Win32::Storage::FileSystem::*;
 const FILE: &str = "desktop-bar.exe";
 pub type Version = (u32, u32, u32);
 
+pub fn label((a, b, c): Version) -> String {
+    format!("{a}.{b}.{c}")
+}
+
 pub fn version(s: &str) -> Option<Version> {
     let mut parts = s.split('.');
     let (a, b, c): Version = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
     (s == format!("{a}.{b}.{c}")).then_some((a, b, c))
+}
+
+/// A small, local receipt is informational only. Recovery never treats
+/// the receipt as trusted release metadata or an instruction to run a file.
+fn receipt() -> std::path::PathBuf {
+    desktop_bar_platform::util::data_dir().join("pending-update.txt")
+}
+
+fn record(path: &Path, target: Option<Version>) -> io::Result<()> {
+    if !local_destination(&path.to_string_lossy()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if let Some(v) = target {
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        stage(&tmp, label(v).as_bytes(), || move_file(&tmp, path, true))
+    } else if path.try_exists()? {
+        fs::remove_file(path)
+    } else {
+        Ok(())
+    }
+}
+
+fn outstanding(path: &Path, running: Version) -> Option<Version> {
+    if !local_path(path.to_str()?) || fs::symlink_metadata(path).ok()?.len() > 32 {
+        return None;
+    }
+    let mut value = String::new();
+    fs::File::open(path).ok()?.take(33).read_to_string(&mut value).ok()?;
+    version(&value).filter(|v| *v > running)
 }
 
 fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
@@ -72,13 +105,44 @@ fn release(json: &Value) -> Option<Release> {
 /// The rest of the app can hold or discard this, but cannot supply its own bytes.
 pub struct Package {
     release: Release,
-    bytes: Vec<u8>,
+    image: Image,
+}
+
+enum Image {
+    Fresh(Vec<u8>),
+    Held(fs::File),
 }
 
 impl Package {
     pub fn version(&self) -> String {
-        let (a, b, c) = self.release.version;
-        format!("{a}.{b}.{c}")
+        label(self.release.version)
+    }
+
+    /// Do not retain a whole executable in the UI working set for days.
+    /// The temporary image has no executable extension and no other open
+    /// handles. Windows removes it on cancellation, exit or a crash.
+    fn hold(&mut self, dir: &Path) -> io::Result<()> {
+        let Image::Fresh(bytes) = &self.image else { return Ok(()) };
+        let path = dir.join(format!("update-{}-{}.partial", std::process::id(), self.release.id));
+        if !local_destination(&path.to_string_lossy()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut file = fs::File::options().create_new(true).read(true).write(true).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        self.image = Image::Held(file);
+        Ok(())
+    }
+
+    fn stage(&self, path: &Path, use_file: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        match &self.image {
+            Image::Fresh(bytes) => stage(path, bytes, use_file),
+            Image::Held(file) => {
+                let mut file = file;
+                file.rewind()?;
+                stage_reader(path, file.take(self.release.size as u64), use_file)
+            }
+        }
     }
 }
 
@@ -88,8 +152,8 @@ pub enum Outcome {
     Failed,
 }
 
-/// The verified package stays in memory until the user quits or changes
-/// the automatic update preference. Only Ready can be installed.
+/// Dropping a check or switching off automatic updates releases the held
+/// file immediately. Only Ready can be installed.
 #[derive(Default)]
 pub enum Status {
     Disabled,
@@ -106,9 +170,46 @@ pub enum Status {
 pub struct Updates {
     pub status: Status,
     request: u64,
+    pub interrupted: Option<Version>,
 }
 
 impl Updates {
+    pub fn resume(&mut self) {
+        let path = receipt();
+        if let Some(running) = version(env!("CARGO_PKG_VERSION")) {
+            self.interrupted = outstanding(&path, running);
+        }
+    }
+
+    pub fn mark_ready(&self) {
+        if let Some(package) = self.ready() {
+            let _ = record(&receipt(), Some(package.release.version));
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if self.ready().is_some() {
+            let _ = record(&receipt(), None);
+            self.interrupted = None;
+        }
+        self.reset();
+    }
+
+    pub fn install_on_exit(&self) -> io::Result<()> {
+        let Some(package) = self.ready() else { return Ok(()) };
+        let current = version(env!("CARGO_PKG_VERSION")).ok_or(io::ErrorKind::InvalidData)?;
+        let exe = crate::install::update_destination(&std::env::current_exe()?, current);
+        // Leave the receipt in place if Windows denies the swap or we
+        // lose power. A later check will verify the release from scratch.
+        if let Err(error) = install_at(package, &exe, current) {
+            self.mark_ready();
+            return Err(error);
+        }
+        crate::install::updated(&exe, package.release.version);
+        let _ = record(&receipt(), None);
+        Ok(())
+    }
+
     pub fn begin(&mut self, start: impl FnOnce(u64) -> bool) {
         if matches!(self.status, Status::Idle | Status::Current | Status::Failed) {
             self.request = self.request.wrapping_add(1);
@@ -155,7 +256,7 @@ impl Release {
         if bytes.len() != self.size || sha256(&bytes)? != self.hash {
             return None;
         }
-        Some(Package { release: self, bytes })
+        Some(Package { release: self, image: Image::Fresh(bytes) })
     }
 }
 
@@ -178,7 +279,12 @@ pub fn check(link: &Link, id: u64) -> bool {
         .name("updates".into())
         .stack_size(512 * 1024)
         .spawn(move || {
-            let outcome = download(env!("CARGO_PKG_VERSION"), web::release_metadata().ok(), |id, size| web::release_asset(id, size).ok());
+            let mut outcome = download(env!("CARGO_PKG_VERSION"), web::release_metadata().ok(), |id, size| web::release_asset(id, size).ok());
+            if let Outcome::Available(p) = &mut outcome {
+                // A read-only portable profile can still use the in-memory
+                // path. Never reuse an arbitrary file left on disk.
+                let _ = p.hold(&desktop_bar_platform::util::data_dir());
+            }
             link.send(Msg::Update(id, outcome));
         })
         .is_ok()
@@ -224,8 +330,12 @@ pub fn product_version(path: &Path) -> Option<Version> {
 
 /// Stage beside the app. Only clean up a file this call created.
 fn stage(path: &Path, bytes: &[u8], use_file: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    stage_reader(path, bytes, use_file)
+}
+
+fn stage_reader(path: &Path, mut reader: impl Read, use_file: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let mut file = fs::File::options().write(true).create_new(true).share_mode(0).open(path)?;
-    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    let written = io::copy(&mut reader, &mut file).and_then(|_| file.sync_all());
     drop(file);
     written.and_then(|_| use_file()).inspect_err(|_| drop(fs::remove_file(path)))
 }
@@ -267,18 +377,19 @@ fn verified_file(staged: &Path, release: &Release) -> io::Result<fs::File> {
     Ok(file)
 }
 
-pub fn install(package: &Package) -> io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let current = version(env!("CARGO_PKG_VERSION"));
-    if !local_path(&exe.to_string_lossy()) || current.is_none() || product_version(&exe) != current {
+fn install_at(package: &Package, exe: &Path, current: Version) -> io::Result<()> {
+    if !local_path(&exe.to_string_lossy()) || package.release.version <= current || product_version(exe) != Some(current) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Unexpected application path or version"));
     }
     let staged = exe.with_extension(format!("new-{}.exe", std::process::id()));
     let backup = exe.with_extension("previous.exe");
-    stage(&staged, &package.bytes, || {
+    package.stage(&staged, || {
         // Keep the verified file locked against writes through the swap.
         let _lock = verified_file(&staged, &package.release)?;
-        replace(&exe, &staged, &backup)
+        if product_version(exe) != Some(current) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        replace(exe, &staged, &backup)
     })
 }
 
@@ -491,6 +602,56 @@ mod tests {
         assert!(verify(b"abc"));
         assert!(!verify(b"ab"));
         assert!(!verify(b"abd"));
+    }
+
+    #[test]
+    fn an_interrupted_install_survives_a_restart_without_trusting_receipt_contents() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("desktop-bar-receipt-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("pending.txt");
+        let running = (0, 10, 14);
+        let next = (0, 11, 0);
+        record(&path, Some(next))?;
+        assert_eq!(outstanding(&path, running), Some(next));
+        assert_eq!(outstanding(&path, next), None);
+        assert_eq!(outstanding(&path, (1, 0, 0)), None);
+        for invalid in ["0.11.0\nmalformed", "0.11.00", r"C:\other.exe", ""] {
+            fs::write(&path, invalid)?;
+            assert_eq!(outstanding(&path, running), None);
+        }
+        record(&path, Some(next))?;
+        record(&path, None)?;
+        assert!(!path.exists());
+        fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn a_held_download_is_exclusive_and_cancel_discards_it() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("desktop-bar-held-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let Outcome::Available(mut package) = verified() else { panic!() };
+        let path = dir.join(format!("update-{}-123.partial", std::process::id()));
+        fs::write(&path, b"other")?;
+        assert!(package.hold(&dir).is_err());
+        assert_eq!(fs::read(&path)?, b"other");
+        fs::remove_file(&path)?;
+        package.hold(&dir)?;
+        assert!(fs::read(&path).is_err());
+        assert!(fs::remove_file(&path).is_err());
+        assert!(matches!(package.image, Image::Held(_)));
+        let staged = dir.join("stage.exe");
+        for _ in 0..2 {
+            assert!(package
+                .stage(&staged, || {
+                    assert_eq!(fs::read(&staged)?, b"abc");
+                    verified_file(&staged, &package.release).map(drop)
+                })
+                .is_err());
+            assert!(!staged.exists());
+        }
+        drop(package);
+        assert!(!path.exists());
+        fs::remove_dir(dir)
     }
 
     #[test]

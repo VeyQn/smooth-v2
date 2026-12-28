@@ -73,6 +73,91 @@ fn paths() -> Result<(PathBuf, PathBuf)> {
     locations(&folder("LOCALAPPDATA"), &folder("APPDATA"))
 }
 
+pub fn installed_exe() -> Option<PathBuf> {
+    Some(paths().ok()?.0.join(EXE))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.to_str().zip(b.to_str()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Startup {
+    Off,
+    Installed,
+    Running,
+    Other,
+    Multiple,
+    Unknown,
+}
+
+pub struct Info {
+    pub installed: Option<Version>,
+    pub running_installed: bool,
+    pub updates_installed: bool,
+    pub startup: Startup,
+}
+
+fn run_target(value: &str) -> Option<PathBuf> {
+    let command = value.trim().strip_suffix(ARG)?.strip_suffix(' ')?.trim_end();
+    let exe = command.strip_prefix('"')?.strip_suffix('"')?;
+    (!exe.contains('"') && Path::new(exe).is_absolute()).then(|| PathBuf::from(exe))
+}
+
+fn classify_startup(targets: &[PathBuf], running: &Path, installed: Option<&Path>) -> Startup {
+    match targets {
+        [] => Startup::Off,
+        [p] if installed.is_some_and(|exe| same_path(exe, p)) => Startup::Installed,
+        [p] if same_path(p, running) => Startup::Running,
+        [_] => Startup::Other,
+        _ => Startup::Multiple,
+    }
+}
+
+/// Compare only our own Startup registration and installed image. No paths
+/// are kept by the UI. Task Scheduler access runs on a COM worker.
+pub fn inspect() -> Info {
+    let running = std::env::current_exe().unwrap_or_default();
+    let path = installed_exe().filter(|p| local_path(&p.to_string_lossy()));
+    let installed = path.as_deref().and_then(update::product_version);
+    let installed_path = path.as_deref().filter(|_| installed.is_some());
+    let task = SignIn::connect().and_then(|s| s.target());
+    let run = run_enabled();
+    let value = run.then(|| util::reg_text(HKEY_CURRENT_USER, RUN, APP_ID)).flatten().and_then(|s| run_target(&s));
+    let startup = if run && value.is_none() || !run && task.is_err() {
+        Startup::Unknown
+    } else {
+        let targets: Vec<_> = task.ok().flatten().into_iter().chain(value).collect();
+        classify_startup(&targets, &running, installed_path)
+    };
+    let running_installed = installed_path.is_some_and(|p| same_path(p, &running));
+    let updates_installed = installed_path.is_some_and(|p| update::version(env!("CARGO_PKG_VERSION")).is_some_and(|v| same_path(p, &update_destination(&running, v))));
+    Info { installed, running_installed, updates_installed, startup }
+}
+
+/// When the same release was opened from Downloads, apply its update
+/// to the registered sign-in copy. Separate profiles and an explicitly
+/// declined upgrade continue using their own copy.
+pub fn update_destination(running: &Path, current: Version) -> PathBuf {
+    let installed = installed_exe().filter(|p| {
+        same_path(p, running)
+            || (manual_launch("", |key| std::env::var_os(key).is_some())
+                && local_path(&p.to_string_lossy())
+                && update::product_version(p) == Some(current)
+                && util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayIcon").is_some_and(|icon| same_path(Path::new(&icon), p)))
+    });
+    installed.unwrap_or_else(|| running.to_owned())
+}
+
+pub fn updated(exe: &Path, version: Version) {
+    if installed_exe().is_some_and(|to| same_path(exe, &to)) && util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayIcon").is_some_and(|icon| same_path(Path::new(&icon), exe)) {
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion", &update::label(version));
+        if let Ok(info) = exe.metadata() {
+            let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", (info.len() / 1024) as u32);
+        }
+    }
+}
+
 /// Wait for the UI to save its settings and give the taskbar back before touching either.
 fn stop(expected: Option<u32>) -> Result<()> {
     let host = win::call_host(Call::Quit, expected);
@@ -110,26 +195,46 @@ fn upgrade_from(running: Option<Version>, incoming: Version) -> Option<Version> 
 }
 
 /// Only an explicit launch of a newer local download may offer installation.
-/// Declining is handled here, without even opening the running bar's settings.
-pub fn offer_upgrade(mode: &str) -> Option<Result<()>> {
+/// An idle host has already acquired the instance mutex. Sign-in, profile
+/// overrides, trial runs and the installed app itself skip the prompt.
+pub fn offer_upgrade(mode: &str, idle: bool) -> Option<Result<()>> {
     if !manual_launch(mode, |key| std::env::var_os(key).is_some()) {
         return None;
     }
-    let pid = win::host_pid()?;
     let incoming = update::version(env!("CARGO_PKG_VERSION"))?;
-    let old = upgrade_from(host_version(pid), incoming)?;
     let source = std::env::current_exe().ok()?;
+    let (replacing, old) = if idle {
+        let installed = installed_exe()?;
+        if same_path(&source, &installed) || !local_path(installed.to_str()?) {
+            return None;
+        }
+        (None, upgrade_from(update::product_version(&installed), incoming)?)
+    } else {
+        let pid = win::host_pid()?;
+        let old = upgrade_from(host_version(pid), incoming)?;
+        (Some((pid, old)), old)
+    };
     if !local_path(source.to_str()?) || update::product_version(&source) != Some(incoming) {
         return None;
     }
     let cfg = desktop_bar_core::store::read(&crate::app::file("config.toml")).map(|s| desktop_bar_core::config::Config::parse(&s)).unwrap_or_default();
     i18n::set_language(i18n::resolve(&cfg.general.language, util::system_look().language));
     let (a, b, c) = old;
-    let ask = tr("Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar?").replacen("{}", &format!("{a}.{b}.{c}"), 1).replace("{}", env!("CARGO_PKG_VERSION"));
+    let prompt = if idle {
+        tr("Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once.")
+    } else {
+        tr("Desktop Bar {} is running. Install {} for this Windows account and restart Desktop Bar?")
+    };
+    let ask = prompt.replacen("{}", &format!("{a}.{b}.{c}"), 1).replace("{}", env!("CARGO_PKG_VERSION"));
     let detail = tr("Settings and pinned items are kept. Restarting clears unpinned clipboard history.");
     let message = HSTRING::from(format!("{ask}\n\n{detail}"));
-    let answer = unsafe { MessageBoxW(None, &message, &HSTRING::from(APP), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND) };
-    Some(if answer == IDYES { install_for(Some((pid, old))) } else { Ok(()) })
+    let choices = if idle { MB_YESNOCANCEL | MB_DEFBUTTON3 } else { MB_YESNO | MB_DEFBUTTON2 };
+    let answer = unsafe { MessageBoxW(None, &message, &HSTRING::from(APP), choices | MB_ICONQUESTION | MB_SETFOREGROUND) };
+    match answer {
+        IDYES => Some(install_for(replacing)),
+        IDNO if idle => None,
+        _ => Some(Ok(())),
+    }
 }
 
 pub fn install() -> Result<()> {
@@ -147,15 +252,15 @@ fn install_for(replacing: Option<(u32, Version)>) -> Result<()> {
         return Err(Error::new(E_FAIL, tr("Could not verify Desktop Bar. Please try again.")));
     }
     update::install_target(&to, incoming).map_err(|_| Error::new(E_FAIL, tr("Could not verify Desktop Bar. Please try again.")))?;
-    let launch = from != to || replacing.is_some();
+    let launch = !same_path(&from, &to) || replacing.is_some();
     if launch {
         stop(replacing.map(|(pid, _)| pid))?;
     }
-    if from != to {
+    if !same_path(&from, &to) {
         wait_for_file(&to)?;
         std::fs::create_dir_all(&home)?;
     }
-    let _installed = update::install_copy(&from, &to, incoming)?;
+    let _installed = update::install_copy(if same_path(&from, &to) { &to } else { &from }, &to, incoming)?;
     let path = to.to_string_lossy();
     apps::write_link(&shortcut, &path, "", tr("A shell for Windows 11"))?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
@@ -506,6 +611,23 @@ mod claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_is_compared_without_reading_or_executing_any_other_target() {
+        let app = PathBuf::from(r"C:\Program Files\DesktopBar\desktop-bar.exe");
+        let run = PathBuf::from(r"C:\Downloads\desktop-bar.exe");
+        let parse = |text: &str| run_target(&format!("{text} {ARG}"));
+        let registered = parse(r#""C:\Program Files\DesktopBar\desktop-bar.exe""#).unwrap();
+        assert_eq!(registered, app);
+        assert!(parse(r#""C:\a.exe" --other"#).is_none());
+        assert!(parse(r#""relative.exe""#).is_none());
+        let classify = |paths: &[PathBuf]| classify_startup(paths, &run, Some(&app));
+        assert_eq!(classify(&[]), Startup::Off);
+        assert_eq!(classify(std::slice::from_ref(&run)), Startup::Running);
+        assert_eq!(classify(std::slice::from_ref(&registered)), Startup::Installed);
+        assert_eq!(classify(&[registered, run.clone()]), Startup::Multiple);
+        assert_eq!(classify(&[r"C:\Elsewhere\desktop-bar.exe".into()]), Startup::Other);
+    }
 
     #[test]
     fn manual_upgrade_requires_a_newer_local_build_on_the_default_profile() {

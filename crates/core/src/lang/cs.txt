@@ -603,3 +603,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Desktop Bar se nepodařilo ověřit. Zkuste to znovu.
 Enable recording in Privacy = Zapněte záznam v Soukromí
 Paused until a connected display shows Screen time = Pozastaveno, dokud se na připojené obrazovce nezobrazí Čas u obrazovky
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = Je nainstalován Desktop Bar {}. Aktualizovat na {}? Volbou Ne spustíte staženou verzi jednorázově.
+The last update did not finish. Check for updates in About. = Poslední aktualizace se nedokončila. Vyhledejte aktualizace v části O aplikaci.
+Installed copy = Nainstalovaná verze
+Running copy = Spuštěná verze
+Portable copy = Přenosná verze
+Another copy = Jiná verze
+Multiple startup entries = Více položek po spuštění
+Update target = Cíl aktualizace
+Fullscreen = Celá obrazovka
+Fullscreen in background = Celá obrazovka na pozadí
+Waiting for Explorer = Čeká se na Průzkumníka
+Space reserved = Místo vyhrazeno
+No reserved space = Žádné vyhrazené místo

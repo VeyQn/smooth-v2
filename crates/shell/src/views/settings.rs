@@ -300,6 +300,9 @@ fn updates(l: &mut List) {
     use crate::update::Status;
     let version = env!("CARGO_PKG_VERSION");
     let title = format!("{} {version}", tr("Version"));
+    if let Some(v) = l.ui.st.updates.interrupted.filter(|_| l.ui.st.updates.ready().is_none()) {
+        l.note(&format!("{} · {}", crate::update::label(v), tr("The last update did not finish. Check for updates in About.")));
+    }
     match &l.ui.st.updates.status {
         Status::Disabled => {
             l.row(tr("Version"), version, 0.0);
@@ -321,6 +324,41 @@ fn updates(l: &mut List) {
         }
     }
     l.toggle(tr("Automatic updates"), "github.com/k1ri2o/smooth-v2", l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
+}
+
+fn installation(l: &mut List) {
+    use crate::install::Startup;
+    let st = l.ui.st;
+    if let Some(info) = &st.installation {
+        let installed = tr("Installed copy");
+        let same = info.running_installed;
+        let version = info.installed.map(crate::update::label).unwrap_or_else(|| tr("Not available").to_owned());
+        let startup = match info.startup {
+            Startup::Off => tr("Off"),
+            Startup::Installed => installed,
+            Startup::Running => tr("Running copy"),
+            Startup::Other => tr("Another copy"),
+            Startup::Multiple => tr("Multiple startup entries"),
+            Startup::Unknown => tr("Not available"),
+        };
+        let current = if same { installed } else { tr("Portable copy") };
+        l.row(tr("Running copy"), &format!("{} · {current}", env!("CARGO_PKG_VERSION")), 0.0);
+        if !same {
+            let target = if info.updates_installed { installed } else { current };
+            l.row(installed, &version, 0.0);
+            l.row(tr("Update target"), target, 0.0);
+        }
+        l.row(tr("Start with Windows"), startup, 0.0);
+    }
+    l.section(tr("Display"));
+    let edge = if st.cfg.bar.edge == Edge::Top { tr("Top") } else { tr("Bottom") };
+    for (n, display) in st.display_info.iter().enumerate() {
+        let title = format!("{} {} · {} × {} · {}%", tr("Display"), n + 1, display.width, display.height, display.scale);
+        l.row(&title, &format!("{edge} · {} · {} px", display.state, display.reserved), 0.0);
+    }
+    if !st.look.animations {
+        l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
+    }
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -641,6 +679,7 @@ fn rows(l: &mut List, p: Page) {
         Page::About => {
             l.section(desktop_bar_core::APP);
             updates(l);
+            installation(l);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             l.section("GitHub");

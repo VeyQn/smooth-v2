@@ -605,3 +605,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Desktop Bar を確認できませんでした。もう一度お試しください。
 Enable recording in Privacy = プライバシーで記録を有効にする
 Paused until a connected display shows Screen time = 接続中のディスプレイにスクリーンタイムが表示されるまで一時停止中
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = Desktop Bar {} がインストールされています。{} に更新しますか？「いいえ」でダウンロードした版を一度だけ起動します。
+The last update did not finish. Check for updates in About. = 前回の更新が完了しませんでした。「バージョン情報」で更新を確認してください。
+Installed copy = インストール済みの版
+Running copy = 実行中の版
+Portable copy = ポータブル版
+Another copy = 別のコピー
+Multiple startup entries = 複数のスタートアップ項目
+Update target = 更新対象
+Fullscreen = 全画面
+Fullscreen in background = バックグラウンドで全画面
+Waiting for Explorer = エクスプローラーを待機中
+Space reserved = 領域を確保済み
+No reserved space = 領域の確保なし

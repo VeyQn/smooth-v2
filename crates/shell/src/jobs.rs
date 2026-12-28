@@ -54,6 +54,7 @@ pub enum Msg {
     Bin(crate::bin::Reading),
     BinChanged(bool),
     Update(u64, crate::update::Outcome),
+    Installation(u64, crate::install::Info),
     Limits(Box<desktop_bar_core::config::Ai>, Vec<Plan>, Found),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),

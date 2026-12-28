@@ -511,6 +511,12 @@ impl App {
             a.after(Tick::Updates, 60_000);
         }
         a.arrived();
+        if !run.trial && !run.hands_off {
+            a.st.updates.resume();
+            if a.st.updates.interrupted.is_some() {
+                a.say(tr("Automatic updates"), tr("The last update did not finish. Check for updates in About."));
+            }
+        }
         if stash_error {
             a.say(tr("Stash"), tr("That did not work"));
         }
@@ -1414,7 +1420,14 @@ impl App {
             Msg::BinChanged(success) => self.bin_changed(success),
             Msg::Update(id, result) => {
                 st.updates.finish(id, result, st.cfg.general.auto_update);
+                st.updates.mark_ready();
                 self.dirty |= topic::VIEW;
+            }
+            Msg::Installation(id, info) => {
+                if st.install_query == id {
+                    st.installation = Some(info);
+                    self.dirty |= topic::VIEW;
+                }
             }
             Msg::Limits(cfg, _, _) if *cfg != st.cfg.ai => (),
             Msg::Limits(_, accounts, found) => {
@@ -2200,6 +2213,9 @@ impl App {
             self.close(false);
         }
         self.aside();
+        if matches!(self.panel(), Some(What::Settings(Page::About))) {
+            self.refresh_display_info();
+        }
         let reserved = displaced
             .is_some_and(|(_, monitor, strip)| self.screen(monitor).is_some_and(|s| taskbar::work_area(monitor).is_some_and(|work| if strip > 0 { work.1 > s.m.y } else { work.3 < s.m.y + s.m.h })));
         let (move_now, next) = self.alignment.poll(Instant::now(), displaced, reserved);
@@ -2521,6 +2537,35 @@ impl App {
         }
         self.later(Tick::InputLanguage, 500);
     }
+    fn refresh_display_info(&mut self) {
+        let displays: Vec<_> = self
+            .screens
+            .iter()
+            .map(|s| {
+                let id = s.m.id;
+                let reserved = if s.strip_settled() { s.strip_height() } else { 0 };
+                let state = if self.covered.contains(&id) {
+                    tr("Fullscreen")
+                } else if self.presentations.contains_key(&id) {
+                    tr("Fullscreen in background")
+                } else if self.returning.contains_key(&s.m.name) || s.reserved() && reserved == 0 {
+                    tr("Waiting for Explorer")
+                } else if reserved > 0 {
+                    tr("Space reserved")
+                } else if self.st.cfg.bar.hide != Hide::Never {
+                    tr("Hide by itself")
+                } else {
+                    tr("No reserved space")
+                };
+                DisplayInfo { width: s.m.w, height: s.m.h, scale: (s.m.scale * 100.0).round() as i32, reserved, state }
+            })
+            .collect();
+        if self.st.display_info != displays {
+            self.st.display_info = displays;
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     fn prepare(&mut self, w: &What) {
         if matches!(w, What::Windows(_)) {
             self.st.preview_start = 0;
@@ -2584,6 +2629,13 @@ impl App {
             }
             // Keep scheduler queries off the critical path at sign-in.
             What::Welcome(_) => self.st.autostart = crate::install::autostart(),
+            What::Settings(Page::About) => {
+                self.refresh_display_info();
+                self.st.install_query = self.st.install_query.wrapping_add(1);
+                let id = self.st.install_query;
+                let link = self.link.clone();
+                util::launch_thread(move || link.send(Msg::Installation(id, crate::install::inspect())));
+            }
             What::Settings(Page::Layout) => {
                 // An abandoned reset or drag never carries over to the next edit.
                 self.st.editor.confirm = false;
@@ -2595,8 +2647,12 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
-                self.st.autostart = crate::install::autostart();
-                self.st.claude_ready = c.ai.claude && crate::install::claude_ready();
+                if matches!(w, What::Settings(Page::General)) {
+                    self.st.autostart = crate::install::autostart();
+                }
+                if matches!(w, What::Settings(Page::Ai)) {
+                    self.st.claude_ready = c.ai.claude && crate::install::claude_ready();
+                }
             }
             _ => {}
         }
@@ -3031,7 +3087,7 @@ impl App {
         }
         self.sync_screen_activity();
         if was.general.auto_update != now.general.auto_update {
-            self.st.updates.reset();
+            self.st.updates.cancel();
             self.cancel(Tick::Updates);
             if now.general.auto_update {
                 self.after(Tick::Updates, 60_000);
@@ -3187,10 +3243,8 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
-            if !self.run.hands_off {
-                if let Some(package) = self.st.updates.ready() {
-                    let _ = crate::update::install(package);
-                }
+            if !self.run.hands_off && self.st.updates.install_on_exit().is_err() {
+                eprintln!("Desktop Bar update could not be installed. The previous version was retained.");
             }
         }
     }

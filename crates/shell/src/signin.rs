@@ -81,6 +81,20 @@ impl SignIn {
         Ok(unsafe { task.Enabled()? }.as_bool())
     }
 
+    /// Only inspect our own enabled logon action. The path is used for
+    /// comparison locally and is never included in diagnostics.
+    pub fn target(&self) -> Result<Option<std::path::PathBuf>> {
+        let Some(task) = self.owned()? else { return Ok(None) };
+        unsafe {
+            if !task.Enabled()?.as_bool() {
+                return Ok(None);
+            }
+            let mut path = BSTR::new();
+            task.Definition()?.Actions()?.get_Item(1)?.cast::<IExecAction>()?.Path(&mut path)?;
+            Ok(Some(std::path::PathBuf::from(path.to_string())))
+        }
+    }
+
     fn definition(&self, exe: &Path) -> Result<ITaskDefinition> {
         let Some(path) = exe.to_str().filter(|_| exe.is_absolute()) else { return Err(E_INVALIDARG.into()) };
         let user = BSTR::from(self.sid.as_str());

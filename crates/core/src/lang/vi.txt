@@ -606,3 +606,16 @@ Settings and pinned items are kept. Restarting clears unpinned clipboard history
 Could not verify Desktop Bar. Please try again. = Không thể xác minh Desktop Bar. Vui lòng thử lại.
 Enable recording in Privacy = Bật ghi lại trong Quyền riêng tư
 Paused until a connected display shows Screen time = Tạm dừng cho đến khi màn hình được kết nối hiển thị thời gian sử dụng
+Desktop Bar {} is installed. Upgrade to {}? Choose No to run this download once. = Đã cài Desktop Bar {}. Nâng cấp lên {}? Chọn Không để chạy bản tải xuống này một lần.
+The last update did not finish. Check for updates in About. = Bản cập nhật gần nhất chưa hoàn tất. Kiểm tra cập nhật trong Giới thiệu.
+Installed copy = Bản đã cài
+Running copy = Bản đang chạy
+Portable copy = Bản di động
+Another copy = Bản khác
+Multiple startup entries = Nhiều mục khởi động
+Update target = Bản sẽ cập nhật
+Fullscreen = Toàn màn hình
+Fullscreen in background = Toàn màn hình ở nền
+Waiting for Explorer = Đang chờ Explorer
+Space reserved = Đã dành chỗ
+No reserved space = Không dành chỗ
