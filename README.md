@@ -9,7 +9,9 @@ A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts w
 
 ## Updating a running copy
 
-Open a newer `desktop-bar.exe` while your existing bar is running. On the default profile, the prompt shows both versions. Choose **Yes** to install for this Windows account and restart, or **No** to leave the running copy alone. Pin any clipboard items you want to keep before restarting. Verify the running version in **Settings → About**.
+Pin any clipboard items you want to keep before restarting. Open a newer `desktop-bar.exe` on the default profile. The prompt shows both versions. Choose **Yes** to install for this Windows account and restart. **No** leaves a running copy alone. If the installed bar is closed, **No** runs the downloaded copy once and **Cancel** exits.
+
+Check **Settings → About** to compare the running and installed versions, see which copy starts at sign-in and receives updates, and check the resolution, scale and edge reservation for each active display. These details stay on your PC.
 
 ## Try it first
 
@@ -43,7 +45,13 @@ Each settings folder runs one bar. Opening the shortcut again brings up settings
 
 Choose **Settings → General → Size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
 
-Right-click the bar and choose **Edit layout**. Drag Apps or another widget between Left, Center and Right. Choose Custom, Minimal, Productivity or macOS. Change spacing, choose a widget size, join compatible neighbors or hide widgets. **Auto-collapse** shrinks widgets when space is tight. **Lock layout** prevents accidental dragging. Use the display selector for a separate arrangement on each monitor. Export and import share just one layout in a local JSON file.
+New profiles use a top bar, floating panels, Normal size, dark live glass and relaxed spring motion. Existing settings carry over. To match another PC, open **Settings → Bar → Bar preset**.
+
+- **Standard** restores the default appearance and panel behavior. Change the edge back to Bottom if you prefer.
+- **Export** and **Import** share a local JSON file with the edge, sizing, auto-hide, reserved space, app icon options, panel behavior, colors and motion. Pins, personal data, monitor assignments, shortcuts and permissions stay on the original PC.
+- **Undo** restores the prior appearance during the current session. Windows animation and transparency preferences still apply.
+
+Right-click the bar and choose **Edit layout**. Drag Apps or another widget between Left, Center and Right. Choose Custom, Minimal, Productivity or macOS. Change spacing, choose a widget size, join compatible neighbors or hide widgets. **Auto-collapse** shrinks widgets when space is tight. **Lock layout** prevents accidental dragging. Use the display selector for a separate arrangement on each monitor. Export and import here share just one widget layout in a separate local JSON file.
 
 Scroll over Apps to reach more icons or search the overflow. Right-click a pin to start a folder. **Settings → Bar** offers compact icons and a review of Windows taskbar pins you can add. Start also finds local desktop and Start menu shortcuts, Epic installations and supported game links.
 
@@ -57,7 +65,7 @@ Start, Clipboard and the clock panel open below a top bar or above a bottom bar 
 
 Click the date and time for the current month. Select the month heading to switch to a single week. Select a day to view or add local events. Switch between **Calendar** and **Notifications** without changing your Stash or to-do selection on the music side.
 
-On Windows 10 all panels open separately. On Windows 11, **Floating panels** keeps the row still for other panels too. With that option off, a panel can expand in the row when there is room. When apps overflow or the panel would hide a button, it opens separately. Floating Quick settings unfolds from the top or bottom edge. Sound, Wi-Fi and other subpages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
+On Windows 10 all panels open separately. On Windows 11, **Floating panels** keeps the row still for other panels too. With that option off, a panel can expand in the row when there is room. When apps overflow or the panel would hide a button, it opens separately. The bar keeps that arrangement while the panel is open, even if the song title changes. Floating Quick settings unfolds from the top or bottom edge. Sound, Wi-Fi and other subpages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
 
 Click the network or volume icons. The microphone tile toggles mute. Its arrow opens input device and volume controls. Power settings are available from the gauge in the footer. The keyboard indicator shows the active input language. Use **Win + Space** to change it.
 
@@ -89,7 +97,7 @@ When enabled in **Edit layout**, **Show desktop** keeps its place even with long
 
 Desktop Bar hides for fullscreen games and videos. On Windows 11, it keeps the existing work area when a game already fills the display. If the game opens displaced or needs more room, the bar releases that edge. The bar returns when you switch back to a normal window. On Windows 11, switching away from a borderless fullscreen game leaves the game at the monitor origin behind the new window. Other displays keep their own bars. You can open Settings on the free display while a game is running. A game dialog or a change of focus on another screen leaves the fullscreen display clear. Regular maximized windows still respect **Keep space for the bar**.
 
-With **Keep space for the bar** enabled and auto-hide off, Desktop Bar checks the reserved area before launching an app. It rechecks the active window after a late maximize, an Alt+Tab switch or a change to the work area. On Windows 10, it checks the first maximized app on each uncovered display, including one behind a smaller app. On Windows 11, it also checks maximized apps above a background fullscreen game when a smaller window has focus. This keeps custom title bars in Discord and Slack accessible even with a fullscreen game behind them. On affected Windows 11 Chromium windows such as Slack, Desktop Bar temporarily switches off the Windows backdrop and frame drawing while maximized against the bar over a fullscreen app without a Windows work-area reservation. This clears a gray strip in the gap above the title bar. Restored windows and windows you are dragging keep their positions. Apps can still briefly draw a splash screen or set their own initial bounds.
+With **Keep space for the bar** enabled and auto-hide off, Desktop Bar checks the reserved area before launching an app. On Windows 10 and 11 it rechecks the first exposed maximized app on each display after a late maximize, an Alt+Tab switch or a change to the work area. On Windows 11, it also checks maximized apps above a background fullscreen game when a smaller window has focus. This keeps custom title bars in Discord and Slack accessible even with a fullscreen game behind them. On affected Windows 11 Chromium windows such as Slack, Desktop Bar temporarily switches off the Windows backdrop and frame drawing while maximized against the bar over a fullscreen app without a Windows work-area reservation. This clears a gray strip in the gap above the title bar. Restored windows and windows you are dragging keep their positions. Apps can still briefly draw a splash screen or set their own initial bounds.
 
 ### Profiles and window previews
 
@@ -113,7 +121,7 @@ Desktop Bar needs no account and has no analytics. It reads Windows information 
 
 Clipboard history starts off. Turn on **Remember what I copy** during setup or under **Settings → Clipboard** to start a searchable history of new copies. This also enables **Stash** in Home and **Screenshots** in the center pill. You can adjust these independently, including how long the preview stays visible. Disabling the preview still lets history keep copied images.
 
-When history accepts a text copy, the pill briefly shows a check and **Text copied** without displaying the contents. A narrow pill shows just the check. Games, Do Not Disturb, focus sessions and higher-priority previews suppress this feedback. Turn it off under **Settings → Clipboard → Text copy confirmation**.
+When history accepts a text copy, the pill briefly shows a check and **Text copied** without displaying the contents, even with auto-hide on. A narrow pill shows just the check. Fullscreen displays, Do Not Disturb, focus sessions and higher-priority previews suppress this feedback. A free display can still show it. Turn it off under **Settings → Clipboard → Text copy confirmation**.
 
 1. Take a screenshot with **Win+Shift+S** or **Print Screen** and let Windows copy it to the clipboard.
 2. Drag the thumbnail from the pill into an app that accepts files. Open the preview to copy, draw on, pin or delete the image.
@@ -142,7 +150,7 @@ These features start **off**. Open **Settings → Privacy** for the main switche
 | Setting | What it accesses |
 | --- | --- |
 | Notifications | Separate switches display Windows history at the clock, show new alerts in the pill, or find login codes locally. Each needs notification access. History enables Win+N when Windows key integration is active. |
-| Screen time | Adds a bar widget and saves daily foreground time by app on this PC. |
+| Screen time | Turn it on under **Privacy** to add the widget and save daily foreground time on this PC. Recording pauses when no active bar includes the widget. Upgrading from 0.10 requires a fresh opt-in. Existing local history is preserved. |
 | Start and search | Separate switches show recent files from Windows and search the local Windows index. |
 | AI limits | Reads selected local sources such as Codex session files, T3 Code caches, the Claude app or a JSON file. |
 | Notifications → Agents | Reads local T3 Code thread titles and status so you can open threads that need attention. |
@@ -159,6 +167,7 @@ Selecting **AI limits → Claude Code** replaces the Claude Code status line wit
 | --- | --- |
 | `config.toml`, `todos.json`, `events.json` | Preferences, pinned apps, to-dos and local calendar entries |
 | `taskbar.txt`, `timer.json` | Temporary taskbar and timer recovery state |
+| `pending-update.txt` | Version number of an approved update, used to flag an interrupted installation |
 | `Recovery/` | Verified local copy of the taskbar recovery helper |
 | `stash.dat`, `stash/` | Encrypted clipboard pins and pinned images |
 | `stash-exports/` | Temporary PNGs for opening, editing, revealing or dragging images |

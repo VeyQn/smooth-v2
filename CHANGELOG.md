@@ -1,5 +1,18 @@
 # Changes
 
+## 0.11.0
+
+Modified on 2026-12-28 from version 0.10.14.
+
+- Open **Settings → Bar → Bar preset** to match Desktop Bar across PCs. **Standard** sets a top bar, floating panels, Normal size, dark live glass and relaxed spring motion. **Export** and **Import** share appearance and behavior separately from widget layouts. **Undo** restores the previous appearance during this session. Upgrading keeps existing appearance choices.
+- Start, Clipboard and the clock stay clear of the bar. Open menus keep their position during track changes and app or tray updates. Switching displays removes the old panel immediately. Short screens get scrolling controls and pages of window previews.
+- When Desktop Bar starts over a fullscreen app, it checks coverage before showing its windows. Switching apps keeps the game behind desktop windows. Desktop Bar rechecks exposed maximized title bars on each monitor and cancels stale corrections after a focus or placement change.
+- Win+V, Win+N and text copy confirmations can use a free display while a game occupies the other. Text copy confirmation also works with auto-hide.
+- **Privacy change** — If you use Screen time, turn it on again in **Settings → Privacy**. Existing history stays local. An imported layout or disconnected monitor cannot start recording.
+- **Settings → About** shows the running and installed versions, sign-in and update targets, display scaling and reserved space. A newer download offers to upgrade a closed installation too. Interrupted updates are reported on the next launch.
+
+Pin any clipboard items you want to keep before restarting. Unpinned history clears on exit.
+
 ## 0.10.14
 
 Modified on 2026-12-28 from version 0.10.13.

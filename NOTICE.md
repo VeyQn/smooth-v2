@@ -1,6 +1,6 @@
 # Credits and licenses
 
-Desktop Bar is a modified fork of [Smooth](https://github.com/fursonek/smooth) 0.6.0 by the Smooth contributors. The base revision is `f8599a83c7216d11eca02cb884f4af203839281f`. Changes by Desktop Bar contributors on 2026-12-27 are described in [CHANGELOG.md](CHANGELOG.md).
+Desktop Bar is a modified fork of [Smooth](https://github.com/fursonek/smooth) 0.6.0 by the Smooth contributors. The base revision is `f8599a83c7216d11eca02cb884f4af203839281f`. Changes by Desktop Bar contributors through 2026-12-28 are described in [CHANGELOG.md](CHANGELOG.md).
 
 The program is distributed under [GNU GPL version 3](LICENSE), without warranty.
 
