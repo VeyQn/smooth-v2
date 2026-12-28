@@ -206,7 +206,10 @@ borderless client, show the bar but keep the work area at full size. This avoids
 the game on Alt+Tab. Check the last presentation handle first, then the current window stack. Always validate live bounds,
 styles, visibility and ownership. Ignore minimized, cloaked and desktop-hidden clients. Check eligible maximized windows
 above the game, including captionless Chromium frames with the same one-to-four-pixel bottom gap in both the client
-and the visible DWM frame. Fullscreen clients lack that gap. When a fitted app leaves the bar strip exposed, fill
+and the visible DWM frame. Fullscreen clients lack that gap. Below a background game, correct only a padded
+maximized desktop frame displaced by exactly one bar height during taskbar handoff. Require the same translation
+in the DWM bounds, a separate process and an unchanged fullscreen window above it. Leave all other hidden frames alone.
+When a fitted app leaves the bar strip exposed, fill
 the gap on the existing click-through layer. Skip this fill if a nearer window occupies the edge. On an edge or
 size change, remember the previous frame only for maximized windows that matched it. Check the owner, display,
 live bounds and work area again before adjusting that frame. A change to another program's reservation takes

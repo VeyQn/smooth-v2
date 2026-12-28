@@ -2106,7 +2106,7 @@ impl App {
                     if let Some(fit) = self.lister.desktop_fit(front, games, |display| (display == id).then_some((strip, true))) {
                         fits.push(fit);
                     }
-                    fits.extend(self.lister.fits_above_game(front, game, &s.m, strip, games));
+                    fits.extend(self.lister.fits_around_game(front, game, &s.m, strip, games));
                 }
                 continue;
             }

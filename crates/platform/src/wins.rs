@@ -625,6 +625,17 @@ fn over_game_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, 
     inset_maximized(style, raw, screen, strip)
 }
 
+// Restarting Explorer's work area can translate a maximized window without
+// shrinking it. Behind a game we normally leave every frame alone. Repair
+// only a padded desktop frame whose visible bounds independently confirm
+// that exact one-strip translation, before the next Alt+Tab exposes it.
+fn displaced_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32, visible: impl FnOnce() -> Option<RECT>) -> Option<RECT> {
+    let target = over_game_maximize(style, raw, screen, work, strip)?;
+    let pad = screen.left.checked_sub(raw.left)?;
+    let shifted = RECT { top: screen.top.checked_add(strip)?, bottom: screen.bottom.checked_add(strip)?, ..screen };
+    (pad > 0 && raw.top.checked_add(pad)? == shifted.top && visible()? == shifted).then_some(target)
+}
+
 // Some frameworks inset each side differently. Accept those only when
 // DWM independently confirms the entire visible frame equals this display.
 fn measured_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32, visible: impl FnOnce() -> Option<RECT>) -> Option<RECT> {
@@ -712,6 +723,7 @@ fn moving_or_sizing(w: HWND) -> bool {
 enum FitGuard {
     Foreground,
     AboveGame { front: isize, game: isize },
+    BehindGame { front: isize, game: isize, game_pid: u32 },
     OtherDesktopWindow { front: isize, process: u32 },
 }
 
@@ -777,6 +789,7 @@ impl DesktopFit {
         let allowed = match self.guard {
             FitGuard::Foreground => current == self.h,
             FitGuard::AboveGame { front, game } => current == front && front != game && still_above(self.h, game),
+            FitGuard::BehindGame { front, game, game_pid } => current == front && front != game && pid(hwnd(game)) == game_pid && spans_display(game, self.monitor) && still_above(game, self.h),
             FitGuard::OtherDesktopWindow { front, process } => current == front && still_exposed(self.h, self.monitor, process),
         };
         if allowed {
@@ -831,6 +844,7 @@ pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -
 enum DesktopArea {
     Reserved,
     AboveGame,
+    BehindGame,
     Win10(i32),
 }
 
@@ -990,6 +1004,7 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
         let old = ours && lister.and_then(|l| l.previous_edge(h, monitor.0 as isize, raw)).is_some_and(|prev| prev != height && framed_area(m.rcMonitor, raw, prev) == Some(raw));
         let standard = match area {
             DesktopArea::Win10(previous) => win10_maximize(style, raw, m.rcMonitor, m.rcWork, height, previous, visible),
+            DesktopArea::BehindGame => Some(displaced_maximize(style, raw, m.rcMonitor, m.rcWork, height, visible)?),
             DesktopArea::Reserved if m.rcWork == m.rcMonitor => None,
             _ if old && inset_maximized(style, m.rcMonitor, m.rcMonitor, height).is_some() => framed_area(m.rcMonitor, raw, height),
             _ => {
@@ -1069,19 +1084,32 @@ impl Lister {
         None
     }
 
-    /// A small foreground window can leave other title bars visible.
-    /// Only consider apps stacked above the confirmed fullscreen window.
-    pub fn fits_above_game(&self, front: isize, game: isize, m: &crate::util::Monitor, strip: i32, games: &[String]) -> Vec<DesktopFit> {
+    /// Fit visible title bars above a background game. Below it, repair
+    /// only a confirmed off-screen frame left by a taskbar handoff.
+    pub fn fits_around_game(&self, front: isize, game: isize, m: &crate::util::Monitor, strip: i32, games: &[String]) -> Vec<DesktopFit> {
+        if front == 0 || front == game || game == 0 {
+            return Vec::new();
+        }
         let stack = self.stack.borrow();
-        let Some(end) = stack.iter().position(|&(h, _)| h == game) else { return Vec::new() };
-        stack[..end]
+        let Some(index) = stack.iter().position(|&(h, _)| h == game) else { return Vec::new() };
+        stack
             .iter()
-            .filter_map(|&(h, titled)| {
-                if !titled || h == front || self.behind_desktop(h, m) {
+            .enumerate()
+            .filter_map(|(i, &(h, titled))| {
+                if !titled || h == front || h == game || self.behind_desktop(h, m) {
                     return None;
                 }
-                let mut fit = self.desktop_fit(h, games, |id| (id == m.id).then_some((strip, true)))?;
-                fit.guard = FitGuard::AboveGame { front, game };
+                let area = if i < index { DesktopArea::AboveGame } else { DesktopArea::BehindGame };
+                let mut fit = desktop_fit_inner(h, games, |id| (id == m.id).then_some((strip, area)), Some(self))?;
+                fit.guard = if i < index {
+                    FitGuard::AboveGame { front, game }
+                } else {
+                    let game_pid = pid(hwnd(game));
+                    if game_pid == 0 || game_pid == fit.process {
+                        return None;
+                    }
+                    FitGuard::BehindGame { front, game, game_pid }
+                };
                 Some(fit)
             })
             .collect()
@@ -1716,6 +1744,32 @@ mod tests {
         let asymmetric = RECT { left: -8, top: -1, right: 1928, bottom: 1088 };
         assert_eq!(win10_maximize(style, asymmetric, screen, screen, 58, 0, || None), None);
         assert_eq!(win10_maximize(style, asymmetric, screen, screen, 58, 0, || Some(screen)), Some(RECT { top: 57, ..asymmetric }));
+    }
+
+    #[test]
+    fn a_hidden_desktop_app_must_be_exactly_one_strip_offscreen() {
+        let style = WINDOW_STYLE(0x15cf0000);
+        for (x, y, pad, strip) in [(0, 0, 8, 58), (-1920, 20, 8, -58), (1920, -240, 12, 87), (0, -1080, 16, -116)] {
+            let screen = RECT { left: x, top: y, right: x + 1920, bottom: y + 1080 };
+            let raw = RECT { left: x - pad, top: y - pad + strip, right: x + 1920 + pad, bottom: y + 1080 + pad + strip };
+            let visible = RECT { top: y + strip, bottom: y + 1080 + strip, ..screen };
+            let expected = RECT { top: y - pad + strip.max(0), bottom: y + 1080 + pad + strip.min(0), ..raw };
+            let fit = |r| displaced_maximize(style, r, screen, screen, strip, || Some(visible));
+            assert_eq!(fit(raw), Some(expected));
+            assert_eq!(fit(expected), None);
+            assert_eq!(fit(visible), None);
+            assert_eq!(fit(RECT { top: raw.top - strip, bottom: raw.bottom - strip, ..raw }), None);
+            for wrong in [None, Some(screen), Some(RECT { bottom: visible.bottom - 1, ..visible })] {
+                assert_eq!(displaced_maximize(style, raw, screen, screen, strip, || wrong), None);
+            }
+            for other in [style | WS_POPUP, style & !WS_CAPTION, style & !WS_MAXIMIZE, style | WS_CHILD, WS_POPUP] {
+                assert_eq!(displaced_maximize(other, raw, screen, screen, strip, || panic!()), None);
+            }
+            let reserved = RECT { bottom: screen.bottom - 48, ..screen };
+            assert_eq!(displaced_maximize(style, raw, screen, reserved, strip, || panic!()), None);
+            assert_eq!(displaced_maximize(style, raw, screen, screen, -strip, || panic!()), None);
+            assert_eq!(displaced_maximize(style, raw, screen, screen, 0, || panic!()), None);
+        }
     }
 
     #[test]
