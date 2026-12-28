@@ -1,5 +1,12 @@
 # Changes
 
+## 0.10.7
+
+Modified on 2026-12-28 from version 0.10.6.
+
+- Correct maximized windows that Windows has shifted by exactly one bar height without shrinking them, keeping the opposite edge on screen.
+- On Windows 11, also check maximized windows stacked above a background fullscreen app, so a smaller foreground window no longer leaves their title bars underneath Desktop Bar.
+
 ## 0.10.6
 
 Modified on 2026-12-28 from version 0.10.5.

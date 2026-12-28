@@ -10,12 +10,17 @@ pub struct Alignment {
 }
 
 impl Alignment {
+    /// Retain a window's retry budget across short bursts of resize events.
+    pub fn keep_after_clear(&mut self, now: Instant) -> bool {
+        now.duration_since(*self.clear_since.get_or_insert(now)) < Duration::from_millis(400)
+    }
+
     /// Return whether to move now and when to sample the real position again.
     /// A single correct frame can be followed by another work-area update.
     pub fn poll(&mut self, now: Instant, shifted: Option<(isize, isize, i32)>, edge_still_reserved: bool) -> (bool, Option<Instant>) {
         const CHECK_MS: [u64; 3] = [100, 180, 180];
         if shifted.is_none() {
-            self.clear_since.get_or_insert(now);
+            self.keep_after_clear(now);
             return (false, None);
         }
         let settled = self.clear_since.take().is_some_and(|since| now.duration_since(since) >= Duration::from_millis(400));
@@ -89,6 +94,16 @@ mod tests {
         assert_eq!(a.poll(at(480), GAME, false), (false, None));
         a.poll(at(500), None, false);
         assert!(a.poll(at(1000), GAME, false).0);
+    }
+
+    #[test]
+    fn a_settled_window_can_drop_its_retry_state() {
+        let mut a = Alignment::default();
+        let now = Instant::now();
+        assert!(a.poll(now, GAME, false).0);
+        assert!(a.keep_after_clear(now));
+        assert!(a.keep_after_clear(now + Duration::from_millis(399)));
+        assert!(!a.keep_after_clear(now + Duration::from_millis(400)));
     }
 
     #[test]

@@ -571,9 +571,9 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     }
     presentation::covers(r, q)
 }
-
-/// A maximized overlapped window has invisible resize borders outside its
-/// work area. Accept only the exact full-screen rectangle with those borders.
+/// Accept only a whole monitor plus symmetric invisible resize borders.
+/// Windows sometimes shifts a maximized frame by exactly one bar thickness
+/// on a work-area change while keeping its old full height.
 fn inset_maximized(style: WINDOW_STYLE, raw: RECT, screen: RECT, strip: i32) -> Option<RECT> {
     if strip == 0
         || !style.contains(WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX)
@@ -583,10 +583,17 @@ fn inset_maximized(style: WINDOW_STYLE, raw: RECT, screen: RECT, strip: i32) -> 
         return None;
     }
     let pad = screen.left.checked_sub(raw.left)?;
-    if !(0..=48).contains(&pad) || screen.top.checked_sub(raw.top)? != pad || raw.right.checked_sub(screen.right)? != pad || raw.bottom.checked_sub(screen.bottom)? != pad {
+    if !(0..=48).contains(&pad) || raw.right.checked_sub(screen.right)? != pad {
         return None;
     }
-    Some(RECT { top: raw.top.checked_add(strip.max(0))?, bottom: raw.bottom.checked_add(strip.min(0))?, ..raw })
+    let top = screen.top.checked_sub(pad)?;
+    let bottom = screen.bottom.checked_add(pad)?;
+    let offset = raw.top.checked_sub(top)?;
+    if (offset != 0 && (pad == 0 || offset != strip)) || raw.bottom.checked_sub(bottom)? != offset {
+        return None;
+    }
+    // Anchor both edges to the monitor, never to a possibly shifted window.
+    Some(RECT { top: top.checked_add(strip.max(0))?, bottom: bottom.checked_add(strip.min(0))?, ..raw })
 }
 
 fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32) -> Option<RECT> {
@@ -598,7 +605,7 @@ fn stale_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, stri
 }
 
 /// With a background game Windows still reports the full display. Fit
-/// just a foreground maximized desktop window, without broadcasting a new
+/// a maximized window above that game, without broadcasting a new
 /// work area to every other window. Respect any other app's reservation.
 fn over_game_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32) -> Option<RECT> {
     if work != screen {
@@ -623,9 +630,11 @@ fn client_bounds(w: HWND) -> Option<RECT> {
 // frame with equal borders. Some Chromium windows have no system menu,
 // even when they draw their own maximize and restore buttons.
 fn desktop_placement(style: WINDOW_STYLE, raw: RECT, screen: RECT, client: RECT, class: &str) -> Option<SET_WINDOW_POS_FLAGS> {
-    let padded = raw.left < screen.left;
+    let pad = screen.left.checked_sub(raw.left)?;
+    let padded = pad > 0;
+    let inside = RECT { top: raw.top.checked_add(pad)?, bottom: raw.bottom.checked_sub(pad)?, ..screen };
     let chromium = padded && style.contains(WS_MINIMIZEBOX) && class.starts_with("Chrome_WidgetWin_");
-    if client.bottom - client.top >= screen.bottom - screen.top && !(client == screen && padded && (style.contains(WS_SYSMENU) || chromium)) {
+    if client.bottom - client.top >= screen.bottom - screen.top && !(client == inside && padded && (style.contains(WS_SYSMENU) || chromium)) {
         return None;
     }
     let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
@@ -644,7 +653,10 @@ fn moving_or_sizing(w: HWND) -> bool {
 }
 
 pub struct DesktopFit {
-    h: isize,
+    pub h: isize,
+    // A secondary window may be visible between the active app and a
+    // background presentation. Confirm that order again before moving it.
+    above: Option<(isize, isize)>,
     pub monitor: isize,
     pub strip: i32,
     style: WINDOW_STYLE,
@@ -656,7 +668,12 @@ pub struct DesktopFit {
 impl DesktopFit {
     /// Do not follow an app into the background or fight a user drag.
     pub fn apply(self) {
-        if foreground() == self.h {
+        let current = foreground();
+        let allowed = match self.above {
+            None => current == self.h,
+            Some((front, game)) => current == front && front != game && still_above(self.h, game),
+        };
+        if allowed {
             self.place();
         }
     }
@@ -718,7 +735,44 @@ pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Opti
         if known_game(h, None, games) || foreground() == h && game_running() {
             return None;
         }
-        Some(DesktopFit { h, monitor: monitor.0 as isize, strip: height, style, flags, raw, fit })
+        Some(DesktopFit { h, above: None, monitor: monitor.0 as isize, strip: height, style, flags, raw, fit })
+    }
+}
+
+fn still_above(h: isize, game: isize) -> bool {
+    // A cached window list can predate Alt+Tab. Validate only candidates
+    // that actually need a correction, bounding the walk if z-order changes.
+    let mut w = hwnd(game);
+    for _ in 0..256 {
+        let Ok(prev) = (unsafe { GetWindow(w, GW_HWNDPREV) }) else { break };
+        if prev.is_invalid() {
+            break;
+        }
+        if id(prev) == h {
+            return true;
+        }
+        w = prev;
+    }
+    false
+}
+
+impl Lister {
+    /// A small foreground window can leave other title bars visible.
+    /// Only consider apps stacked above the confirmed fullscreen window.
+    pub fn fits_above_game(&self, front: isize, game: isize, m: &crate::util::Monitor, strip: i32, games: &[String]) -> Vec<DesktopFit> {
+        let stack = self.stack.borrow();
+        let Some(end) = stack.iter().position(|&(h, _)| h == game) else { return Vec::new() };
+        stack[..end]
+            .iter()
+            .filter_map(|&(h, titled)| {
+                if !titled || h == front || self.behind_desktop(h, m) {
+                    return None;
+                }
+                let mut fit = desktop_fit(h, games, |id| (id == m.id).then_some((strip, true)))?;
+                fit.above = Some((front, game));
+                Some(fit)
+            })
+            .collect()
     }
 }
 
@@ -1148,6 +1202,26 @@ mod tests {
             UnregisterClassW(name, None).unwrap();
             assert_eq!(original, RECT { left: 0, top: 0, right: 320, bottom: 240 });
             assert_eq!(fitted, RECT { top: 58, ..original });
+        }
+    }
+
+    #[test]
+    fn a_maximized_frame_shifted_one_strip_is_anchored_to_both_monitor_edges() {
+        let screen = RECT { left: -1920, top: 20, right: 0, bottom: 1100 };
+        let normal = RECT { left: -1928, top: 12, right: 8, bottom: 1108 };
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        for strip in [58, -58, 30, -30] {
+            let raw = RECT { top: normal.top + strip, bottom: normal.bottom + strip, ..normal };
+            let client = RECT { top: screen.top + strip, bottom: screen.bottom + strip, ..screen };
+            let expected = RECT { top: normal.top + strip.max(0), bottom: normal.bottom + strip.min(0), ..normal };
+            assert_eq!(over_game_maximize(style, raw, screen, screen, strip), Some(expected));
+            assert!(desktop_placement(style, raw, screen, client, "Zed::Window").is_some());
+            assert!(desktop_placement(style, raw, screen, screen, "Zed::Window").is_none());
+            assert_eq!(inset_maximized(style, expected, screen, strip), None);
+            assert_eq!(inset_maximized(style, raw, screen, strip + 1), None);
+            assert_eq!(inset_maximized(style, raw, screen, -strip), None);
+            assert_eq!(inset_maximized(style, client, screen, strip), None);
+            assert_eq!(inset_maximized(WS_POPUP, raw, screen, strip), None);
         }
     }
 

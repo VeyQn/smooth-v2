@@ -290,7 +290,7 @@ pub struct App {
     /// Hold the existing work area across a launcher's transient full-sized frame.
     strip_grace: HashMap<isize, Instant>,
     alignment: crate::alignment::Alignment,
-    desktop_alignment: crate::alignment::Alignment,
+    desktop_alignment: HashMap<isize, crate::alignment::Alignment>,
     // A mode or settings change may leave a game offset by the previous strip.
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
@@ -1518,7 +1518,7 @@ impl App {
         }
         self.screens = ready;
         self.alignment = Default::default();
-        self.desktop_alignment = Default::default();
+        self.desktop_alignment.clear();
         // The shell also accepts files on the Recycle Bin when clipboard
         // history is off. Stash still checks its own opt-in for each drag.
         if self.st.cfg.feeds.clipboard || self.st.cfg.bar.shows(Island::Bin) {
@@ -1926,6 +1926,38 @@ impl App {
         }
     }
 
+    fn fit_desktop_windows(&mut self, front: isize) {
+        let mut fits = Vec::new();
+        let edge = self.st.cfg.bar.edge;
+        let games = &self.st.cfg.games.exes;
+        if let Some(fit) = wins::desktop_fit(front, games, |id| {
+            let s = self.screen(id)?;
+            let background = self.presentations.contains_key(&id);
+            (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(edge, s.strip_height()), background))
+        }) {
+            fits.push(fit);
+        }
+        for (&id, &game) in &self.presentations {
+            if front != game && !self.covered.contains(&id) {
+                if let Some(s) = self.screen(id) {
+                    fits.extend(self.lister.fits_above_game(front, game, &s.m, edge_offset(edge, s.strip_height()), games));
+                }
+            }
+        }
+        let now = Instant::now();
+        self.desktop_alignment.retain(|h, state| fits.iter().any(|fit| fit.h == *h) || state.keep_after_clear(now));
+        for fit in fits {
+            let target = (fit.h, fit.monitor, fit.strip);
+            let (move_now, retry) = self.desktop_alignment.entry(fit.h).or_default().poll(now, Some(target), false);
+            if move_now {
+                fit.apply();
+            }
+            if let Some(due) = retry {
+                self.at(Tick::Look, due);
+            }
+        }
+    }
+
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         if self.screens.is_empty() {
@@ -2046,24 +2078,10 @@ impl App {
             }
         }
         self.sync_coverage(covered, presentations, &immediate);
-        // Some apps maximize only after their shell creation event. Check
-        // the active app again after activation, resize and work-area changes.
-        let fit = if self.reserves_space() && !self.run.hands_off && front == foreground {
-            wins::desktop_fit(front, &self.st.cfg.games.exes, |id| {
-                let s = self.screen(id)?;
-                let background = self.presentations.contains_key(&id);
-                (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(self.st.cfg.bar.edge, s.strip_height()), background))
-            })
+        if self.reserves_space() && !self.run.hands_off && front != 0 && front == foreground {
+            self.fit_desktop_windows(front);
         } else {
-            None
-        };
-        let target = fit.as_ref().map(|f| (front, f.monitor, f.strip));
-        let (move_now, retry) = self.desktop_alignment.poll(Instant::now(), target, false);
-        if let Some(fit) = fit.filter(|_| move_now) {
-            fit.apply();
-        }
-        if let Some(due) = retry {
-            self.at(Tick::Look, due);
+            self.desktop_alignment.clear();
         }
         // A passive preview or settings sheet can otherwise keep the entire
         // row (and its input window) alive over a newly fullscreen game.
