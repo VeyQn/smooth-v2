@@ -561,6 +561,7 @@ mod frame_edges;
 pub use frame_edges::{FrameEdges, VirtualFrame};
 mod presentation;
 pub use presentation::{spans_display, Presentation};
+mod steam;
 
 fn excluded_surface(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame")
@@ -690,6 +691,12 @@ fn client_bounds(w: HWND) -> Option<RECT> {
         }
     }
     Some(RECT { left: origin.x, top: origin.y, right: origin.x.checked_add(client.right)?, bottom: origin.y.checked_add(client.bottom)? })
+}
+
+fn visible_frame(w: HWND) -> Option<RECT> {
+    let mut frame = RECT::default();
+    unsafe { DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32).ok()? };
+    Some(frame)
 }
 
 // inset_maximized has already verified a resizable, maximized captioned
@@ -903,7 +910,8 @@ impl Lister {
                     continue;
                 }
             }
-            if framed_area(screen, raw, strip) == Some(raw) && pid(w) == owner.pid {
+            let at_edge = framed_area(screen, raw, strip) == Some(raw) || steam::host(&owner.exe) && strip_area(screen, strip).and_then(|area| steam::gap(area, raw)).is_some();
+            if at_edge && pid(w) == owner.pid {
                 owner.previous_edge = Some((m.id, strip, raw));
             }
         }
@@ -995,13 +1003,10 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let visible = || {
-            let mut frame = RECT::default();
-            DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32).ok()?;
-            Some(frame)
-        };
+        let visible = || visible_frame(w);
         let ours = owns_edge(area, m.rcWork, m.rcMonitor, height);
-        let old = ours && lister.and_then(|l| l.previous_edge(h, monitor.0 as isize, raw)).is_some_and(|prev| prev != height && framed_area(m.rcMonitor, raw, prev) == Some(raw));
+        let previous = if ours { lister.and_then(|l| l.previous_edge(h, monitor.0 as isize, raw)).filter(|&prev| prev != height) } else { None };
+        let old = previous.is_some_and(|prev| framed_area(m.rcMonitor, raw, prev) == Some(raw));
         let standard = match area {
             DesktopArea::Win10(previous) => win10_maximize(style, raw, m.rcMonitor, m.rcWork, height, previous, visible),
             DesktopArea::BehindGame => Some(displaced_maximize(style, raw, m.rcMonitor, m.rcWork, height, visible)?),
@@ -1013,7 +1018,10 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
             }
         };
         let custom = ours && (raw == m.rcMonitor || old && raw.left == m.rcMonitor.left);
-        if standard.is_none() && !custom {
+        // A popup can qualify only through the independently verified
+        // Steam desktop path. Never change the general fullscreen rules.
+        let steam_fit = if ours && steam::style(style) { steam::target(m.rcMonitor, raw, height, previous) } else { None };
+        if standard.is_none() && !custom && steam_fit.is_none() {
             return None;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
@@ -1028,6 +1036,12 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
         let class = taskbar_class(w)?;
         let mut flags = desktop_placement(style, raw, m.rcMonitor, client, &class)?;
         let fit = if let Some(fit) = standard {
+            fit
+        } else if let Some(fit) = steam_fit {
+            if raw != client || visible() != Some(raw) || !steam::desktop_host(w, style, ex, &class) {
+                return None;
+            }
+            flags |= SWP_NOSENDCHANGING;
             fit
         } else {
             flags |= SWP_NOSENDCHANGING;

@@ -61,15 +61,32 @@ fn fits(style: WINDOW_STYLE, raw: RECT, client: RECT, screen: RECT, strip: i32, 
         && (0..=if kind == Frame::Custom { 0 } else { 2 }).contains(&area.bottom.saturating_sub(client.bottom))
 }
 
+// Only padded frames participate in DWM trimming. Steam has no resize
+// padding to suppress, but must give back its virtual inset on exit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Padded(Frame),
+    Steam,
+}
+
 #[derive(Clone, Copy)]
 struct Measured {
     owner: u32,
-    kind: Frame,
+    layout: Layout,
     style: WINDOW_STYLE,
     raw: RECT,
     client: RECT,
     screen: RECT,
     work: RECT,
+}
+
+impl Measured {
+    fn at_edge(&self, strip: i32) -> bool {
+        match self.layout {
+            Layout::Padded(kind) => fits(self.style, self.raw, self.client, self.screen, strip, kind),
+            Layout::Steam => strip_area(self.screen, strip).and_then(|area| steam::gap(area, self.raw)).is_some(),
+        }
+    }
 }
 
 enum Check {
@@ -84,10 +101,14 @@ fn measure(w: HWND, monitor: isize, check: Check) -> Option<Measured> {
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        if !ex.contains(WS_EX_NOREDIRECTIONBITMAP) {
-            return None;
-        }
-        let kind = frame(style, ex, &class(w))?;
+        let layout = if matches!(check, Check::Exit) && steam::style(style) {
+            Layout::Steam
+        } else {
+            if !ex.contains(WS_EX_NOREDIRECTIONBITMAP) {
+                return None;
+            }
+            Layout::Padded(frame(style, ex, &class(w))?)
+        };
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let mut raw = RECT::default();
         let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
@@ -96,21 +117,23 @@ fn measure(w: HWND, monitor: isize, check: Check) -> Option<Measured> {
         }
         // Preserve the cheap foreground rejection on the frequent refresh
         // path. A virtual edge over a game still needs the active Mica fix.
-        if matches!(check, Check::Trim(_)) && (kind == Frame::Custom || info.rcWork != info.rcMonitor) && GetForegroundWindow() == w {
+        if matches!(check, Check::Trim(_)) && (layout == Layout::Padded(Frame::Custom) || info.rcWork != info.rcMonitor) && GetForegroundWindow() == w {
             return None;
         }
         GetWindowRect(w, &mut raw).ok()?;
         let client = client_bounds(w)?;
-        if let Check::Trim(strip) = check {
-            if !fits(style, raw, client, info.rcMonitor, strip, kind) {
-                return None;
-            }
+        if layout == Layout::Steam && (raw != client || !steam::desktop_host(w, style, ex, &class(w))) {
+            return None;
+        }
+        let owner = pid(w);
+        let measured = Measured { owner, layout, style, raw, client, screen: info.rcMonitor, work: info.rcWork };
+        if matches!(check, Check::Trim(strip) if !measured.at_edge(strip)) {
+            return None;
         }
         if cloaked(w) || moving_or_sizing(w) || GetWindow(w, GW_OWNER).is_ok_and(|h| !h.is_invalid()) {
             return None;
         }
-        let owner = pid(w);
-        (owner != 0 && owner != GetCurrentProcessId()).then_some(Measured { owner, kind, style, raw, client, screen: info.rcMonitor, work: info.rcWork })
+        (owner != 0 && owner != GetCurrentProcessId()).then_some(measured)
     }
 }
 
@@ -134,9 +157,13 @@ impl VirtualFrame {
             return None;
         }
         let before = measure(hwnd(win.hwnd), win.monitor, Check::Exit)?;
+        // Check DWM while Steam is still on screen. After Explorer shifts
+        // it below the monitor DWM can subtract the resize border, so the
+        // exact translation check uses the window and client bounds.
         if before.owner != win.pid
             || before.work != before.screen
-            || !fits(before.style, before.raw, before.client, before.screen, strip, before.kind)
+            || !before.at_edge(strip)
+            || (before.layout == Layout::Steam && visible_frame(hwnd(win.hwnd)) != Some(before.raw))
             || known_game(win.hwnd, Some(&win.exe), games)
             || (foreground() == win.hwnd && game_running())
         {
@@ -149,7 +176,7 @@ impl VirtualFrame {
         let old = &self.before;
         let (screen, work) = (now.screen, now.work);
         if now.owner != old.owner
-            || now.kind != old.kind
+            || now.layout != old.layout
             || now.style != old.style
             || screen != old.screen
             || work.left < screen.left
@@ -161,14 +188,23 @@ impl VirtualFrame {
         {
             return None;
         }
-        let pad = screen.left.checked_sub(old.raw.left)?;
-        let target = padded(work, pad)?;
+        let gap = bottom_gap(strip_area(screen, self.strip)?, old.client)?;
+        let (target, inside) = match old.layout {
+            Layout::Padded(_) => {
+                let pad = screen.left.checked_sub(old.raw.left)?;
+                (padded(work, pad)?, padded(now.raw, -pad)?)
+            }
+            Layout::Steam => {
+                // The gap is outside the SDL window. Restore the logical
+                // edge for the displacement check and preserve the gap.
+                (steam::shorten(work, gap)?, RECT { bottom: now.raw.bottom.checked_add(gap)?, ..now.raw })
+            }
+        };
         if now.raw == target {
             return None;
         }
         // Reject further changes to the client, including entering fullscreen.
-        let inside = padded(now.raw, -pad)?;
-        if bottom_gap(inside, now.client)? != bottom_gap(strip_area(screen, self.strip)?, old.client)? {
+        if bottom_gap(inside, now.client)? != gap {
             return None;
         }
         let shifted =
@@ -249,7 +285,7 @@ impl FrameEdges {
     pub fn refresh(&mut self, targets: impl IntoIterator<Item = (isize, isize, i32)>) {
         for (h, monitor, strip) in targets {
             let w = hwnd(h);
-            let Some(Measured { owner, kind, .. }) = measure(w, monitor, Check::Trim(strip)) else { continue };
+            let Some(Measured { owner, layout: Layout::Padded(kind), .. }) = measure(w, monitor, Check::Trim(strip)) else { continue };
             if let Some((saved, previous, keep)) = self.active.get_mut(&h) {
                 if *saved == owner && *previous == kind && marked(w, owner, kind) {
                     if number(w, DWMWA_NCRENDERING_ENABLED) == Some(1) {
@@ -312,14 +348,14 @@ mod tests {
         let area = strip_area(screen, strip).unwrap();
         let before = Measured {
             owner: 7,
-            kind: if gap == 0 { Frame::Custom } else { Frame::Mica },
+            layout: Layout::Padded(if gap == 0 { Frame::Custom } else { Frame::Mica }),
             style: WINDOW_STYLE(if gap == 0 { 0x15cf0000 } else { 0x15c70000 }),
             raw: padded(area, pad).unwrap(),
             client: RECT { bottom: area.bottom - gap, ..area },
             screen,
             work: screen,
         };
-        assert!(fits(before.style, before.raw, before.client, screen, strip, before.kind));
+        assert!(before.at_edge(strip));
         VirtualFrame { h: 10, monitor: 1, strip, before }
     }
 
@@ -348,6 +384,36 @@ mod tests {
     }
 
     #[test]
+    fn exiting_with_steam_preserves_its_gap_and_ignores_mode_changes() {
+        for screen in [RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, RECT { left: -2560, top: -90, right: 0, bottom: 1350 }] {
+            for strip in [30, -30, 58, -58, 87, -87, 116, -116] {
+                for gap in 1..=4 {
+                    let raw = steam::shorten(strip_area(screen, strip).unwrap(), gap).unwrap();
+                    let before = Measured { owner: 7, layout: Layout::Steam, style: WINDOW_STYLE(0x95cf0000), raw, client: raw, screen, work: screen };
+                    assert!(before.at_edge(strip));
+                    assert!(!before.at_edge(-strip));
+                    let frame = VirtualFrame { h: 10, monitor: 1, strip, before };
+                    for work in [screen, RECT { bottom: screen.bottom - 48, ..screen }, RECT { left: screen.left + 60, ..screen }] {
+                        let expected = steam::shorten(work, gap).unwrap();
+                        let now = Measured { work, ..before };
+                        assert_eq!(frame.target(&now), Some(expected));
+                        for base in [screen, work] {
+                            let shifted = RECT { top: base.top + strip, bottom: base.bottom + strip - gap, ..base };
+                            assert_eq!(frame.target(&Measured { raw: shifted, client: shifted, ..now }), Some(expected));
+                        }
+                        for other in [expected, screen, RECT { top: raw.top + 1, ..raw }, RECT { bottom: raw.bottom + 1, ..raw }] {
+                            assert_eq!(frame.target(&Measured { raw: other, client: other, ..now }), None);
+                        }
+                        assert!(frame.target(&Measured { owner: 8, ..now }).is_none());
+                        assert!(frame.target(&Measured { style: WS_POPUP, ..now }).is_none());
+                        assert!(frame.target(&Measured { client: screen, ..now }).is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn quitting_with_discord_shifted_by_58_pixels_respects_the_native_taskbar() {
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         let frame = custom_at(screen, 58, 8, 0);
@@ -362,7 +428,7 @@ mod tests {
         let now = Measured { work: RECT { bottom: 1032, ..screen }, ..frame.before };
         for other in [
             Measured { owner: 12, ..now },
-            Measured { kind: Frame::Mica, ..now },
+            Measured { layout: Layout::Padded(Frame::Mica), ..now },
             Measured { style: now.style & !WS_MAXIMIZE, ..now },
             Measured { screen: RECT { bottom: 1200, ..screen }, ..now },
             Measured { work: RECT { top: -1, ..screen }, ..now },

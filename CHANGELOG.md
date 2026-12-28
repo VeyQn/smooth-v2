@@ -1,5 +1,13 @@
 # Changes
 
+## 0.11.8
+
+Modified on 2026-12-28 from version 0.11.7.
+
+- Kept the menus and window controls of the maximized Steam desktop client clear of Desktop Bar on Windows 11, including when you switch away from a fullscreen game or put a smaller window in front of Steam.
+- Preserved Steam's bottom gap when switching the bar between the top and bottom. Quitting normally with a fullscreen game open gives the space back to Steam.
+- The change checks Steam's desktop window specifically. Games, fullscreen views and ordinary popups keep their existing behavior.
+
 ## 0.11.7
 
 Modified on 2026-12-28 from version 0.11.6.
