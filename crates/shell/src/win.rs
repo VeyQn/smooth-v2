@@ -359,7 +359,7 @@ pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
     }
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
-pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
+pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)], placement: Option<(i32, i32, i32, i32)>) {
     let (ox, oy) = origin;
     unsafe {
         let all = CreateRectRgn(0, 0, 0, 0);
@@ -367,6 +367,11 @@ pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i3
             let one = CreateRoundRectRgn(*l - ox, *t - oy, *r - ox + 1, *b - oy + 1, *q * 2, *q * 2);
             CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
             let _ = DeleteObject(one.into());
+        }
+        // A bottom panel changes the origin of the input window. Build the
+        // entire mask first so the old one spends less time at the new origin.
+        if let Some((x, y, w, h)) = placement {
+            place(input, x, y, w, h);
         }
         SetWindowRgn(hwnd(input), Some(all), false);
     }

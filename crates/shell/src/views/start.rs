@@ -47,8 +47,12 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = results_height(st);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    // Two pin rows plus the beginning of All apps. When there are fewer
-    // pins, more apps are visible. Loading the index never resizes Start.
+    grid_size(ctx)
+}
+
+/// Two pin rows plus the beginning of All apps. When there are fewer
+/// pins, more apps are visible. Loading the index never resizes Start.
+pub fn grid_size(ctx: Ctx) -> (f32, f32) {
     (640.0f32.min(ctx.w - 24.), 615.0f32.min(ctx.h - 24.))
 }
 

@@ -254,6 +254,8 @@ pub struct Overlay {
     pub show: isize,
     pub input: isize,
     pub input_bounds: (i32, i32, i32, i32),
+    /// Stable input origin for consecutive bottom menus.
+    panel_top: Option<i32>,
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
     /// The islands, and what opens above them.
@@ -353,6 +355,7 @@ impl Overlay {
             show,
             input,
             input_bounds: (0, 0, 1, 1),
+            panel_top: None,
             gfx: gfx.clone(),
             _target: target,
             bars,
@@ -416,8 +419,7 @@ impl Overlay {
         let m = &self.m;
         win::place(self.show, m.x, m.y, m.w, m.h);
         let (x, y, w, h) = self.input_bounds;
-        win::place(self.input, m.x + x, m.y + y, w, h);
-        win::region(self.input, (x, y), &self.region);
+        win::region(self.input, (x, y), &self.region, Some((m.x + x, m.y + y, w, h)));
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
@@ -1307,12 +1309,28 @@ impl Overlay {
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
         if v != self.region {
-            let bounds = desktop_bar_core::layout::input_bounds(&v, self.m.w, self.m.h);
-            if bounds != self.input_bounds {
-                win::place(self.input, self.m.x + bounds.0, self.m.y + bounds.1, bounds.2, bounds.3);
-                self.input_bounds = bounds;
+            let mut bounds = desktop_bar_core::layout::input_bounds(&v, self.m.w, self.m.h);
+            // Moving the window before replacing its old region can briefly
+            // move every bottom button. Use one origin for ordinary panels
+            // up to the height of Start. Only the exact regions take clicks.
+            let bottom_menu =
+                self.side == Side::Here && !self.kept_off && self.menu.is_none() && self.open_row.as_ref().is_some_and(|row| row.edge == Edge::Bottom && panel_owner(&row.panel.what).is_some());
+            if bottom_menu && bounds.1 > 0 && bounds.1 + bounds.3 == self.m.h {
+                let top = self.panel_top.unwrap_or_else(|| {
+                    let grid = layout::row_popover(st, self.ctx, Rect::default(), views::start::grid_size(self.ctx), self.band.pill);
+                    // Don't turn a small panel on a short display into a
+                    // nearly fullscreen input window.
+                    (px(grid, k).y as i32).max(self.strip_height())
+                });
+                bounds.1 = top.min(bounds.1);
+                bounds.3 = self.m.h - bounds.1;
+                self.panel_top = Some(bounds.1);
+            } else {
+                self.panel_top = None;
             }
-            win::region(self.input, (bounds.0, bounds.1), &v);
+            let placement = (bounds != self.input_bounds).then_some((self.m.x + bounds.0, self.m.y + bounds.1, bounds.2, bounds.3));
+            win::region(self.input, (bounds.0, bounds.1), &v, placement);
+            self.input_bounds = bounds;
             self.region = v;
         }
     }
@@ -2046,6 +2064,7 @@ mod tests {
                 let mut shown = Shown::default();
                 ui.refresh(st, motion, &shown, views::topic::ALL)?;
                 let mut was_popup = false;
+                let mut origin = None;
                 for what in [What::Home, What::Widget(Batteries), What::Start, What::Widget(Batteries), What::Home, What::Start] {
                     let owner = panel_owner(&what).unwrap();
                     let from = ui.button(Some(owner), &what, &st.dock.page).unwrap();
@@ -2053,6 +2072,10 @@ mod tests {
                     ui.refresh(st, motion, &shown, views::topic::VIEW)?;
                     let now = Instant::now();
                     let mid = now + Duration::from_millis(65);
+                    if edge == Edge::Bottom && scale <= 1.25 {
+                        assert_eq!(*origin.get_or_insert(ui.input_bounds.1), ui.input_bounds.1);
+                        assert!(ui.input_bounds.1 >= ui.strip_height());
+                    }
                     assert_eq!(ui.folding.is_some(), was_popup && !reduced);
                     if let Some(g) = &ui.folding {
                         assert!(g.shape(now).rect.h > g.shape(mid).rect.h && g.shape(mid).rect.h > g.target().rect.h);
@@ -2080,6 +2103,26 @@ mod tests {
                     assert!(ui.folding.is_none());
                     assert_eq!(ui.bars.Children()?.Count()? as usize, ui.bar.len());
                 }
+                // A shorter menu must not leave a dead area where the taller
+                // one used to be, even when we keep the window's origin.
+                let tallest = ui.input_bounds;
+                let what = What::Widget(Batteries);
+                let from = ui.button(Some(Batteries), &what, &st.dock.page).unwrap();
+                shown.panel = Some(Panel { what, monitor: m.id, from, source: Some(Batteries) });
+                ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                let tight = desktop_bar_core::layout::input_bounds(&ui.region, m.w, m.h);
+                if edge == Edge::Bottom {
+                    assert_eq!(ui.input_bounds.1, tallest.1);
+                    assert!(tight.1 > tallest.1);
+                    assert_eq!(ui.input_bounds.1 + ui.input_bounds.3, m.h);
+                    assert!(ui.hit(st, from.cx(), tallest.1 as f32 / ui.scale).is_none());
+                } else {
+                    assert_eq!(ui.input_bounds, tight);
+                }
+                shown.panel = None;
+                ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                assert!(ui.panel_top.is_none());
+                assert_eq!(ui.input_bounds, desktop_bar_core::layout::input_bounds(&ui.region, m.w, m.h));
             }
         }
         st.cfg.bar = old;

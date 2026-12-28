@@ -52,6 +52,11 @@ first. An inline widget can expand in its own surface or use the space next to a
 fit without hiding other buttons, place the panel beyond the resting edge of the row. Keep the chosen
 layout through nested navigation, title changes and search. Hit testing uses the same final surfaces.
 
+Bottom menus share an input origin while switching. Size the invisible input window for the Start grid
+or the tallest menu opened in this sequence. Limit the extra height on short displays. Only the active
+buttons and panel belong to the Windows input region. Dismissal returns to the compact bounds.
+Fullscreen suppression and the reveal button use their own tight bounds.
+
 Floating Start animates from the live grid button on the selected monitor. Inline Start uses the closed
 row without changing icon positions, overflow or widget widths. Extend the inner edge of the app strip
 down or up. Match the strip width between 420 and 640 logical pixels, constrained by the viewport.
