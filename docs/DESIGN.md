@@ -43,7 +43,9 @@ The identity of the pressed application survives changes to the accessible label
 A `Glass` shares position, size and corner radius across its backdrop, tint, rim and content. Bar items, panels and
 menus have no drop shadows. Drag feedback uses a separate visual. Unrelated menus use separate surfaces.
 Navigation within one panel prepares the new page or list off the visual tree and detaches its predecessor in
-the same refresh. Fading panels from an earlier dismissal are removed when the next menu opens.
+the same refresh. On a local switch, the old island retreats while the next one expands. A replaced
+popup can keep one empty backdrop below the row until its fade ends. Detach both page layers and
+all old hit targets immediately. A monitor change or fullscreen suspension clears that backdrop.
 
 Windows 10 uses separate panels. Windows 11 honors the floating panel preference. Compute the closed row
 first. An inline widget can expand in its own surface or use the space next to a joined group. If it cannot
@@ -54,7 +56,9 @@ Floating Start animates from the live grid button on the selected monitor. Inlin
 row without changing icon positions, overflow or widget widths. Extend the inner edge of the app strip
 down or up. Match the strip width between 420 and 640 logical pixels, constrained by the viewport.
 The dock and menu keep separate input pages on a single backdrop. Use one continuous outline when
-the two widths differ. A small input bridge covers the join and the icons stay inside the dismissal guard.
+the two widths differ. Bind the outline and page to the app strip's animated centre so they stay
+together as another island retracts. Reuse the same outline when reopening during a retreat.
+A small input bridge covers the join and the icons stay inside the dismissal guard.
 Pins and All apps use the same column calculation during drawing and scrolling.
 
 Win+V uses the music island and Calendar uses the clock. Re-resolve each trigger after closing another panel,

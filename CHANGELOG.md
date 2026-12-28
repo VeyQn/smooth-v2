@@ -1,5 +1,13 @@
 # Changes
 
+## 0.11.4
+
+Modified on 2026-12-28 from version 0.11.3.
+
+- Switching between Music, Start, Device batteries and other bar panels now closes the previous panel as the next one opens. The previous menu's text and buttons disappear immediately.
+- Start stays attached to the app strip as neighbouring widgets move. Reopening it during a close reverses the animation.
+- Floating panels and grouped widgets use the same reveal on top and bottom bars. Reduced motion still turns these transitions off.
+
 ## 0.11.3
 
 Modified on 2026-12-28 from version 0.11.2.

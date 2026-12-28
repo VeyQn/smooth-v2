@@ -771,6 +771,7 @@ impl Page {
 struct DockFrame {
     dock: Shape,
     panel: Shape,
+    open: Shape,
     glass: Glass,
     remove_at: Option<Instant>,
 }
@@ -813,9 +814,12 @@ impl Surface {
         let dock = self.shape(cx, self.rect);
         let Some(body) = body else {
             if let Some(f) = &mut self.joined {
-                if dismiss && !cx.motion.reduced && f.dock == dock {
+                // The backdrop follows horizontal motion of the strip. Its
+                // clipping path stays in the original coordinate system.
+                let same_strip = f.dock.rect.w == dock.rect.w && f.dock.rect.h == dock.rect.h && f.dock.rect.y == dock.rect.y;
+                if dismiss && !cx.motion.reduced && same_strip {
                     if f.remove_at.is_none() {
-                        f.glass.move_to(dock, cx.motion.retreat())?;
+                        f.glass.move_to(f.dock, cx.motion.retreat())?;
                         let now = Instant::now();
                         f.remove_at = Some(now + f.glass.left(now));
                     }
@@ -826,7 +830,11 @@ impl Surface {
             return Ok(false);
         };
         let panel = Shape { rect: px(body, cx.scale), radius: views::radius(&What::Start, body.h) * cx.scale };
-        if self.joined.as_ref().is_some_and(|f| f.dock == dock && f.panel == panel && f.remove_at.is_none()) {
+        if let Some(f) = self.joined.as_mut().filter(|f| f.dock == dock && f.panel == panel) {
+            if f.remove_at.take().is_some() {
+                // A quick reversal continues the existing spring in place.
+                f.glass.move_to(f.open, cx.motion.panel())?;
+            }
             return Ok(true);
         }
         self.restore_dock()?;
@@ -834,7 +842,7 @@ impl Surface {
         let Ok(glass) = self.glass.joined(style, &cx.st.pal, dock, panel, cx.motion) else {
             return Ok(false);
         };
-        self.joined = Some(Box::new(DockFrame { dock, panel, glass, remove_at: None }));
+        self.joined = Some(Box::new(DockFrame { dock, panel, open: glass.target(), glass, remove_at: None }));
         self.glass.skin(false)?;
         Ok(true)
     }
@@ -847,6 +855,10 @@ impl Surface {
     }
     pub fn has_dock_frame(&self) -> bool {
         self.joined.as_ref().is_some_and(|f| f.remove_at.is_none())
+    }
+    #[cfg(test)]
+    pub fn dock_glass(&self) -> Option<&Glass> {
+        self.joined.as_ref().map(|f| &f.glass)
     }
     /// Thumbnail registration runs after the panel moves. Only windows that DWM actually
     /// refused need a fallback. Leaving an icon underneath a live browser window can show

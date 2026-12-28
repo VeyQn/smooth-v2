@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use desktop_bar_compose::parts::{Frame, Lens};
 use desktop_bar_compose::play::{Carrier, Held, Touch};
-use desktop_bar_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape, Thumbs};
+use desktop_bar_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use desktop_bar_core::config::{Edge, Island};
 use desktop_bar_core::{rect, Rect};
 use desktop_bar_motion::Motion;
@@ -282,6 +282,8 @@ pub struct Overlay {
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
+    /// Only the backdrop can outlive a replaced popup. No page or hit targets.
+    folding: Option<Glass>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
     /// Only one screenshot can own the pill. Fading clipboard drags are independent.
@@ -376,6 +378,7 @@ impl Overlay {
             cargo: None,
             target: None,
             leaving: vec![],
+            folding: None,
             fading_drags: vec![],
             shot_flight: None,
             held: None,
@@ -577,9 +580,16 @@ impl Overlay {
         Ok(())
     }
 
+    fn clear_fold(&mut self) {
+        if let Some(g) = self.folding.take() {
+            let _ = self.bars.Children().and_then(|c| c.Remove(&g.root));
+        }
+    }
+
     /// Cancel even an in-flight dismissal when Explorer owns Start. Leave
     /// unrelated popovers and drag carriers alone.
     pub fn yield_start(&mut self) {
+        self.clear_fold();
         if let Some(s) = self.pop.take_if(|s| s.what == What::Start) {
             let _ = self.panels.Children().and_then(|c| c.Remove(&s.glass.root));
         }
@@ -606,6 +616,10 @@ impl Overlay {
             || (shown.menu.is_some() && menu.is_none())
             || panel.as_ref().is_some_and(|p| !self.pop.iter().chain(self.sheet.iter()).chain(self.bar.iter().map(|(_, s)| s)).any(|s| s.what == p.what))
             || menu.as_ref().is_some_and(|p| self.menu.as_ref().is_none_or(|s| s.what != p.what));
+        let local_menu = panel.as_ref().is_some_and(|p| panel_owner(&p.what).is_some());
+        if switching || motion.reduced {
+            self.clear_fold();
+        }
         if switching {
             // A quick close and reopen can straddle two refreshes. Remove
             // fading panels before showing a replacement, retaining drags.
@@ -621,7 +635,7 @@ impl Overlay {
         let drag = shown.held_on(self.m.id);
         let stable = drag.is_none() && panel.as_ref().is_some_and(|p| !in_the_middle(&p.what) && !matches!(p.what, What::Windows(_)));
         let owner = request.map(|r| r.0);
-        let closing_shared = panel.is_none() && self.open_row.as_ref().is_some_and(|held| held.row.adjacent.is_some() || held.panel.what == What::Start);
+        let closing_shared = self.open_row.as_ref().is_some_and(|held| held.row.adjacent.is_some() || held.panel.what == What::Start);
         let current = self.open_row.as_mut().zip(panel.as_mut()).filter(|(held, next)| stable && held.matches(st, self.ctx, next, owner));
         let resuming = current.is_some();
         let layout::Row { mut places, expanded, adjacent } = if let Some((held, next)) = current {
@@ -673,12 +687,11 @@ impl Overlay {
                 None
             }
         });
-        // A detached panel must never inherit an expanded island's bounds,
-        // even when a close and reopen arrive in separate refreshes.
-        let detached = matches!(panel.as_ref().map(|p| &p.what), Some(What::Start | What::Clips | What::Agenda));
+        // Keep input anchored to the new layout. A switch on this display
+        // still animates both ends, just like closing and opening separately.
+        let returning = expanded.is_none() && self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_)));
         let start_body = adjacent.filter(|_| panel.as_ref().is_some_and(|p| p.what == What::Start));
         let was_joined = self.surface(Slot::Bar(Island::Apps)).is_some_and(Surface::has_dock_frame);
-        let restore_row = switching && expanded.is_none() && (adjacent.is_none() || start_body.is_some()) && (detached || self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_))));
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().filter(|_| expanded == Some(*i)).map(|p| p.what.clone()).unwrap_or(What::Island(*i));
@@ -687,11 +700,14 @@ impl Overlay {
                     let (_, mut s) = old.remove(k);
                     let held = drag.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
+                    let closes = matches!(what, What::Island(_)) && !matches!(s.what, What::Island(_));
                     // Growing swings a little, going back does not.
-                    let spring = match panel {
-                        _ if held || unseen || restore_row => None,
-                        None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
-                        _ => motion.panel(),
+                    let spring = if held || unseen || switching && returning && !local_menu {
+                        None
+                    } else if returning || closes || panel.is_none() && r.w <= s.rect.w && r.h <= s.rect.h {
+                        motion.retreat()
+                    } else {
+                        motion.panel()
                     };
                     s.update(&cx, &what, *r, dirty, spring)?;
                     if opens || held {
@@ -730,7 +746,9 @@ impl Overlay {
 
         // Keep the dock and Start as independent input pages over one
         // background. Icons, attention badges and More stay live.
-        let joined = if let Some((_, apps)) = self.bar.iter_mut().find(|(i, _)| *i == Island::Apps) { apps.extend_dock(&cx, &self.style, start_body, panel.is_none() && !switching)? } else { false };
+        let dismiss = !unseen && panel.as_ref().map_or(!switching, |p| local_menu && p.what != What::Start);
+        let joined = if let Some((_, apps)) = self.bar.iter_mut().find(|(i, _)| *i == Island::Apps) { apps.extend_dock(&cx, &self.style, start_body, dismiss)? } else { false };
+        let dock_glass = self.bar.iter().find(|(i, _)| *i == Island::Apps && joined).map(|(_, s)| &s.glass);
 
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
@@ -802,12 +820,26 @@ impl Overlay {
             r.h = 1.;
             Shape { rect: r, radius: 0.5 }
         };
-        if closing_shared && !switching && !motion.reduced {
-            if let Some(s) = &self.pop {
+        // A joined Start already has its own retreating frame on the app
+        // strip. For other switches keep a single empty shell behind the row.
+        // The outgoing content must never flash under the incoming page.
+        let replacing = switching && local_menu && self.pop.as_ref().zip(panel.as_ref()).is_some_and(|(s, p)| !shares_glass(&s.what, &p.what));
+        if !unseen && !motion.reduced && (replacing || panel.is_none() && !switching) {
+            if let Some(s) = self.pop.as_ref().filter(|s| panel_owner(&s.what).is_some()) {
                 if was_joined && s.what == What::Start {
                     s.glass.move_to(seam(s.rect), motion.retreat())?;
-                } else if let Some(button) = self.button(None, &s.what, &st.dock.page) {
-                    s.glass.move_to(button_shape(button), motion.retreat())?;
+                } else {
+                    let button = if closing_shared { self.button(None, &s.what, &st.dock.page).map(button_shape) } else { None };
+                    s.glass.fold(button, self.scale, motion)?;
+                    if replacing {
+                        let glass = self.pop.take().unwrap().glass;
+                        self.panels.Children()?.Remove(&glass.root)?;
+                        glass.content.Children()?.RemoveAll()?;
+                        glass.above.Children()?.RemoveAll()?;
+                        glass.pop_out(motion.popover())?;
+                        self.bars.Children()?.InsertAtBottom(&glass.root)?;
+                        self.folding = Some(glass);
+                    }
                 }
             }
         }
@@ -831,6 +863,7 @@ impl Overlay {
                     let r = if resuming && p.what == What::Start { s.rect } else { rect_of(&p, inline) };
                     if p.what == What::Start && joined != was_joined {
                         s.glass.skin(!joined)?;
+                        s.glass.follow_dock(dock_glass)?;
                     }
                     // DWM switcher thumbnails cannot follow a spring.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
@@ -847,10 +880,11 @@ impl Overlay {
                     let time = if p.what == What::Switcher { switcher_open(motion) } else { motion.popover() };
                     if joined && p.what == What::Start {
                         s.glass.skin(false)?;
+                        s.glass.follow_dock(dock_glass)?;
                         s.glass.grow_from(seam(r), motion)?;
                     } else if inline.is_some() || p.what == What::Start && origin.is_some() {
                         s.glass.grow_from(button_shape(origin.unwrap_or(p.from)), motion)?;
-                    } else if matches!(p.what, What::Quick(_)) {
+                    } else if panel_owner(&p.what).is_some() {
                         s.glass.unfold(self.scale, motion)?;
                     } else {
                         s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
@@ -1588,6 +1622,7 @@ impl Overlay {
             return;
         }
         if gone {
+            self.clear_fold();
             self.hide_at = None;
             win::visible(self.show, false);
             // Resume from the edge, including a very quick switch back.
@@ -1617,6 +1652,13 @@ impl Overlay {
         }
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
+        }
+        if let Some(g) = &self.folding {
+            if let Some(end) = g.tick(now).ok().flatten() {
+                soon(Some(end));
+            } else {
+                self.clear_fold();
+            }
         }
         self.leaving.retain_mut(|(s, c)| {
             let t = s.tick(now);
@@ -1735,6 +1777,8 @@ mod tests {
             can_seek: true,
             sources: 1,
         });
+        switch_animation(&gfx, &mut st)?;
+        popup_switch_animation(&gfx, &mut st)?;
         live_panel_geometry(&gfx, &mut st)?;
         st.cfg.general.size = Size::Small;
         st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
@@ -1798,7 +1842,14 @@ mod tests {
                 ui.refresh(&st, motion, &shown, views::topic::VIEW)?;
                 if what.is_some() {
                     if let Some(previous) = prior {
-                        assert!(previous.Parent().is_err());
+                        if let Some(g) = ui.folding.as_ref().filter(|g| g.root == previous) {
+                            assert!(g.leaving());
+                            assert_eq!(previous.Parent()?, ui.bars);
+                            assert_eq!(g.content.Children()?.Count()?, 0);
+                            assert_eq!(g.above.Children()?.Count()?, 0);
+                        } else {
+                            assert!(previous.Parent().is_err());
+                        }
                     }
                     assert!(ui.leaving.is_empty());
                     assert_eq!(ui.panels.Children()?.Count()?, i32::from(ui.pop.is_some()));
@@ -1893,6 +1944,146 @@ mod tests {
             }
         }
         mixed_display_handoff(&gfx, &mut st)
+    }
+
+    // Compare the first, intermediate and destination shapes on each
+    // switch. A final layout check alone misses an instant jump.
+    fn switch_animation(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
+        use Island::*;
+        let old = std::mem::replace(&mut st.cfg.bar.order, vec![Batteries, Status, Pill, Apps, ShowDesktop]);
+        let m = Monitor { id: 9, name: "Motion".into(), x: -1920, y: 0, w: 1920, h: 1080, scale: 1.0, primary: false };
+        st.win11 = true;
+        st.cfg.bar.floating_panels = false;
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            for count in [4, 9, 15] {
+                st.tasks = (0..count).map(|i| desktop_bar_core::tasks::Task { id: format!("sample{i}"), windows: vec![], pinned: true }).collect();
+                let (show, input) = win::pair(0, 0, m.w, m.h)?;
+                let mut ui = Overlay::inside(gfx, st, &m, show, input)?;
+                let motion = Motion::default();
+                let mut shown = Shown::default();
+                ui.refresh(st, motion, &shown, views::topic::ALL)?;
+                let check = |glass: &Glass, grows: bool| {
+                    let now = Instant::now();
+                    let a = glass.shape(now).rect;
+                    let b = glass.shape(now + Duration::from_millis(65)).rect;
+                    let c = glass.target().rect;
+                    assert!(if grows { a.h < b.h && b.h < c.h } else { a.h > b.h && b.h > c.h }, "{edge:?} {count}: {a:?} -> {b:?} -> {c:?}");
+                    let y = |r: Rect| if edge == Edge::Top { r.y } else { r.bottom() };
+                    assert!((y(a) - y(c)).abs() < 1. && (y(b) - y(c)).abs() < 1.);
+                };
+                for what in [What::Home, What::Start, What::Widget(Batteries), What::Start, What::Home, What::Widget(Batteries), What::Home] {
+                    let owner = panel_owner(&what).unwrap();
+                    let prior = shown.panel.as_ref().map(|p| panel_owner(&p.what).unwrap());
+                    let from = ui.button(Some(owner), &what, &st.dock.page).unwrap();
+                    shown.panel = Some(Panel { what, monitor: m.id, from, source: Some(owner) });
+                    ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                    let glass = |i| {
+                        let s = ui.surface(Slot::Bar(i)).unwrap();
+                        if i == Apps {
+                            s.dock_glass().expect("Start must keep its shared backdrop until folded")
+                        } else {
+                            &s.glass
+                        }
+                    };
+                    if let Some(i) = prior {
+                        check(glass(i), false);
+                    }
+                    check(glass(owner), true);
+                    if owner == Apps {
+                        check(&ui.pop.as_ref().unwrap().glass, true);
+                    }
+                    for (_, s) in &ui.bar {
+                        s.glass.move_to(s.glass.target(), None)?;
+                    }
+                    if let Some(s) = &ui.pop {
+                        s.glass.move_to(s.glass.target(), None)?;
+                    }
+                    glass(owner).move_to(glass(owner).target(), None)?;
+                    ui.tick(Instant::now() + Duration::from_secs(2), st);
+                    assert_eq!(ui.surface(Slot::Bar(Apps)).unwrap().dock_glass().is_some(), owner == Apps);
+                }
+                // Reverse a close before the compositor can finish. The same
+                // outline must continue from its current position.
+                let mut frame = None;
+                for what in [What::Start, What::Widget(Batteries), What::Start] {
+                    let owner = panel_owner(&what).unwrap();
+                    let from = ui.button(Some(owner), &what, &st.dock.page).unwrap();
+                    shown.panel = Some(Panel { what, monitor: m.id, from, source: Some(owner) });
+                    ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                    let g = ui.surface(Slot::Bar(Apps)).unwrap().dock_glass().unwrap();
+                    assert_eq!(*frame.get_or_insert_with(|| g.root.clone()), g.root);
+                    assert_eq!(g.target().rect.h > 100., owner == Apps);
+                }
+                ui.yield_start();
+                assert!(frame.unwrap().Parent().is_err());
+                assert!(ui.folding.is_none());
+            }
+        }
+        st.cfg.bar.order = old;
+        Ok(())
+    }
+
+    // An overflowing dock forces ordinary panels to float even when
+    // floating is off. A grouped battery uses an adjacent popup instead.
+    fn popup_switch_animation(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
+        use Island::*;
+        let old = st.cfg.bar.clone();
+        for (win11, floating, count, scale) in [(true, true, 9, 1.25), (false, false, 9, 1.5), (true, false, 80, 1.), (true, false, 4, 1.)] {
+            let grouped = count == 4;
+            st.win11 = win11;
+            st.cfg.bar.floating_panels = floating;
+            st.cfg.bar.order = vec![Batteries, Downloads, Status, Pill, Apps, ShowDesktop];
+            let mut plan = st.cfg.bar.plan("");
+            plan.set_joined(Downloads, grouped);
+            st.cfg.bar.save_plan("", plan);
+            st.tasks = (0..count).map(|i| desktop_bar_core::tasks::Task { id: format!("pin{i}"), windows: vec![], pinned: true }).collect();
+            let m = Monitor { id: 10, name: "Popup".into(), x: 1920, y: 0, w: 1920, h: 1080, scale, primary: false };
+            for (edge, reduced) in [Edge::Top, Edge::Bottom].into_iter().flat_map(|edge| [false, true].map(|reduced| (edge, reduced))) {
+                st.cfg.bar.edge = edge;
+                let mut ui = Overlay::new(gfx, st, &m)?;
+                let motion = Motion { reduced, ..Default::default() };
+                let mut shown = Shown::default();
+                ui.refresh(st, motion, &shown, views::topic::ALL)?;
+                let mut was_popup = false;
+                for what in [What::Home, What::Widget(Batteries), What::Start, What::Widget(Batteries), What::Home, What::Start] {
+                    let owner = panel_owner(&what).unwrap();
+                    let from = ui.button(Some(owner), &what, &st.dock.page).unwrap();
+                    shown.panel = Some(Panel { what: what.clone(), monitor: m.id, from, source: Some(owner) });
+                    ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                    let now = Instant::now();
+                    let mid = now + Duration::from_millis(65);
+                    assert_eq!(ui.folding.is_some(), was_popup && !reduced);
+                    if let Some(g) = &ui.folding {
+                        assert!(g.shape(now).rect.h > g.shape(mid).rect.h && g.shape(mid).rect.h > g.target().rect.h);
+                        assert_eq!(g.content.Children()?.Count()? + g.above.Children()?.Count()?, 0);
+                    }
+                    if owner == Batteries {
+                        assert_eq!(ui.open_row.as_ref().unwrap().row.adjacent.is_some(), grouped);
+                    }
+                    let s = ui.pop.as_ref().unwrap_or_else(|| ui.surface(Slot::Bar(owner)).unwrap());
+                    assert_eq!(s.what, what);
+                    let g = &s.glass;
+                    if reduced {
+                        assert_eq!(g.shape(mid), g.target());
+                    } else {
+                        let (a, b, c) = (g.shape(now).rect, g.shape(mid).rect, g.target().rect);
+                        assert!(a.h < b.h && b.h < c.h, "{what:?} {edge:?} {count} {scale}: {a:?} -> {b:?} -> {c:?}");
+                    }
+                    was_popup = ui.pop.is_some() && ui.dock_join().is_none();
+                    // Advance both sides before checking another complete
+                    // switch. tick services deadlines, not compositor springs.
+                    for s in ui.bar.iter().map(|b| &b.1).chain(ui.pop.iter()) {
+                        s.glass.move_to(s.glass.target(), None)?;
+                    }
+                    ui.tick(now + Duration::from_secs(2), st);
+                    assert!(ui.folding.is_none());
+                    assert_eq!(ui.bars.Children()?.Count()? as usize, ui.bar.len());
+                }
+            }
+        }
+        st.cfg.bar = old;
+        Ok(())
     }
 
     // Exercise the actual glass, logical hit targets and physical cursor

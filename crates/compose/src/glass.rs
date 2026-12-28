@@ -246,6 +246,19 @@ impl Glass {
         self.rim.SetIsVisible(on)
     }
 
+    /// The dock can still be sliding home as another island folds up.
+    /// Translate both the shared outline and the page with the dock on
+    /// the compositor thread, including when the spring reverses.
+    pub fn follow_dock(&self, dock: Option<&Glass>) -> Result<()> {
+        let Some(dock) = dock else {
+            return put(&self.root, h!("Offset.X"), 0.);
+        };
+        let offset = self.gfx.compositor.CreateExpressionAnimationWithExpression(h!("dock.px - center"))?;
+        offset.SetReferenceParameter(h!("dock"), &dock.props)?;
+        offset.SetScalarParameter(h!("center"), dock.target().rect.cx())?;
+        self.root.StartAnimation(h!("Offset.X"), &offset)
+    }
+
     /// Grow the existing strip vertically. Only unequal widths need a
     /// custom silhouette. Its rim is revealed by the same animated clip.
     pub fn joined(&self, style: &GlassStyle, pal: &Palette, dock: Shape, page: Shape, motion: Motion) -> Result<Glass> {
@@ -270,6 +283,7 @@ impl Glass {
             radius = 1.;
         }
         frame.style(style, pal)?;
+        frame.follow_dock(Some(self))?;
         frame.move_to(dock, None)?;
         frame.move_to(Shape { rect: bounds, radius }, motion.panel())?;
         frame.show()?;
@@ -376,6 +390,12 @@ impl Glass {
     pub fn unfold(&self, scale: f32, motion: Motion) -> Result<()> {
         let target = self.target();
         self.grow_from(folded(target, self.anchor().1, scale, motion), motion)
+    }
+    /// Reverse the reveal without moving the edge nearest the bar. Shared
+    /// buttons and Start have a more specific return point.
+    pub fn fold(&self, button: Option<Shape>, scale: f32, motion: Motion) -> Result<()> {
+        let end = button.unwrap_or_else(|| folded(self.target(), self.anchor().1, scale, motion));
+        self.move_to(end, motion.retreat())
     }
     /// A button on shared glass opens a new surface at the original
     /// button bounds while its neighbours make room in the same row.
