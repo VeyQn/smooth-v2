@@ -1,39 +1,30 @@
-//! The pill's main panel: music, timer, things kept, the day.
+//! The pill's main panel: music, timers, Stash and to-dos.
 use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
-use desktop_bar_compose::Align;
-use desktop_bar_core::date::{clock, countdown, minutes};
-use desktop_bar_core::i18n::{capital, long_date, tr, weekday_short};
+use desktop_bar_core::date::countdown;
+use desktop_bar_core::i18n::tr;
 use desktop_bar_core::stash::StashKind;
 use desktop_bar_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const TODO_ROW: f32 = 36.0;
-const HEADER: f32 = 62.0;
+const HEADER: f32 = 46.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash && st.cfg.feeds.clipboard, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash && st.cfg.feeds.clipboard, Tab::Stash), (h.todo, Tab::Todo)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
     let t = tabs(st);
     t.iter().copied().find(|x| *x == st.tab).or(t.first().copied())
 }
-fn weeks(st: &State) -> usize {
-    if !st.month {
-        return 1;
-    }
-    let first = desktop_bar_core::date::Date::new(st.day.y, st.day.m, 1);
-    let start = first.week_start(st.cfg.general.week_starts_monday);
-    ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
-}
 fn list_height(st: &State, t: Tab, max_rows: usize) -> f32 {
     let n = rows(st, t);
     if n == 0 {
-        return if t == Tab::Notes && st.notes_denied { 148.0 } else { 108.0 };
+        return 108.0;
     }
     n.min(max_rows) as f32 * row_height(t) + if t == Tab::Todo { 0.0 } else { 34.0 }
 }
@@ -54,10 +45,6 @@ fn content_height(st: &State, max_rows: usize) -> f32 {
             y += 36.0 + 6.0;
         }
     }
-    if h.calendar {
-        let events = st.day_events(st.day).take(max_rows).count().max(1);
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + 40.0 + 8.0 + events as f32 * 40.0;
-    }
     y
 }
 
@@ -68,16 +55,18 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
-    let mut head = a.cut_top(50.0);
-    a.cut_top(HEADER - 50.0);
-    let set = head.cut_right(36.0);
-    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    let time = st.clock(minutes(st.now));
-    let w = ui.p.measure(&time, 30.0, 600) + 6.0;
-    ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
-    head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
-    ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+    let mut head = a.cut_top(36.0);
+    a.cut_top(HEADER - 36.0);
+    let set = head.cut_right(34.0);
+    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Home)));
+    let playing = st.cfg.home.media && st.track.is_some();
+    let title = if playing { tr("Music").to_owned() } else { greeting(st) };
+    let icon = head.cut_left(34.0).center(34.0, 34.0);
+    let tint = if playing { music_color(st) } else { c.accent };
+    ui.p.fill(icon, 12.0, tint.alpha(0.16));
+    ui.p.icon(if playing { g::HEADPHONES } else { g::HOME }, icon, 17.0, tint);
+    head.cut_left(10.0);
+    ui.text(&title, head, 18.0, 600, c.text);
 
     let total = content_height(st, usize::MAX);
     if total > 0.0 {
@@ -104,7 +93,6 @@ pub fn body(ui: &mut Ui) {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
-                    Tab::Notes => (tr("Notifications"), st.unread()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
@@ -127,20 +115,10 @@ pub fn body(ui: &mut Ui) {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
-                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
-                    let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
-                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
-                }
-                Tab::Notes if !st.notes_ready => ui.empty(list, g::BELL, tr("Notifications"), tr("Connecting…")),
-                Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
             list_rows(ui, on, list);
         }
-    }
-    if h.calendar {
-        calendar(ui, a);
     }
 }
 
@@ -274,14 +252,12 @@ fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
-        Tab::Notes => st.notes.len(),
     }
 }
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => TODO_ROW,
-        Tab::Notes => 62.0,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -346,105 +322,13 @@ fn list_rows(ui: &mut Ui, t: Tab, mut a: Rect) {
                 ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }
-        Tab::Notes => {
-            for n in &st.notes {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
-                r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
-                r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), desktop_bar_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
-            }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
-        }
-    }
-}
-
-fn calendar(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let monday = st.cfg.general.week_starts_monday;
-    let today = st.today();
-    let mut head = a.cut_top(34.0);
-    let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
-    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
-    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
-    if st.day != today {
-        ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
-    }
-    let title = desktop_bar_core::i18n::month_year(st.day);
-    let w = ui.p.measure(&title, 14.0, 600) + 34.0;
-    let mut t = head.cut_left(w);
-    ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
-    ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
-    ui.text(&title, t, 14.0, 600, c.text);
-
-    let first = if st.month { desktop_bar_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
-    let names = a.cut_top(22.0).columns(7, 4.0);
-    for (i, r) in names.into_iter().enumerate() {
-        ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
-    }
-    for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
-            let d = first.add((week * 7 + i) as i64);
-            let on = d == st.day;
-            let q = r.center(36.0, 36.0);
-            if on {
-                ui.p.fill(q, 12.0, c.accent);
-            } else if d == today {
-                ui.p.stroke(q, 12.0, 1.5, c.accent);
-            }
-            let col = if on {
-                c.on_accent
-            } else if st.month && d.m != st.day.m {
-                c.faint
-            } else {
-                c.text
-            };
-            ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            let n = st.day_events(d).take(3).count();
-            for k in 0..n {
-                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
-            }
-            ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
-        }
-    }
-    a.cut_top(8.0);
-    let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
-    a.cut_top(8.0);
-    let list = st.agenda(st.day);
-    if list.is_empty() {
-        ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
-    }
-    for (start, end, title, place, own) in &list {
-        let mut r = a.cut_top(40.0).inset(0.0, 2.0);
-        ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
-        let past = if all_day { st.day < today } else { *end.max(start) < st.now };
-        ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
-        r.cut_left(18.0);
-        let when = if all_day { tr("All day").to_string() } else { clock(minutes(*start), st.h24()) };
-        ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
-        if let Some(k) = own {
-            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
-        }
-        let w = ui.p.measure(title, 13.0, 400).min(r.w);
-        ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
-        if !place.is_empty() && r.w - w > 60.0 {
-            ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desktop_bar_core::store::{OwnEvent, Todo};
+    use desktop_bar_core::store::Todo;
 
     #[test]
     fn home_tabs_require_explicit_access_even_when_selected_previously() {
@@ -456,16 +340,15 @@ mod tests {
         st.cfg.feeds.clipboard = true;
         assert_eq!(tab(&st), Some(Tab::Stash));
         st.cfg.home.notifications = true;
-        st.tab = Tab::Notes;
-        assert_eq!(tab(&st), Some(Tab::Notes));
-        st.cfg.home.notifications = false;
+        st.agenda_tab = AgendaTab::Notes;
+        assert_eq!(tab(&st), Some(Tab::Stash));
         st.cfg.feeds.clipboard = false;
         st.cfg.home.todo = false;
         assert_eq!(tab(&st), None);
     }
 
     #[test]
-    fn every_local_event_and_task_has_room_in_the_scrolled_body() {
+    fn home_scrolls_all_tasks_and_ignores_calendar_and_notification_settings() {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         st.cfg.home.calendar = true;
@@ -473,11 +356,13 @@ mod tests {
         st.tab = Tab::Todo;
         st.month = true;
         for i in 1..=6 {
-            st.own.push(OwnEvent { title: i.to_string(), start: st.day.at(i * 60) });
             st.todos.push(Todo { text: i.to_string(), done: false, day: st.day });
         }
         let ctx = Ctx { w: 800.0, h: 480.0, monitor: 1, apps: 2 };
-        assert_eq!(size(&st, ctx).1, 456.0);
-        assert_eq!(content_height(&st, usize::MAX) - content_height(&st, 4), 2.0 * (40.0 + TODO_ROW));
+        let height = size(&st, ctx).1;
+        st.cfg.home.calendar = false;
+        st.cfg.home.notifications = true;
+        assert_eq!(size(&st, ctx).1, height);
+        assert_eq!(content_height(&st, usize::MAX) - content_height(&st, 4), 2.0 * TODO_ROW);
     }
 }

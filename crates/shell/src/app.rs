@@ -688,7 +688,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.copy_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -800,6 +800,9 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                if self.st.copy_until.is_some_and(|t| t <= now) {
+                    self.st.copy_until = None;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -2390,7 +2393,7 @@ impl App {
         };
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather | What::Quick(_) | What::Agenda => Island::Status,
             What::Start | What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
@@ -2474,7 +2477,7 @@ impl App {
     }
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
-        if matches!(w, What::Home | What::Settings(Page::Alerts | Page::Privacy)) && self.st.cfg.reads_notifications() {
+        if (matches!(w, What::Agenda) && self.st.cfg.home.notifications) || (matches!(w, What::Settings(Page::Alerts | Page::Privacy)) && self.st.cfg.reads_notifications()) {
             self.connect_notes();
         }
         let watch = matches!(w, What::Quick(Quick::Sound));
@@ -2490,9 +2493,11 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Home => {
-                self.st.day = self.st.today();
+            What::Home => self.st.now = util::local_now(),
+            What::Agenda => {
                 self.st.now = util::local_now();
+                self.st.day = self.st.today();
+                self.st.agenda_tab = AgendaTab::Calendar;
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);

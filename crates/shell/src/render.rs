@@ -196,15 +196,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
         }
         "home" => What::Home,
-        "month" => {
-            st.month = true;
-            What::Home
+        "month" | "week" | "agenda" | "notes" | "clock-only" => {
+            st.cfg.home.calendar = name != "clock-only";
+            st.cfg.home.notifications = name != "clock-only";
+            st.month = name != "week";
+            st.agenda_tab = if name == "notes" { AgendaTab::Notes } else { AgendaTab::Calendar };
+            What::Agenda
         }
-        "notes" | "stash" => {
-            st.cfg.home.notifications = true;
+        "stash" => {
             st.cfg.feeds.clipboard = true;
             st.cfg.home.stash = true;
-            st.tab = if name == "notes" { Tab::Notes } else { Tab::Stash };
+            st.tab = Tab::Stash;
             What::Home
         }
         "start-recent" => {
@@ -218,6 +220,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.results = crate::search::results(st, "no");
             st.selected = 0;
             What::Start
+        }
+        "pill-copied" => {
+            st.cfg.feeds.clipboard = true;
+            st.copy_until = Some(Instant::now() + Duration::from_secs(60));
+            What::Island(Island::Pill)
         }
         "code" | "pill-code" => {
             st.cfg.alerts.codes = true;

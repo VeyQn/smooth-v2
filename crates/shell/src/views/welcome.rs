@@ -22,7 +22,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             a.cut_top(12.0);
             ui.text(tr("Welcome"), a.cut_top(36.0), 26.0, 600, c.text);
             a.cut_top(6.0);
-            let h = ui.para(tr("Use the bar to open apps and switch windows. Select the pill in the middle for music, timers and your calendar."), a, 14.0, c.dim);
+            let h = ui.para(tr("Select the music pill for playback and timers. Select the clock for your calendar and notifications."), a, 14.0, c.dim);
             a.cut_top(h + 20.0);
             for (gl, t) in [(g::KEYBOARD, tr("The Windows key opens Start and search")), (g::RESTART, tr("Quit at any time and your taskbar comes back"))] {
                 let mut r = a.cut_top(30.0);

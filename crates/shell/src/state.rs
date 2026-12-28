@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// The date and time button's independent calendar and history.
+    Agenda,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -95,6 +97,11 @@ pub enum Tab {
     #[default]
     Stash,
     Todo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgendaTab {
+    Calendar,
     Notes,
 }
 
@@ -179,6 +186,8 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    AgendaTab(AgendaTab),
+    ShowEvent(Date),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -380,6 +389,7 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub copy_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -399,6 +409,7 @@ pub struct State {
     // The interface itself.
     pub editor: crate::editor::Editor,
     pub tab: Tab,
+    pub agenda_tab: AgendaTab,
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
@@ -484,6 +495,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            copy_until: None,
             tray: vec![],
             weather: None,
             events: vec![],
@@ -500,8 +512,9 @@ impl State {
             timer: None,
             editor: Default::default(),
             tab: Tab::Stash,
+            agenda_tab: AgendaTab::Calendar,
             day: Date::of(now),
-            month: false,
+            month: true,
             drafts: Default::default(),
             field: None,
             results: vec![],
@@ -627,6 +640,15 @@ impl State {
             own
         }
     }
+    // A transient label in the existing island. It never participates in
+    // measuring the row or takes over an interactive preview.
+    pub fn copy_feedback(&self) -> bool {
+        self.copy_until.is_some_and(|t| t > Instant::now())
+            && self.cfg.feeds.clipboard
+            && self.cfg.alerts.copy_feedback
+            && !self.cfg.alerts.do_not_disturb
+            && matches!(self.pill(), Pill::Idle | Pill::Media | Pill::Next(..) | Pill::Agents | Pill::Timer)
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
@@ -676,6 +698,17 @@ impl State {
         t.windows.iter().any(|w| self.attention.contains(w))
             || self.cfg.alerts.agents != Agents::Off && !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
+    /// Notification pop-ups and codes have independent permissions. Neither
+    /// grants access to history in the clock panel.
+    pub fn active_agenda(&self) -> Option<AgendaTab> {
+        match (self.cfg.home.calendar, self.cfg.home.notifications) {
+            (true, true) => Some(self.agenda_tab),
+            (true, false) => Some(AgendaTab::Calendar),
+            (false, true) => Some(AgendaTab::Notes),
+            (false, false) => None,
+        }
+    }
+
     /// The first event starting within the hour, own ones included.
     fn next_event(&self) -> Option<(i64, &str)> {
         if !self.cfg.home.calendar {
@@ -749,6 +782,35 @@ mod tests {
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
+    }
+    #[test]
+    fn text_feedback_expires_and_yields_to_interactive_previews() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        st.copy_until = Some(until);
+        assert!(!st.copy_feedback());
+        st.cfg.feeds.clipboard = true;
+        assert!(st.copy_feedback());
+        st.cfg.alerts.copy_feedback = false;
+        assert!(!st.copy_feedback());
+        st.cfg.alerts.copy_feedback = true;
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(!st.copy_feedback());
+        st.cfg.alerts.do_not_disturb = false;
+        st.volume_until = Some(until);
+        assert!(!st.copy_feedback());
+        st.volume_until = None;
+        st.cfg.alerts.shots = true;
+        st.shot = Some(Shot { id: 42, until, away: false });
+        assert!(!st.copy_feedback());
+        st.shot = None;
+        st.cfg.alerts.codes = true;
+        st.code = Some(Code { digits: "1234".into(), from: String::new(), copied: false, until });
+        assert!(!st.copy_feedback());
+        st.code = None;
+        assert!(st.copy_feedback());
+        st.copy_until = Some(Instant::now());
+        assert!(!st.copy_feedback());
     }
     #[test]
     fn turning_off_clipboard_or_codes_hides_pending_previews() {

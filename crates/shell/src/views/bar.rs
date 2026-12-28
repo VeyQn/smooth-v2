@@ -171,7 +171,7 @@ fn compact(ui: &mut Ui, i: Island) {
             let mut r = a;
             let clock = r.cut_right(78.0);
             ui.center(&st.clock(minutes(st.now)), clock, 13.0, 600, c.text);
-            ui.spot(clock, tr("Home"), 16.0, Act::Toggle(What::Home)).alt = Act::Open(What::Menu(Menu::Bar));
+            ui.spot(clock, tr("Date and time"), 16.0, Act::Toggle(What::Agenda)).alt = Act::Open(What::Menu(Menu::Bar));
             let (mic, camera) = compact_indicators(st, &mut r);
             if let Some(cell) = mic {
                 ui.p.icon(g::MIC, cell, 15.0, c.warn);
@@ -229,6 +229,22 @@ fn draw_item(ui: &mut Ui, i: Island) {
     }
     let a = ui.p.area();
     match i {
+        Island::Pill if st.copy_feedback() => {
+            let label = tr("Text copied");
+            let width = ui.p.measure(label, 13.0, 600).ceil() + 2.0;
+            let fits = width + 46.0 <= a.w;
+            let mut row = a.center(if fits { width + 30.0 } else { 22.0 }, a.h);
+            let badge = row.cut_left(22.0).center(22.0, 22.0);
+            ui.p.circle(badge.cx(), badge.cy(), 11.0, c.good.alpha(0.17));
+            ui.p.icon(g::CHECK, badge, 13.0, c.good);
+            if fits {
+                row.cut_left(8.0);
+                ui.text(label, row, 13.0, 600, c.text);
+            } else if let Some(button) = ui.out.spots.last_mut() {
+                button.tip = Some(label.into());
+            }
+            return;
+        }
         Island::Downloads => return super::downloads::circle(ui, a),
         Island::Bin => return super::bin::circle(ui, a),
         Island::ShowDesktop => return ui.p.icon(g::SCREEN, a, 18.0, c.text),
@@ -288,6 +304,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Next(start, title) => (title, Act::ShowEvent(Date::of(start))),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
@@ -483,7 +500,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             });
             let now = desktop_bar_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+            chunk(f, tr("Date and time"), now, Act::Toggle(What::Agenda), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);

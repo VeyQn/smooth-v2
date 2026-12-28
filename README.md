@@ -1,6 +1,6 @@
 # Desktop Bar
 
-A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts with a centered bar without a drop shadow. You can customize its layout independently. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, to-dos and your calendar.
+A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts with a centered bar without a drop shadow. You can customize its layout independently. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, Stash and to-dos. Click the date and time for the calendar and notification history.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/bar-light.png">
@@ -53,7 +53,9 @@ Click the bin for recent items, restore an item or open the full Windows Recycle
 
 ### Quick settings and notifications
 
-Start and Clipboard always open below a top bar or above a bottom bar. Start follows its button. **Win+V** opens Clipboard next to the music island, or at the center of the display edge if that island is hidden. Both leave the row in place.
+Start, Clipboard and the clock panel open below a top bar or above a bottom bar and leave the row in place. Start follows its button. **Win+V** opens Clipboard next to the music island, or at the center of the display edge if that island is hidden.
+
+Click the date and time for the current month. Select the month heading to switch to a single week. Select a day to view or add local events. Switch between **Calendar** and **Notifications** without changing your Stash or to-do selection on the music side.
 
 On Windows 10 all panels open separately. On Windows 11, **Floating panels** keeps the row still for other panels too. With that option off, a panel can expand in the row when there is room. When apps overflow or the panel would hide a button, it opens separately. Floating Quick settings unfolds from the top or bottom edge. Sound, Wi-Fi and other subpages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
 
@@ -111,6 +113,8 @@ Desktop Bar needs no account and has no analytics. It reads Windows information 
 
 Clipboard history starts off. Turn on **Remember what I copy** during setup or under **Settings → Clipboard** to start a searchable history of new copies. This also enables **Stash** in Home and **Screenshots** in the center pill. You can adjust these independently, including how long the preview stays visible. Disabling the preview still lets history keep copied images.
 
+When history accepts a text copy, the pill briefly shows a check and **Text copied** without displaying the contents. A narrow pill shows just the check. Games, Do Not Disturb, focus sessions and higher-priority previews suppress this feedback. Turn it off under **Settings → Clipboard → Text copy confirmation**.
+
 1. Take a screenshot with **Win+Shift+S** or **Print Screen** and let Windows copy it to the clipboard.
 2. Drag the thumbnail from the pill into an app that accepts files. Open the preview to copy, draw on, pin or delete the image.
 3. Press **Win+V** to find an earlier copy. **Enter** pastes it, **Ctrl+Enter** copies it, **Ctrl+P** pins or unpins it, and **Delete** removes it. Turn off **Win+V** in Clipboard settings to leave the shortcut to Windows.
@@ -137,7 +141,7 @@ These features start **off**. Open **Settings → Privacy** for the main switche
 
 | Setting | What it accesses |
 | --- | --- |
-| Notifications | Separate switches let Home display Windows notifications, show new ones in the pill, or find login codes locally. Each needs notification access. The Home switch enables Win+N when the Windows key integration is active. |
+| Notifications | Separate switches display Windows history at the clock, show new alerts in the pill, or find login codes locally. Each needs notification access. History enables Win+N when Windows key integration is active. |
 | Screen time | Adds a bar widget and saves daily foreground time by app on this PC. |
 | Start and search | Separate switches show recent files from Windows and search the local Windows index. |
 | AI limits | Reads selected local sources such as Codex session files, T3 Code caches, the Claude app or a JSON file. |

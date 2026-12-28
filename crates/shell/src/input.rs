@@ -1183,14 +1183,12 @@ impl App {
                 if !self.st.cfg.home.notifications {
                     return;
                 }
-                if self.panel() == Some(&What::Home) && self.st.tab != Tab::Notes {
-                    self.set_field(None);
-                    self.st.tab = Tab::Notes;
-                    self.open(What::Home, Some(self.here()), None);
+                if self.panel() == Some(&What::Agenda) && self.st.active_agenda() != Some(AgendaTab::Notes) {
+                    self.open(What::Agenda, Some(self.here()), None);
                 } else {
-                    self.st.tab = Tab::Notes;
-                    toggle(self, What::Home, false);
+                    toggle(self, What::Agenda, false);
                 }
+                self.st.agenda_tab = AgendaTab::Notes;
             }
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);
@@ -1431,7 +1429,7 @@ impl App {
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
                 if stash && on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
-                    (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
+                    self.st.tab = Tab::Stash;
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
                         self.open_soft(What::Home, m, r);
                     }

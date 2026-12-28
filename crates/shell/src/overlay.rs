@@ -64,7 +64,7 @@ impl Panel {
     }
     /// Request an inline panel. The layout can still decline if the row is full.
     fn expansion(&self, st: &State) -> Option<Island> {
-        // A clock can open Home, or a tray button can open Quick settings.
+        // A tray button can open Quick settings.
         // Expanding the default owner would move the menu away from that button.
         let owner = grows_from(st, self.monitor, &self.what)?;
         match (&self.what, self.source) {
@@ -572,7 +572,7 @@ impl Overlay {
         // A dismissal changes the island's content before its glass has
         // shrunk. Finish that retreat before placing Start or Clipboard,
         // even if the close and reopen arrived in separate refreshes.
-        let detached = matches!(panel.as_ref().map(|p| &p.what), Some(What::Start | What::Clips));
+        let detached = matches!(panel.as_ref().map(|p| &p.what), Some(What::Start | What::Clips | What::Agenda));
         let restore_row = switching && expanded.is_none() && (detached || self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_))));
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
@@ -638,6 +638,10 @@ impl Overlay {
                 if let Some(button) = self.button(None, &What::Start, &st.dock.page) {
                     p.from = button;
                 }
+            } else if p.what == What::Agenda {
+                // Quick settings can replace the clock while open. Resolve the
+                // clock after restoring the row, even for keyboard shortcuts.
+                p.from = self.button(None, &What::Agenda, &st.dock.page).unwrap_or_else(|| rect(self.ctx.w / 2.0, if bottom { self.ctx.h } else { 0.0 }, 0.0, 0.0));
             } else if p.what == What::Clips {
                 // Win+V can interrupt an expanded Home or an overflowing row.
                 // Anchor to the restored pill, never the old panel's bounds.
@@ -665,7 +669,7 @@ impl Overlay {
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 // The owner may be hidden on this display. Its panel floats
                 // on the configured edge even with Floating panels off.
-                What::Start | What::Clips => layout::popover(st, cx.ctx, p.from, s),
+                What::Start | What::Clips | What::Agenda => layout::popover(st, cx.ctx, p.from, s),
                 w if panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
@@ -1517,6 +1521,8 @@ mod tests {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
         let mut st = State::new(Default::default(), look);
         st.cfg.home.media = true;
+        st.cfg.home.calendar = true;
+        st.cfg.home.notifications = true;
         st.track = Some(desktop_bar_platform::media::Track {
             app: "Player".into(),
             title: "Track".into(),
@@ -1548,8 +1554,31 @@ mod tests {
             ui.refresh(&st, motion, &shown, views::topic::ALL)?;
             let music = ui.island(Island::Pill).unwrap();
             let start = ui.button(Some(Island::Apps), &What::Start, &st.dock.page).unwrap();
+            let clock = ui.button(Some(Island::Status), &What::Agenda, &st.dock.page).unwrap();
+            assert!(ui.button(Some(Island::Pill), &What::Home, &st.dock.page).is_some());
+            // Text feedback temporarily replaces the painted title, never the
+            // player target or its neighbours, including a compact music pill.
+            st.copy_until = Some(Instant::now() + Duration::from_secs(2));
+            ui.refresh(&st, motion, &shown, views::topic::PILL)?;
+            assert!(st.copy_feedback());
+            assert_eq!(ui.island(Island::Pill), Some(music));
+            assert_eq!(ui.button(Some(Island::Status), &What::Agenda, &st.dock.page), Some(clock));
+            assert!(ui.button(Some(Island::Pill), &What::Home, &st.dock.page).is_some());
+            st.copy_until = None;
+            ui.refresh(&st, motion, &shown, views::topic::PILL)?;
             // No delay or tick between clicks. Include a close followed immediately by Start.
-            for what in [Some(What::Home), Some(What::Start), Some(What::Quick(Quick::Main)), Some(What::Home), Some(What::Clips), None, Some(What::Start), Some(What::Clips)] {
+            for what in [
+                Some(What::Home),
+                Some(What::Agenda),
+                Some(What::Start),
+                Some(What::Quick(Quick::Main)),
+                Some(What::Agenda),
+                Some(What::Home),
+                Some(What::Clips),
+                None,
+                Some(What::Start),
+                Some(What::Clips),
+            ] {
                 let prior = ui.pop.as_ref().map(|s| s.glass.root.clone());
                 // A stale trigger must not move the clipboard away from the restored pill.
                 shown.panel = what.clone().map(|what| Panel { what, monitor: m.id, from: start, source: None });
@@ -1561,7 +1590,7 @@ mod tests {
                     assert!(ui.leaving.is_empty());
                     assert_eq!(ui.panels.Children()?.Count()?, i32::from(ui.pop.is_some()));
                 }
-                if matches!(what, Some(What::Start | What::Clips)) {
+                if matches!(what, Some(What::Start | What::Clips | What::Agenda)) {
                     let popup = ui.pop.as_ref().unwrap();
                     assert_eq!(Some(&popup.what), what.as_ref());
                     assert_eq!(ui.island(Island::Pill), Some(music));
@@ -1572,7 +1601,11 @@ mod tests {
                             Edge::Bottom => popup.rect.bottom() <= island.rect.y - 9.9,
                         });
                     }
-                    let anchor = if what == Some(What::Start) { start } else { music };
+                    let anchor = match what {
+                        Some(What::Start) => start,
+                        Some(What::Agenda) => clock,
+                        _ => music,
+                    };
                     let expected = layout::popover(&st, ui.ctx, anchor, views::size(&st, &gfx.shared, ui.ctx, &popup.what));
                     assert_eq!(popup.rect, expected);
                     assert!(matches!(ui.hit(&st, popup.rect.cx(), popup.rect.cy()), Some((Slot::Pop, _))));
@@ -1624,6 +1657,7 @@ mod tests {
         let panels = [
             What::Start,
             What::Home,
+            What::Agenda,
             What::Quick(Quick::Main),
             What::Clips,
             What::Widget(Island::Bin),

@@ -49,7 +49,9 @@ visual tree and detaches its predecessor during the same refresh. Fading panels 
 removed when the next menu opens. Track changes can still cross-fade within the music section.
 
 Clipboard has no inline owner. Win+V follows the restored pill on the chosen display, falling back to the
-middle of that display's configured edge. Clipboard and Start both use the space remaining outside the row.
+middle of that display's configured edge. Clipboard, Start and the clock panel use the space remaining outside the row.
+After restoring the row, locate the date and time button for Calendar and Notifications, including when switching
+from expanded Quick settings. The music pill opens Home and retains its independent Stash or to-do selection.
 Finish a pending inline collapse before placing either popover, even if the dismissal has already changed the
 island's content and only its animated bounds still differ.
 Windows 11 honors the floating panel preference for other panels. Compute the closed row first and
@@ -119,7 +121,7 @@ current foreground window or its owner immediately. It waits 90 ms before drawin
 that interval still activates the selected window if it exists. A pointer already over the picker has to move before
 it can change the selection.
 
-Win+V requires both clipboard history and the shortcut setting. Win+N requires Home notifications and Windows key integration.
+Win+V requires both clipboard history and the shortcut setting. Win+N requires notification history and Windows key integration.
 Win+Shift+S and Print Screen keep their Windows behavior. The Screenshot action closes the panel and invokes
 `ms-screenclip:` after a short delay. The shell holds the current bar visibility until the native capture windows close and focus settles.
 For a top bar, UI Automation requests a move only from a compact native toolbar that reports it can move.
@@ -269,7 +271,10 @@ covers both `stash.dat` and pinned image bytes. The WIC encoder writes directly 
 can export a plaintext PNG on demand. Export cleanup runs after 15 minutes, when an entry is forgotten and on exit.
 Removal is best effort because a receiving application can still hold the file open.
 
-Notifications in Home, notifications in the pill and login code suggestions each require access to the Windows notification
+Text copy confirmation reuses the filtered clipboard event and the existing pill expiry timer. The display state
+holds only a deadline. Painting the confirmation leaves the dimensions of the pill and its neighbours unchanged.
+
+Notifications at the clock, notifications in the pill and login code suggestions each require access to the Windows notification
 list. The listener runs while any of these options is on. Desktop Bar keeps notifications in memory. Code detection is local
 and temporary, and the clipboard history path rejects active code suggestions. Screen time uses the presence of the
 Screen time widget in the configured bar order as its switch and records daily time by foreground app. The optional recent
@@ -277,7 +282,7 @@ files list comes from Windows when Start opens and is discarded when Start close
 
 The UI thread requests consent. The worker obtains its own apartment-local WinRT notification listener. Failure to use a service and a denied permission are distinct states. The shell ignores events from an earlier listener and waits for a successful snapshot, including an empty one, before suppressing Windows banners.
 
-The optional bar-only mode requires Home notifications, pill alerts and a layout with a pill. It modifies only ShowBanner in existing eligible sender keys under HKCU Windows notification settings. The original DWORD or absence is recorded there before changing the value. Disabling the option, a listener failure, a missed heartbeat, exit, crash recovery, the next normal launch and uninstall restore marked preferences. A later user change to an enabled banner wins. The master notification switch, focus mode, sound and history are untouched. Newly registered senders may show their first banner before the next scan. Windows can change how it interprets per-app settings.
+The optional bar-only mode requires notification history, pill alerts and a layout with a pill. It modifies only ShowBanner in existing eligible sender keys under HKCU Windows notification settings. The original DWORD or absence is recorded there before changing the value. Disabling the option, a listener failure, a missed heartbeat, exit, crash recovery, the next normal launch and uninstall restore marked preferences. A later user change to an enabled banner wins. The master notification switch, focus mode, sound and history are untouched. Newly registered senders may show their first banner before the next scan. Windows can change how it interprets per-app settings.
 
 ## Layout and the app list
 

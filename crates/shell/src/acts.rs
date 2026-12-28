@@ -197,6 +197,18 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::AgendaTab(t) => {
+                self.set_field(None);
+                self.st.agenda_tab = t;
+                self.dirty |= topic::VIEW;
+            }
+            Act::ShowEvent(day) => {
+                if self.st.cfg.home.calendar {
+                    self.open(What::Agenda, Some(at.monitor), None);
+                    self.st.agenda_tab = AgendaTab::Calendar;
+                    self.st.day = day;
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -254,9 +266,8 @@ impl App {
             }
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::NotesOpen => {
-                self.set_field(None);
-                self.st.tab = Tab::Notes;
-                self.open(What::Home, Some(at.monitor), None);
+                self.open(What::Agenda, Some(at.monitor), None);
+                self.st.agenda_tab = AgendaTab::Notes;
             }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
@@ -609,7 +620,12 @@ impl App {
                     (_, m) => {
                         self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
                         self.events_changed();
-                        if f == Field::Todo {
+                        if self.st.cfg.home.calendar {
+                            // A timed to-do becomes a calendar event. Show where it landed.
+                            if f == Field::Todo {
+                                self.open(What::Agenda, Some(self.st.monitor), None);
+                            }
+                            self.st.agenda_tab = AgendaTab::Calendar;
                             self.st.day = day;
                         }
                     }

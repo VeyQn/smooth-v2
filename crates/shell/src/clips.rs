@@ -87,6 +87,7 @@ impl App {
     /// Release pending actions and cached pictures when the user disables history.
     /// The saved list is managed separately so toggling this setting never deletes it.
     pub fn forget_clips(&mut self) {
+        self.st.copy_until = None;
         self.cancel(Tick::Paste);
         self.pasting = None;
         self.sketch = None;
@@ -99,10 +100,28 @@ impl App {
         self.st.wanted.borrow_mut().retain(|k| !preview(k));
     }
 
+    // Reuse the existing, filtered notification. Never create a Windows
+    // notification, store the text again or take focus to acknowledge a copy.
+    fn confirm_text(&mut self) {
+        if self.game || self.quiet() || !self.st.cfg.alerts.copy_feedback {
+            return;
+        }
+        self.st.copy_until = Some(Instant::now() + Duration::from_millis(1400));
+        if self.st.copy_feedback() {
+            crate::uia::announce(self, tr("Text copied"));
+            self.dirty |= topic::PILL;
+        } else {
+            self.st.copy_until = None;
+        }
+    }
+
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
         if !self.st.cfg.feeds.clipboard || !remember(&c.kind, self.st.code.as_ref()) {
             return;
+        }
+        if matches!(c.kind, StashKind::Text(_)) {
+            self.confirm_text();
         }
         if let (StashKind::Image(path), Some(bytes)) = (&c.kind, c.png) {
             private_store::remember(path, bytes);
@@ -289,9 +308,14 @@ impl App {
     pub fn copy_item(&mut self, id: u64) {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
         if self.put(&k) {
+            let text = matches!(k, StashKind::Text(_));
             self.keep(k);
             self.close(true);
-            self.say(tr("Copied"), "");
+            if text {
+                self.confirm_text();
+            } else {
+                self.say(tr("Copied"), "");
+            }
         }
     }
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.

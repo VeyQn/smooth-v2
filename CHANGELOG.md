@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.14
+
+Modified on 2026-12-28 from version 0.10.13.
+
+- Click the date and time to open the month calendar with local events and an optional Notifications tab. Win+N opens notification history directly when enabled.
+- The music island keeps playback, timers, Stash and to-dos. Changing tabs at the clock leaves your Home tab alone.
+- With clipboard history enabled, copying eligible text briefly shows a check and “Text copied” in the island. Compact layouts use a check. Turn this off under Settings → Clipboard → Text copy confirmation.
+
 ## 0.10.13
 
 Modified on 2026-12-28 from version 0.10.12.

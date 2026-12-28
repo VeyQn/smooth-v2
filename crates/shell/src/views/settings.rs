@@ -220,7 +220,7 @@ fn island_toggle(l: &mut List, i: Island) {
 
 fn notifications(l: &mut List) {
     let cfg = &l.ui.st.cfg;
-    l.toggle(tr("Notifications"), tr("Read Windows notifications in the home panel"), cfg.home.notifications, |c| c.home.notifications ^= true);
+    l.toggle(tr("Notifications"), tr("Show Windows notification history when you select the clock"), cfg.home.notifications, |c| c.home.notifications ^= true);
 }
 
 fn notification_access(l: &mut List) {
@@ -251,6 +251,7 @@ fn clipboard(l: &mut List) {
     l.section(tr("Clipboard"));
     l.toggle(tr("Remember what I copy"), tr("Save copies and screenshots on this PC"), cfg.feeds.clipboard, toggle_clipboard);
     if cfg.feeds.clipboard {
+        l.toggle(tr("Text copy confirmation"), "", cfg.alerts.copy_feedback, |c| c.alerts.copy_feedback ^= true);
         screenshots(l);
         if cfg.alerts.shots {
             alert_duration(l);
@@ -424,8 +425,9 @@ fn rows(l: &mut List, p: Page) {
                 l.button(tr("Stash"), tr("Needs “Remember what I copy”, under Privacy"), tr("Privacy"), Act::Open(What::Settings(Page::Privacy)));
             }
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
-            notifications(l);
+            l.section(tr("Date and time"));
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            notifications(l);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -457,7 +459,7 @@ fn rows(l: &mut List, p: Page) {
                 l.button(tr("Notification history"), &shortcut, tr("Open"), Act::NotesOpen);
             }
             if cfg.alerts.in_pill {
-                l.toggle(tr("Do not disturb"), if cfg.home.notifications { tr("New ones wait quietly in the home panel") } else { "" }, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+                l.toggle(tr("Do not disturb"), if cfg.home.notifications { tr("New alerts stay in notification history") } else { "" }, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             }
             if cfg.alerts.in_pill || (cfg.feeds.clipboard && cfg.alerts.shots) {
                 alert_duration(l);

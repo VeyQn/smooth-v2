@@ -275,6 +275,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Brief, content-free feedback for text accepted by clipboard history.
+    pub copy_feedback: bool,
     pub muted: Vec<String>,
 }
 
@@ -388,7 +390,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: false, bar_only: false, badges: true, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: false, bar_only: false, badges: true, codes: false, seconds: 6, agents: Agents::Off, shots: false, copy_feedback: true, muted: vec![] }
     }
 }
 impl Default for Games {
