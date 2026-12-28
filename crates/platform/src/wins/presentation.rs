@@ -15,6 +15,16 @@ pub(super) fn covers(r: RECT, screen: RECT) -> bool {
     r.left <= screen.left.saturating_add(1) && r.top <= screen.top.saturating_add(1) && r.right >= screen.right.saturating_sub(1) && r.bottom >= screen.bottom.saturating_sub(1)
 }
 
+fn same_bounds(r: RECT, target: RECT) -> bool {
+    r.left.abs_diff(target.left) <= 1 && r.right.abs_diff(target.right) <= 1 && r.top.abs_diff(target.top) <= 1 && r.bottom.abs_diff(target.bottom) <= 1
+}
+
+fn shifted_by_rounding(raw: RECT, screen: RECT, strip: i32) -> bool {
+    let dy = i64::from(raw.top) - i64::from(screen.top);
+    let strip = i64::from(strip);
+    strip.abs() >= 2 && (dy.abs_diff(strip) == 1 || dy.abs_diff(2 * strip) == 1)
+}
+
 fn bounds(monitor: isize) -> Option<RECT> {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut info).as_bool() }.then_some(info.rcMonitor)
@@ -75,25 +85,49 @@ impl Frame {
                     return Some((Coverage::Displaced, strip));
                 }
             }
+            // At fractional DPI Windows may round the origin differently
+            // from our strip. No tolerance for dimensions, borders, clients,
+            // horizontal position or identity. Recheck before any movement.
+            if let Some(strip) = strips.into_iter().find(|&s| shifted_by_rounding(self.raw, screen, s)) {
+                let observed = self.raw.top.checked_sub(screen.top)?;
+                if strip_displacement(style, self.zoomed && !popup, self.raw, screen, local, observed) && game() {
+                    return Some((Coverage::Displaced, strip));
+                }
+                return None;
+            }
         }
         // Some games keep window decorations in their style while rendering
         // over the entire client. Others fit the work area they saw at startup.
         // Yield the work area to those games without stretching their window.
         let fits = strips.into_iter().filter(|s| *s != 0).any(|s| {
             let area = RECT { top: screen.top + s.max(0), bottom: screen.bottom + s.min(0), ..screen };
-            self.raw == area && self.client == area && !self.style.contains(WS_CAPTION)
+            same_bounds(self.raw, area) && same_bounds(self.client, area) && !self.style.contains(WS_CAPTION)
         });
         (ordinary && (covers(self.client, screen) || fits) && game()).then_some((Coverage::Full, 0))
     }
 
     // Reinstating an AppBar moves some borderless games, including ones
     // behind the active window. Ignore ordinary maximized and snapped apps.
-    fn background_client(&self, name: &str, screen: RECT, strips: [i32; 2]) -> bool {
-        self.raw == self.client
-            && (self.style & (WS_CHILD | WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)).0 == 0
-            && (self.ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE)).0 == 0
-            && !excluded_surface(name)
-            && (self.raw == screen || matches!(self.coverage(name, screen, strips, || false), Some((Coverage::Displaced, _))))
+    fn background_client(&self, name: &str, screen: RECT, strips: [i32; 2], confirmed: bool, game: impl FnOnce() -> bool) -> bool {
+        if !same_bounds(self.raw, self.client)
+            || (self.ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE)).0 != 0
+            || self.style.contains(WS_CHILD)
+            || excluded_surface(name)
+        {
+            return false;
+        }
+        let bare = (self.style & (WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)).0 == 0;
+        // An unrelated oversized background popup is not sufficient evidence.
+        // A previously observed presentation may genuinely span two outputs.
+        if bare && (same_bounds(self.raw, screen) || confirmed && covers(self.raw, screen) && covers(self.client, screen)) {
+            return true;
+        }
+        if bare && matches!(self.coverage(name, screen, strips, || false), Some((Coverage::Displaced, _))) {
+            return true;
+        }
+        // Decorated games, work-area-sized clients and rounded displacements
+        // require independent game evidence, even when the HWND is unchanged.
+        game() && self.coverage(name, screen, strips, || true).is_some()
     }
 
     fn transient(&self, owned: bool) -> bool {
@@ -107,18 +141,25 @@ pub(super) fn classify(h: isize, monitor: isize, strip: i32) -> Option<Coverage>
     Frame::read(w, screen)?.coverage(&class(w), screen, [strip, 0], || false).map(|p| p.0)
 }
 
+pub(super) fn still_displaced(h: isize, monitor: isize, strip: i32, games: &[String]) -> bool {
+    let Some(screen) = bounds(monitor) else { return false };
+    let w = hwnd(h);
+    let Some(frame) = Frame::read(w, screen) else { return false };
+    !moving_or_sizing(w) && frame.coverage(&class(w), screen, [strip, 0], || known_game(h, None, games)) == Some((Coverage::Displaced, strip))
+}
+
 /// A borderless client that already spans the entire screen despite an
 /// existing work area doesn't need a work-area change when it takes focus.
 pub fn spans_display(h: isize, monitor: isize) -> bool {
     let Some(screen) = bounds(monitor) else { return false };
-    Frame::read_if(hwnd(h), screen, |raw| raw == screen).is_some_and(|f| f.client == screen)
+    Frame::read_if(hwnd(h), screen, |raw| covers(raw, screen)).is_some_and(|f| covers(f.client, screen))
 }
 
 impl Lister {
     /// Check the last presentation first: a switch can arrive before the
     /// next z-order snapshot. Revalidate the live window even on a cache hit.
     /// This controls only the work area, never visibility, focus or movement.
-    pub fn background_fullscreen(&self, front: isize, m: &crate::util::Monitor, previous: Option<isize>, strips: [i32; 2]) -> Option<isize> {
+    pub fn background_fullscreen(&self, front: isize, m: &crate::util::Monitor, previous: Option<isize>, strips: [i32; 2], game: impl Fn(isize) -> bool) -> Option<isize> {
         let screen = bounds(m.id)?;
         let stack = self.stack.borrow();
         let mut candidates = previous.into_iter().chain(stack.iter().map(|&(h, _)| h).filter(|&h| Some(h) != previous));
@@ -128,9 +169,16 @@ impl Lister {
             }
             let w = hwnd(h);
             // Avoid DWM and client-area queries for unrelated windows.
-            let same_size = |r: RECT| r.left == screen.left && r.right == screen.right && r.bottom - r.top == screen.bottom - screen.top;
-            let Some(frame) = Frame::read_if(w, screen, same_size) else { return false };
-            root_owner(h) == h && taskbar_class(w).is_some_and(|name| frame.background_client(&name, screen, strips))
+            let confirmed = Some(h) == previous;
+            let candidate = |r: RECT| {
+                (confirmed && covers(r, screen))
+                    || (r.left.abs_diff(screen.left) <= 1
+                        && r.right.abs_diff(screen.right) <= 1
+                        && ((i64::from(r.bottom) - i64::from(r.top)).abs_diff(i64::from(screen.bottom) - i64::from(screen.top)) <= 2
+                            || strips.into_iter().filter_map(|s| strip_area(screen, s)).any(|a| same_bounds(r, a))))
+            };
+            let Some(frame) = Frame::read_if(w, screen, candidate) else { return false };
+            root_owner(h) == h && taskbar_class(w).is_some_and(|name| frame.background_client(&name, screen, strips, confirmed, || game(h)))
         })
     }
 
@@ -190,16 +238,67 @@ mod tests {
         let class = "LaunchUnrealUWindowsClient";
         let screen = PRIMARY;
         let frame = Frame { style: WINDOW_STYLE(0x94000000), ..popup(screen) };
-        assert!(frame.background_client(class, screen, [58, 0]));
-        assert!(!frame.background_client(class, LEFT, [58, 0]));
-        assert!(popup(shifted(screen, 58)).background_client(class, screen, [58, 0]));
-        assert!(popup(shifted(screen, -87)).background_client(class, screen, [58, -87]));
-        assert!(!popup(shifted(screen, 26)).background_client(class, screen, [58, 0]));
+        assert!(frame.background_client(class, screen, [58, 0], false, || false));
+        assert!(!frame.background_client(class, LEFT, [58, 0], false, || false));
+        assert!(popup(shifted(screen, 58)).background_client(class, screen, [58, 0], false, || false));
+        assert!(popup(shifted(screen, -87)).background_client(class, screen, [58, -87], false, || false));
+        assert!(!popup(shifted(screen, 26)).background_client(class, screen, [58, 0], false, || false));
+    }
+
+    #[test]
+    fn a_one_pixel_round_trip_stays_protected_through_alt_tab() {
+        for screen in [PRIMARY, LEFT, RECT { left: 1920, top: -216, right: 4480, bottom: 1224 }] {
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    let frame = popup(RECT { left: screen.left + x, right: screen.right + x, top: screen.top + y, bottom: screen.bottom + y });
+                    assert_eq!(frame.coverage("Game", screen, [58, 0], || false), Some((Coverage::Full, 0)));
+                    assert!(frame.background_client("Game", screen, [58, 0], true, || false));
+                    assert!(frame.background_client("Game", screen, [58, 0], false, || false));
+                }
+            }
+            assert!(!popup(shifted(screen, 2)).background_client("Window", screen, [58, 0], true, || false));
+        }
+        for display in [PRIMARY, LEFT] {
+            assert!(popup(BOTH).background_client("Game", display, [58, 0], true, || false));
+            assert!(!popup(BOTH).background_client("App", display, [58, 0], false, || false));
+        }
+    }
+
+    #[test]
+    fn rounded_offsets_require_a_known_game_and_an_exact_borderless_client() {
+        for screen in [PRIMARY, LEFT] {
+            for strip in [-116, -73, -58, -30, 30, 58, 73, 116] {
+                for multiple in 1..=2 {
+                    for error in [-1, 1] {
+                        let shifted = shifted(screen, strip * multiple + error);
+                        let frame = popup(shifted);
+                        let strips = [0, strip];
+                        assert_eq!(frame.coverage("Game", screen, strips, || true), Some((Coverage::Displaced, strip)));
+                        assert!(frame.background_client("Game", screen, strips, true, || true));
+                        assert_eq!(frame.coverage("App", screen, strips, || false), None);
+                        assert_eq!(popup(RECT { bottom: shifted.bottom - 1, ..shifted }).coverage("Game", screen, strips, || true), None);
+                        assert_eq!(popup(RECT { right: shifted.right + 1, ..shifted }).coverage("Game", screen, strips, || true), None);
+                        assert_eq!(Frame { style: WS_CAPTION, ..popup(shifted) }.coverage("Game", screen, strips, || true), None);
+                        assert_eq!(Frame { ex: WS_EX_TOOLWINDOW, ..popup(shifted) }.coverage("Game", screen, strips, || true), None);
+                        assert_eq!(Frame { client: RECT { top: shifted.top + 1, ..shifted }, ..popup(shifted) }.coverage("Game", screen, strips, || true), None);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_windowed_desktop_is_not_protected_just_because_it_used_to_be_fullscreen() {
+        let current = popup(RECT { top: 58, ..PRIMARY });
+        assert!(current.background_client("Game", PRIMARY, [58, 0], true, || true));
+        assert!(!current.background_client("App", PRIMARY, [58, 0], true, || false));
+        let restored = popup(RECT { left: 145, top: 100, right: 1024, bottom: 768 });
+        assert!(!restored.background_client("Game", PRIMARY, [58, 0], true, || true));
     }
 
     #[test]
     fn desktop_windows_and_floating_layers_do_not_hold_the_work_area() {
-        let protects = |f: Frame| f.background_client("Window", PRIMARY, [58, 0]);
+        let protects = |f: Frame| f.background_client("Window", PRIMARY, [58, 0], false, || false);
         for ex in [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_LAYERED, WS_EX_TRANSPARENT] {
             assert!(!protects(Frame { ex, ..popup(PRIMARY) }));
         }
@@ -207,7 +306,7 @@ mod tests {
         assert!(!protects(Frame { client: RECT { top: 30, ..PRIMARY }, ..popup(PRIMARY) }));
         assert!(!protects(popup(RECT { top: 58, ..PRIMARY })));
         assert!(!protects(popup(BOTH)));
-        assert!(!popup(PRIMARY).background_client("Progman", PRIMARY, [58, 0]));
+        assert!(!popup(PRIMARY).background_client("Progman", PRIMARY, [58, 0], true, || true));
     }
 
     #[test]

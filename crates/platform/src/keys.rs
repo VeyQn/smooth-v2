@@ -42,20 +42,54 @@ pub enum Key {
 const NATIVE: u8 = 0;
 const SHORTCUTS: u8 = 1;
 const WIN_ONLY: u8 = 2;
+const NATIVE_GAME: u8 = 3;
 static WIN_MODE: AtomicU8 = AtomicU8::new(NATIVE);
 static ORDER_WIN_UP: AtomicBool = AtomicBool::new(false);
+static GAME_DESKTOPS: std::sync::RwLock<Vec<isize>> = std::sync::RwLock::new(Vec::new());
 
-pub fn take_win(enabled: bool, game: bool) {
-    WIN_MODE.store(
-        if !enabled {
-            NATIVE
-        } else if game {
-            WIN_ONLY
-        } else {
-            SHORTCUTS
-        },
-        Relaxed,
-    );
+/// The rest of the bar uses the display under the pointer for shortcuts.
+/// Publish only uncovered bar displays while the game owns the keyboard.
+pub fn take_win(enabled: bool, game: bool, usable: impl Iterator<Item = isize>) {
+    let mode = match (enabled, game) {
+        (false, false) => NATIVE,
+        (true, false) => SHORTCUTS,
+        (false, true) => NATIVE_GAME,
+        (true, true) => WIN_ONLY,
+    };
+    if game {
+        let mut displays = GAME_DESKTOPS.write().unwrap_or_else(|e| e.into_inner());
+        displays.clear();
+        displays.extend(usable);
+    }
+    WIN_MODE.store(mode, std::sync::atomic::Ordering::Release);
+}
+
+fn routed_mode(mode: u8, displays: &[isize], pointer: impl FnOnce() -> Option<isize>) -> u8 {
+    if mode < WIN_ONLY || displays.is_empty() || !pointer().is_some_and(|id| displays.contains(&id)) {
+        return mode;
+    }
+    if mode == WIN_ONLY {
+        SHORTCUTS
+    } else {
+        NATIVE
+    }
+}
+
+fn mode_at_pointer(mode: u8) -> u8 {
+    // Never wait in a keyboard hook. During display rebuilds leave game
+    // shortcuts to Windows until we have a consistent set of destinations.
+    if mode < WIN_ONLY {
+        return mode;
+    }
+    let Ok(displays) = GAME_DESKTOPS.try_read() else { return mode };
+    routed_mode(mode, &displays, || {
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p) }.ok().map(|_| crate::util::monitor_at(p.x, p.y))
+    })
+}
+
+pub fn takes_volume() -> bool {
+    VOLUME.load(Relaxed) && mode_at_pointer(WIN_MODE.load(std::sync::atomic::Ordering::Acquire)) < WIN_ONLY
 }
 
 fn needs_ordered_release(build: Option<u32>, fullscreen: bool) -> bool {
@@ -423,17 +457,22 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
-                let mode = WIN_MODE.load(Relaxed);
+                let vk = VIRTUAL_KEY(k.vkCode as u16);
+                let held_win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
+                let mut mode = WIN_MODE.load(std::sync::atomic::Ordering::Acquire);
+                if mode >= WIN_ONLY && (matches!(vk, VK_VOLUME_DOWN | VK_VOLUME_UP | VK_VOLUME_MUTE | VK_LWIN | VK_RWIN | VK_ESCAPE) || STATE.with_borrow(|(m, _)| m.win) || held_win) {
+                    mode = mode_at_pointer(mode);
+                }
                 let on = On {
                     win_only: mode == WIN_ONLY,
                     win: mode == SHORTCUTS,
                     alt_tab: ALT_TAB.load(Relaxed),
-                    volume: VOLUME.load(Relaxed),
-                    clips: CLIPS.load(Relaxed),
-                    notes: NOTES.load(Relaxed),
+                    volume: mode < WIN_ONLY && VOLUME.load(Relaxed),
+                    clips: mode < WIN_ONLY && CLIPS.load(Relaxed),
+                    notes: mode < WIN_ONLY && NOTES.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
-                    deaf: mode != NATIVE && down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
+                    deaf: matches!(mode, SHORTCUTS | WIN_ONLY) && down && matches!(vk, VK_LWIN | VK_RWIN) && !mask_key(),
                 };
                 let (mut v, guarded) = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
@@ -444,7 +483,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     // On a fast chord the event itself can know Alt is down before
                     // GetAsyncKeyState catches up. Use its flag for the Tab event.
                     let alt = held(VK_MENU) || v == VK_TAB && k.flags.contains(LLKHF_ALTDOWN);
-                    m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt, shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }, k.time);
+                    m.agree(k.vkCode as u16, Held { win: held_win, alt, shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }, k.time);
                     if on.switching && !m.alt && !alt && !matches!(v, VK_MENU | VK_LMENU | VK_RMENU) {
                         // Alt was released where we could not see it.
                         m.alt_kept = false;
@@ -528,6 +567,21 @@ pub fn stop() {
 mod tests {
     use super::*;
     const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    #[test]
+    fn a_game_leaves_shortcuts_available_on_the_other_desktop() {
+        for (base, desktop) in [(WIN_ONLY, SHORTCUTS), (NATIVE_GAME, NATIVE)] {
+            assert_eq!(routed_mode(base, &[], || panic!()), base);
+            assert_eq!(routed_mode(base, &[2], || None), base);
+            for (display, expected) in [(1, base), (2, desktop), (3, base)] {
+                let mode = routed_mode(base, &[2], || Some(display));
+                assert_eq!(mode, expected);
+                let on = On { win_only: mode == WIN_ONLY, win: mode == SHORTCUTS, clips: mode < WIN_ONLY, notes: mode < WIN_ONLY, ..ALL };
+                let chord = |key| run(&mut Machine::default(), &on, &[(LWIN, true), (key, true), (key, false), (LWIN, false)])[1].key;
+                assert_eq!(chord(0x56), (display == 2).then_some(Key::Clips));
+                assert_eq!(chord(0x4E), (display == 2 && base == WIN_ONLY).then_some(Key::Notifications));
+            }
+        }
+    }
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }

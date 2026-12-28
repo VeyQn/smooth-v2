@@ -288,6 +288,9 @@ pub struct App {
     presentations: HashMap<isize, isize>,
     /// Hold the existing work area across a launcher's transient full-sized frame.
     strip_grace: HashMap<isize, Instant>,
+    /// A display can briefly have no presentation while changing modes.
+    /// Defer only Explorer registration, never input or desktop visibility.
+    returning: HashMap<String, Instant>,
     alignment: crate::alignment::Alignment,
     desktop_alignment: HashMap<isize, crate::alignment::Alignment>,
     frame_edges: wins::FrameEdges,
@@ -362,6 +365,7 @@ impl App {
         win::register()?;
         let host = win::host()?;
         let (link, rx) = Link::new(host);
+        wins::warm_games(link.post(|()| Msg::Windows(wins::Change::Moved)));
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
@@ -434,6 +438,7 @@ impl App {
             covered: vec![],
             presentations: HashMap::new(),
             strip_grace: HashMap::new(),
+            returning: HashMap::new(),
             alignment: Default::default(),
             desktop_alignment: Default::default(),
             frame_edges: Default::default(),
@@ -1525,6 +1530,8 @@ impl App {
             taskbar::finish(Duration::from_millis(200));
         }
         self.screens = ready;
+        self.strip_grace.clear();
+        self.returning.retain(|name, _| self.screens.iter().any(|s| &s.m.name == name));
         self.alignment = Default::default();
         self.desktop_alignment.clear();
         self.st.monitor = self.screens[0].m.id;
@@ -1582,6 +1589,8 @@ impl App {
         for s in &self.screens {
             if self.covered.contains(&s.m.id) {
                 self.changing_displays.insert(s.m.name.clone(), until);
+            } else if self.presentations.contains_key(&s.m.id) {
+                self.returning.insert(s.m.name.clone(), until);
             }
         }
         if !self.changing_displays.is_empty() {
@@ -1640,7 +1649,7 @@ impl App {
     /// Something other than the keys has changed the volume, and Windows is about to say so.
     fn instead_of_bubble(&mut self) {
         // Whoever leaves the volume keys to Windows wants its bubble, and in a game nothing of ours is in the way.
-        if keys::VOLUME.load(Relaxed) && !self.game {
+        if keys::takes_volume() {
             wins::hide_bubble(self.bubble.0);
             self.volume_shown();
         }
@@ -1650,11 +1659,14 @@ impl App {
         self.dirty |= topic::VIEW;
     }
 
+    fn route_keys(&self) {
+        let free = self.screens.iter().map(|s| s.m.id).filter(|m| !self.covered.contains(m));
+        keys::take_win(!self.run.trial && self.st.cfg.general.win_key, self.game, free);
+    }
+
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
-        let on = !self.run.trial && !self.game;
-        let win_only = !self.run.trial && self.game && g.win_key;
-        keys::take_win(!self.run.trial && g.win_key, self.game);
+        let on = !self.run.trial;
         let alt_tab = !self.run.trial && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
@@ -1662,7 +1674,8 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        self.route_keys();
+        if alt_tab || on && (g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1747,7 +1760,7 @@ impl App {
 
     fn keep_strip(s: &Overlay, presentations: &HashMap<isize, isize>) -> bool {
         // Only Windows 11 tracks these presentations. Keep the existing
-        // registration if the client is already at the exact monitor bounds.
+        // registration if the client already covers the monitor.
         // Opening the bar mid-game must never initiate a new registration.
         can_retain_edge(presentations.get(&s.m.id).copied(), || s.strip_settled(), |h| wins::spans_display(h, s.m.id))
     }
@@ -1756,13 +1769,13 @@ impl App {
         let on = self.reserves_space();
         self.strip_grace.clear();
         for s in &mut self.screens {
-            s.reserve(&self.st, on && (!yield_edge(s.m.id, &self.covered, &self.presentations) || Self::keep_strip(s, &self.presentations)));
+            s.reserve(&self.st, on && !self.returning.contains_key(&s.m.name) && (!yield_edge(s.m.id, &self.covered, &self.presentations) || Self::keep_strip(s, &self.presentations)));
         }
         self.check_strips();
     }
 
     fn sync_coverage(&mut self, covered: Vec<isize>, presentations: HashMap<isize, isize>, immediate: &[isize]) {
-        if self.covered == covered && self.presentations == presentations && self.strip_grace.is_empty() && presentations.is_empty() {
+        if self.covered == covered && self.presentations == presentations && self.strip_grace.is_empty() && self.returning.is_empty() && presentations.is_empty() {
             return;
         }
         let on = self.reserves_space();
@@ -1772,12 +1785,17 @@ impl App {
         for s in &mut self.screens {
             let id = s.m.id;
             let full = yield_edge(id, &covered, &presentations) && !Self::keep_strip(s, &presentations);
+            let returning = self.returning.remove(&s.m.name);
+            let resume = return_deadline(now, returning, self.presentations.contains_key(&id), on && !s.reserved() && !full);
             let immediate = immediate.contains(&id) || !covered.contains(&id);
             let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate);
-            if let Some(t) = hold {
+            if let Some(t) = resume {
+                self.returning.insert(s.m.name.clone(), t);
+                due = Some(due.map_or(t, |other: Instant| other.min(t)));
+            } else if let Some(t) = hold {
                 self.strip_grace.insert(id, t);
                 due = Some(due.map_or(t, |other: Instant| other.min(t)));
-            } else if s.reserved() != (on && !full) && (full || yield_edge(id, &self.covered, &self.presentations)) {
+            } else if s.reserved() != (on && !full) && (full || returning.is_some() || yield_edge(id, &self.covered, &self.presentations)) {
                 s.reserve(&self.st, on && !full);
                 changed = true;
             }
@@ -1961,46 +1979,44 @@ impl App {
         let mut fits = Vec::new();
         let edge = self.st.cfg.bar.edge;
         let games = &self.st.cfg.games.exes;
-        if !self.st.win11 {
-            let mut check = None;
-            for s in &mut self.screens {
-                if self.covered.contains(&s.m.id) || !s.reserved() {
-                    continue;
-                }
-                // Explorer can lose a secondary work area without notifying
-                // the bar. Reuse the existing check and its pending deadline.
-                if let Some(due) = s.check_strip(&self.st) {
-                    check = Some(check.map_or(due, |old: Instant| old.min(due)));
-                }
-                let previous = self.previous_strips.get(&s.m.name).map_or(0, |p| p.0);
-                if let Some(fit) = self.lister.win10_fit(front, &s.m, edge_offset(edge, s.strip_height()), previous, games) {
-                    fits.push(fit);
-                }
+        let mut check = None;
+        for s in &mut self.screens {
+            let id = s.m.id;
+            if self.covered.contains(&id) {
+                continue;
             }
-            if let Some(due) = check {
-                self.at(Tick::Strip, due);
+            let strip = edge_offset(edge, s.strip_height());
+            if let Some(&game) = self.presentations.get(&id) {
+                if game != front {
+                    if let Some(fit) = self.lister.desktop_fit(front, games, |display| (display == id).then_some((strip, true))) {
+                        fits.push(fit);
+                    }
+                    fits.extend(self.lister.fits_above_game(front, game, &s.m, strip, games));
+                }
+                continue;
             }
-        } else {
-            if let Some(fit) = self.lister.desktop_fit(front, games, |id| {
-                let s = self.screen(id)?;
-                let background = self.presentations.contains_key(&id);
-                (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(edge, s.strip_height()), background))
-            }) {
+            if !s.reserved() {
+                continue;
+            }
+            // Reconcile the highest exposed desktop frame on each monitor.
+            // Explorer can lose an edge without a focus or app-list change.
+            if let Some(due) = s.check_strip(&self.st) {
+                check = Some(check.map_or(due, |old: Instant| old.min(due)));
+            }
+            let previous = (!self.st.win11).then(|| self.previous_strips.get(&s.m.name).map_or(0, |p| p.0));
+            if let Some(fit) = self.lister.exposed_fit(front, &s.m, strip, previous, games) {
                 fits.push(fit);
             }
-            for (&id, &game) in &self.presentations {
-                if front != game && !self.covered.contains(&id) {
-                    if let Some(s) = self.screen(id) {
-                        fits.extend(self.lister.fits_above_game(front, game, &s.m, edge_offset(edge, s.strip_height()), games));
-                    }
-                }
-            }
+        }
+        if let Some(due) = check {
+            self.at(Tick::Strip, due);
         }
         let now = Instant::now();
         self.desktop_alignment.retain(|h, state| fits.iter().any(|fit| fit.h == *h) || state.keep_after_clear(now));
         for fit in fits {
             let target = (fit.h, fit.monitor, fit.strip);
             let state = self.desktop_alignment.entry(fit.h).or_default();
+            state.observe(now, fit.geometry());
             let (move_now, retry) = state.poll(now, Some(target), false);
             if move_now {
                 if state.is_retry() {
@@ -2066,7 +2082,9 @@ impl App {
             // Alt+Tab may promote a normal app before the updated window
             // list arrives. Never register a strip for a single frame in
             // between: Explorer would move the game underneath that app.
-            if let Some(h) = keep_presentation(self.st.win11, reserve, p.map(|p| p.hwnd), || self.lister.background_fullscreen(front, &s.m, self.presentations.get(&id).copied(), [strip, previous])) {
+            if let Some(h) =
+                keep_presentation(self.st.win11, reserve, p.map(|p| p.hwnd), || self.lister.background_fullscreen(front, &s.m, self.presentations.get(&id).copied(), [strip, previous], is_game))
+            {
                 presentations.insert(id, h);
             }
             let Some(p) = p else {
@@ -2093,6 +2111,16 @@ impl App {
                 immediate.push(id);
             }
         }
+        // A game on an output with no bar still owns shortcuts on that
+        // output. Do not create a reservation or a reveal button there.
+        if foreground_display.is_none() && (!self.st.cfg.bar.all_screens || self.run.screens != 0) {
+            if let Some(id) = wins::fullscreen(front).filter(|&m| self.screen(m).is_none()) {
+                foreground_display = Some(id);
+                if is_game(front) {
+                    game_display = Some(id);
+                }
+            }
+        }
         let front_is_game = game_display.is_some();
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         if front_is_shell_overlay {
@@ -2102,7 +2130,7 @@ impl App {
                 s.reveal.follow(None);
             }
         }
-        let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
+        let game = step_aside_game(self.st.cfg.games.step_aside, self.game, foreground_display.is_some(), front_is_game, front_is_shell_overlay);
         // A native Start overlay can minimize an exclusive game. Retain only
         // that screen, even if a different display is showing fullscreen video.
         if game && front_is_shell_overlay {
@@ -2117,11 +2145,9 @@ impl App {
         self.game_display = game_display;
         if game != self.game {
             self.game = game;
-            if game {
+            if game && [&self.shown.panel, &self.shown.menu, &self.shown.picker].into_iter().flatten().any(|p| covered.contains(&p.monitor)) {
                 self.close(false);
             }
-            // The native taskbar never came back. Only the keys changed.
-            self.take_keys();
             self.dirty |= topic::CLOCK;
         }
         if let Some(m) = self.revealed {
@@ -2135,6 +2161,8 @@ impl App {
             }
         }
         self.sync_coverage(covered, presentations, &immediate);
+        self.route_keys();
+        wins::follow_displays(self.screens.iter().map(|s| s.m.id), &self.st.wins, &self.presentations);
         let virtual_edges = self.reserves_space() && !self.run.hands_off;
         for s in &mut self.screens {
             let id = s.m.id;
@@ -2177,7 +2205,7 @@ impl App {
         let (move_now, next) = self.alignment.poll(Instant::now(), displaced, reserved);
         if let Some((h, monitor, strip)) = displaced.filter(|_| move_now) {
             if let Some(s) = self.screen(monitor) {
-                wins::align_fullscreen(h, &s.m, strip);
+                wins::align_fullscreen(h, &s.m, strip, &self.st.cfg.games.exes);
             }
         }
         if let Some(due) = next {
@@ -3199,6 +3227,17 @@ fn yield_edge(id: isize, covered: &[isize], presentations: &HashMap<isize, isize
     covered.contains(&id) || presentations.contains_key(&id)
 }
 
+/// A disappearing HWND is not permission to resize a game. Allow a brief
+/// handoff to its successor without preserving a stale HWND or resetting
+/// the deadline every time a window event is delivered.
+fn return_deadline(now: Instant, previous: Option<Instant>, had_presentation: bool, needs_registration: bool) -> Option<Instant> {
+    if !needs_registration {
+        return None;
+    }
+    let due = previous.or_else(|| had_presentation.then(|| now + Duration::from_millis(220)))?;
+    (now < due).then_some(due)
+}
+
 /// Hide the visual and input windows immediately, but wait for a second
 /// sample before changing the work area for an ambiguous fullscreen window.
 /// Known games and displaced borderless apps need their edge immediately.
@@ -3257,6 +3296,17 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_gap_in_a_presentation_does_not_bounce_the_work_area() {
+        let t = Instant::now();
+        assert_eq!(return_deadline(t, None, false, true), None);
+        let due = return_deadline(t, None, true, true).unwrap();
+        assert_eq!(return_deadline(t + Duration::from_millis(60), Some(due), false, true), Some(due));
+        assert_eq!(return_deadline(t, Some(due), false, false), None);
+        assert_eq!(return_deadline(due, Some(due), false, true), None);
+        assert_eq!(return_deadline(t, None, true, false), None);
+    }
 
     #[test]
     fn copy_can_reveal_a_hidden_island_without_other_alerts() {

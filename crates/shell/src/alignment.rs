@@ -7,9 +7,26 @@ pub struct Alignment {
     due: Option<Instant>,
     attempts: usize,
     clear_since: Option<Instant>,
+    geometry: Option<(u32, [i32; 8])>,
+    renewed: Option<Instant>,
 }
 
 impl Alignment {
+    /// A different process or a *new* placement after a stalled attempt
+    /// can be corrected. Repeated callbacks and oscillating sizes must not
+    /// produce an unbounded resize loop or reset a live retry deadline.
+    pub fn observe(&mut self, now: Instant, measured: (u32, [i32; 8])) {
+        let Some(old) = self.geometry else {
+            self.geometry = Some(measured);
+            return;
+        };
+        let changed = old != measured && self.attempts >= 3 && self.due.is_some_and(|t| now >= t) && self.renewed.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
+        if old.0 != measured.0 || changed {
+            *self = Self { geometry: Some(measured), renewed: Some(now), ..Default::default() };
+        } else if self.attempts < 3 {
+            self.geometry = Some(measured);
+        }
+    }
     /// Retain a window's retry budget across short bursts of resize events.
     pub fn keep_after_clear(&mut self, now: Instant) -> bool {
         now.duration_since(*self.clear_since.get_or_insert(now)) < Duration::from_millis(400)
@@ -60,6 +77,29 @@ mod tests {
         let due = due.unwrap();
         assert_eq!(a.poll(now + Duration::from_millis(10), GAME, true), (false, Some(due)));
         assert_eq!(a.poll(due, None, false), (false, None));
+    }
+
+    #[test]
+    fn resize_exhaustion_requires_a_real_change_and_cannot_spin() {
+        let mut a = Alignment::default();
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        for ms in [0, 100, 280] {
+            a.observe(t(ms), (5, [0; 8]));
+            assert!(a.poll(t(ms), GAME, false).0);
+        }
+        a.observe(t(900), (5, [0; 8]));
+        assert_eq!(a.poll(t(900), GAME, false), (false, None));
+        for ms in [901, 1001, 1181] {
+            a.observe(t(ms), (5, [1; 8]));
+            assert!(a.poll(t(ms), GAME, false).0);
+        }
+        for ms in 1400..2400 {
+            a.observe(t(ms), (5, [(ms % 2) as i32; 8]));
+            assert_eq!(a.poll(t(ms), GAME, false), (false, None));
+        }
+        a.observe(t(2401), (6, [1; 8]));
+        assert!(a.poll(t(2401), GAME, false).0);
     }
 
     #[test]

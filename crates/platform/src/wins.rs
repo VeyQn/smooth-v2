@@ -1,6 +1,6 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
 use crate::image::{self, Pixels};
-use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
+use crate::util::{file_stem, hwnd, id, process_path, text};
 use crate::Post;
 use desktop_bar_core::layout::land;
 use desktop_bar_core::{rect, Rect};
@@ -13,13 +13,15 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+mod games;
+pub use games::{listed_game, warm_games};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Win {
@@ -752,6 +754,9 @@ pub struct DesktopFit {
     guard: FitGuard,
     pub monitor: isize,
     pub strip: i32,
+    process: u32,
+    screen: RECT,
+    work: RECT,
     style: WINDOW_STYLE,
     flags: SET_WINDOW_POS_FLAGS,
     raw: RECT,
@@ -759,6 +764,11 @@ pub struct DesktopFit {
 }
 
 impl DesktopFit {
+    /// A retry budget belongs to one process and one measured placement.
+    pub fn geometry(&self) -> (u32, [i32; 8]) {
+        let (a, b) = (self.raw, self.work);
+        (self.process, [a.left, a.top, a.right, a.bottom, b.left, b.top, b.right, b.bottom])
+    }
     /// Do not follow an app into the background or fight a user drag.
     pub fn apply(self) {
         let current = foreground();
@@ -783,7 +793,17 @@ impl DesktopFit {
         let w = hwnd(self.h);
         unsafe {
             let mut raw = RECT::default();
-            if moving_or_sizing(w)
+            let mut current = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+            if self.process == 0
+                || pid(w) != self.process
+                || monitor.0 as isize != self.monitor
+                || !GetMonitorInfoW(monitor, &mut current).as_bool()
+                || current.rcMonitor != self.screen
+                || current.rcWork != self.work
+                || !IsWindowVisible(w).as_bool()
+                || cloaked(w)
+                || moving_or_sizing(w)
                 || WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32) != self.style
                 || !IsZoomed(w).as_bool()
                 || IsIconic(w).as_bool()
@@ -1000,7 +1020,7 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
         if known_game(h, None, games) || foreground() == h && game_running() {
             return None;
         }
-        Some(DesktopFit { h, guard: FitGuard::Foreground, monitor: monitor.0 as isize, strip: height, style, flags, raw, fit })
+        Some(DesktopFit { h, guard: FitGuard::Foreground, monitor: monitor.0 as isize, strip: height, process: pid(w), screen: m.rcMonitor, work: m.rcWork, style, flags, raw, fit })
     }
 }
 
@@ -1024,7 +1044,7 @@ fn still_above(h: isize, game: isize) -> bool {
 impl Lister {
     /// Find the frontmost maximized desktop frame on one uncovered display.
     /// A small active window on either display is not a reason to skip it.
-    pub fn win10_fit(&self, front: isize, m: &crate::util::Monitor, strip: i32, previous: i32, games: &[String]) -> Option<DesktopFit> {
+    pub fn exposed_fit(&self, front: isize, m: &crate::util::Monitor, strip: i32, win10_previous: Option<i32>, games: &[String]) -> Option<DesktopFit> {
         let stack = self.stack.borrow();
         let candidates = std::iter::once(front).chain(stack.iter().filter(|(h, titled)| *h != front && *titled).map(|(h, _)| *h));
         for h in candidates {
@@ -1037,10 +1057,10 @@ impl Lister {
             }
             // Stop at this frame even when it is already fitted. Apps
             // behind it are not visible and need no work.
-            let process = pid(w);
-            let mut fit = desktop_fit_inner(h, games, |id| (id == m.id).then_some((strip, DesktopArea::Win10(previous))), None)?;
+            let area = win10_previous.map_or(DesktopArea::Reserved, DesktopArea::Win10);
+            let mut fit = desktop_fit_inner(h, games, |id| (id == m.id).then_some((strip, area)), Some(self))?;
             if h != front {
-                fit.guard = FitGuard::OtherDesktopWindow { front, process };
+                fit.guard = FitGuard::OtherDesktopWindow { front, process: fit.process };
             }
             return Some(fit);
         }
@@ -1107,8 +1127,8 @@ pub fn fullscreen_on(h: isize, monitor: isize, strip: i32) -> Option<Coverage> {
 
 /// Move only a still-displaced foreground client, using the *current* display
 /// origin. Display handles and positions can change during a mode switch.
-pub fn align_fullscreen(h: isize, m: &crate::util::Monitor, strip: i32) {
-    if fullscreen_on(h, m.id, strip) != Some(Coverage::Displaced) || foreground() != h {
+pub fn align_fullscreen(h: isize, m: &crate::util::Monitor, strip: i32, games: &[String]) {
+    if foreground() != h || !presentation::still_displaced(h, m.id, strip, games) {
         return;
     }
     unsafe {
@@ -1116,7 +1136,9 @@ pub fn align_fullscreen(h: isize, m: &crate::util::Monitor, strip: i32) {
         if !GetMonitorInfoW(HMONITOR(m.id as _), &mut i).as_bool() || i.rcMonitor != (RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h }) {
             return;
         }
-        let _ = SetWindowPos(hwnd(h), None, m.x, m.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+        if foreground() == h {
+            let _ = SetWindowPos(hwnd(h), None, m.x, m.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+        }
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -1192,24 +1214,6 @@ pub fn known_game(h: isize, cached: Option<&str>, configured: &[String]) -> bool
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
 }
-/// Windows keeps a list of the games it has seen, for its Game Bar and Game Mode. It knows those that come from no shop
-/// and those that fill the screen with an ordinary window. `exe` is a full path in small letters.
-pub fn listed_game(exe: &str) -> bool {
-    const LIST: &str = r"System\GameConfigStore\Children";
-    /// A game started for the first time may join the list a moment later, so a no is asked about again.
-    const AGAIN: Duration = Duration::from_secs(5);
-    thread_local!(static LAST: RefCell<(String, bool, Option<Instant>)> = const { RefCell::new((String::new(), false, None)) });
-    if exe.is_empty() {
-        return false;
-    }
-    LAST.with_borrow_mut(|last| {
-        if last.0 != exe || !last.1 && last.2.is_none_or(|t| t.elapsed() > AGAIN) {
-            let yes = reg_keys(HKEY_CURRENT_USER, LIST).iter().any(|k| reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath").is_some_and(|p| p.to_lowercase() == exe));
-            *last = (exe.into(), yes, Some(Instant::now()));
-        }
-        last.1
-    })
-}
 
 /// What Explorer puts its own surfaces in: the bubbles for volume and brightness, but also Alt+Tab and Task View.
 const ISLAND: &str = "XamlExplorerHostIslandWindow";
@@ -1263,9 +1267,49 @@ const MOVES: Duration = Duration::from_millis(50);
 thread_local! {
     static CAPTURE: Cell<isize> = const { Cell::new(0) };
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
-    static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+    static FOLLOWED: RefCell<HashMap<u32, HWINEVENTHOOK>> = RefCell::new(HashMap::new());
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+const FOLLOW_DISPLAYS: u32 = WM_APP + 1;
+static WATCH_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DISPLAY_THREADS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+fn resize_targets(id: isize, windows: &[Win], presentation: Option<isize>, zoomed: impl Fn(isize) -> bool) -> [Option<isize>; 3] {
+    let mut visible = windows.iter().filter(|w| w.monitor == id && !w.minimized).map(|w| w.hwnd);
+    let first = visible.clone().next();
+    let maximized = visible.find(|&h| zoomed(h)).filter(|h| Some(*h) != first);
+    [first, maximized, presentation.filter(|h| Some(*h) != first && Some(*h) != maximized)]
+}
+
+/// One visible app, the highest maximized app and the presentation on each
+/// display. A window can resize while another monitor owns the keyboard.
+/// Watch only the relevant UI threads. Never subscribe to all mouse moves.
+pub fn follow_displays(displays: impl Iterator<Item = isize>, windows: &[Win], presentations: &HashMap<isize, isize>) {
+    let mut threads = Vec::new();
+    for id in displays {
+        let targets = resize_targets(id, windows, presentations.get(&id).copied(), |h| unsafe { IsZoomed(hwnd(h)).as_bool() });
+        for h in targets.into_iter().flatten() {
+            threads.push(unsafe { GetWindowThreadProcessId(hwnd(h), None) });
+        }
+    }
+    threads.retain(|&id| id != 0);
+    threads.sort_unstable();
+    threads.dedup();
+    {
+        let mut previous = DISPLAY_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+        if *previous == threads {
+            return;
+        }
+        *previous = threads;
+    }
+    let watcher = WATCH_THREAD.load(std::sync::atomic::Ordering::Acquire);
+    if watcher != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(watcher, FOLLOW_DISPLAYS, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// Watch for what the shell hook does not report. Runs on its own thread; costs nothing while nothing happens.
@@ -1291,6 +1335,7 @@ pub fn watch(post: Post<Change>) {
                 return;
             }
             EVENT_SYSTEM_FOREGROUND => {
+                MOVED.set(None);
                 follow(h);
                 Change::Foreground
             }
@@ -1336,22 +1381,31 @@ pub fn watch(post: Post<Change>) {
             }
         });
     }
-    /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
     fn follow(h: HWND) {
         unsafe {
-            if let Some(old) = FOLLOWED.take() {
-                let _ = UnhookWinEvent(old);
+            let mut wanted = DISPLAY_THREADS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let foreground = if h.is_invalid() { 0 } else { GetWindowThreadProcessId(h, None) };
+            if foreground != 0 && !wanted.contains(&foreground) {
+                wanted.push(foreground);
             }
-            // Even a permanently visible bar needs resize events: entering fullscreen
-            // does not necessarily change the foreground HWND.
-            if !h.is_invalid() {
-                MOVED.set(None);
-                let thread = GetWindowThreadProcessId(h, None);
-                if thread != 0 {
-                    let e = EVENT_OBJECT_LOCATIONCHANGE;
-                    FOLLOWED.set(Some(SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)));
+            FOLLOWED.with_borrow_mut(|hooks| {
+                hooks.retain(|id, hook| {
+                    if wanted.contains(id) {
+                        return true;
+                    }
+                    let _ = UnhookWinEvent(*hook);
+                    false
+                });
+                for thread in wanted {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = hooks.entry(thread) {
+                        let e = EVENT_OBJECT_LOCATIONCHANGE;
+                        let watcher = SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                        if !watcher.is_invalid() {
+                            entry.insert(watcher);
+                        }
+                    }
                 }
-            }
+            });
         }
     }
     crate::util::thread("windows", move || unsafe {
@@ -1366,11 +1420,18 @@ pub fn watch(post: Post<Change>) {
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
-        follow(GetForegroundWindow());
         let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+        WATCH_THREAD.store(GetCurrentThreadId(), std::sync::atomic::Ordering::Release);
+        follow(GetForegroundWindow());
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            DispatchMessageW(&m);
+            if m.hwnd.is_invalid() && m.message == FOLLOW_DISPLAYS {
+                follow(GetForegroundWindow());
+            } else {
+                DispatchMessageW(&m);
+            }
         }
+        WATCH_THREAD.store(0, std::sync::atomic::Ordering::Release);
     });
 }
 
@@ -1403,6 +1464,17 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_watchers_follow_only_the_visible_surface_and_presentation() {
+        let window = |hwnd, monitor, minimized| Win { hwnd, monitor, minimized, pid: 1, title: String::new(), aumid: String::new(), exe: String::new() };
+        let list = [window(1, 1, true), window(2, 2, false), window(3, 1, false), window(4, 1, false), window(5, 1, false), window(6, 2, false)];
+        let zoomed = |h| matches!(h, 1 | 2 | 4 | 5 | 6);
+        assert_eq!(resize_targets(1, &list, Some(7), zoomed), [Some(3), Some(4), Some(7)]);
+        assert_eq!(resize_targets(2, &list, Some(2), zoomed), [Some(2), None, None]);
+        assert_eq!(resize_targets(3, &list, Some(7), zoomed), [None, None, Some(7)]);
+        assert_eq!(resize_targets(1, &list[3..], None, zoomed), [Some(4), None, None]);
+    }
 
     #[test]
     fn edge_backdrop_only_fills_a_verified_gap() {
@@ -1753,6 +1825,8 @@ mod tests {
     #[test]
     #[ignore = "needs a computer that has played something"]
     fn games_windows_has_seen_are_listed() {
+        use crate::util::{reg_keys, reg_text};
+        use windows::Win32::System::Registry::HKEY_CURRENT_USER;
         let list = r"System\GameConfigStore\Children";
         let all: Vec<_> = reg_keys(HKEY_CURRENT_USER, list).iter().filter_map(|k| reg_text(HKEY_CURRENT_USER, &format!("{list}\\{k}"), "MatchedExeFullPath")).collect();
         assert!(!all.is_empty());
