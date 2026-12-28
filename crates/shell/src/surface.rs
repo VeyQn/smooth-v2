@@ -768,6 +768,13 @@ impl Page {
     }
 }
 
+struct DockFrame {
+    dock: Shape,
+    panel: Shape,
+    glass: Glass,
+    remove_at: Option<Instant>,
+}
+
 pub struct Surface {
     pub what: What,
     key: views::Key,
@@ -775,6 +782,8 @@ pub struct Surface {
     pub swapped: bool,
     pub glass: Glass,
     pub page: Page,
+    /// Present only while Start extends this app strip, including its retreat.
+    joined: Option<Box<DockFrame>>,
     old: Vec<(Page, Instant)>,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
@@ -789,7 +798,7 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx)?, glass, old: vec![], joined: None, rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         s.page.attach(&s.glass)?;
@@ -797,6 +806,47 @@ impl Surface {
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
+    }
+    /// Never resize the icon page. The shared frame is attached under it
+    /// so it follows the bar through fullscreen, auto-hide and display changes.
+    pub fn extend_dock(&mut self, cx: &Cx, style: &GlassStyle, body: Option<Rect>, dismiss: bool) -> Result<bool> {
+        let dock = self.shape(cx, self.rect);
+        let Some(body) = body else {
+            if let Some(f) = &mut self.joined {
+                if dismiss && !cx.motion.reduced && f.dock == dock {
+                    if f.remove_at.is_none() {
+                        f.glass.move_to(dock, cx.motion.retreat())?;
+                        let now = Instant::now();
+                        f.remove_at = Some(now + f.glass.left(now));
+                    }
+                } else {
+                    self.restore_dock()?;
+                }
+            }
+            return Ok(false);
+        };
+        let panel = Shape { rect: px(body, cx.scale), radius: views::radius(&What::Start, body.h) * cx.scale };
+        if self.joined.as_ref().is_some_and(|f| f.dock == dock && f.panel == panel && f.remove_at.is_none()) {
+            return Ok(true);
+        }
+        self.restore_dock()?;
+        // A lost composition device must not leave the two pages transparent.
+        let Ok(glass) = self.glass.joined(style, &cx.st.pal, dock, panel, cx.motion) else {
+            return Ok(false);
+        };
+        self.joined = Some(Box::new(DockFrame { dock, panel, glass, remove_at: None }));
+        self.glass.skin(false)?;
+        Ok(true)
+    }
+    pub fn restore_dock(&mut self) -> Result<()> {
+        if let Some(f) = self.joined.take() {
+            self.glass.skin(true)?;
+            self.glass.root.Children()?.Remove(&f.glass.root)?;
+        }
+        Ok(())
+    }
+    pub fn has_dock_frame(&self) -> bool {
+        self.joined.as_ref().is_some_and(|f| f.remove_at.is_none())
     }
     /// Thumbnail registration runs after the panel moves. Only windows that DWM actually
     /// refused need a fallback. Leaving an icon underneath a live browser window can show
@@ -881,6 +931,9 @@ impl Surface {
     /// Repaint changes to colours or sizes without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
         self.glass.style(style, &cx.st.pal)?;
+        if let Some(f) = &self.joined {
+            f.glass.style(style, &cx.st.pal)?;
+        }
         self.clear_old();
         let mut next = Page::new(cx)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
@@ -896,6 +949,11 @@ impl Surface {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut due = self.joined.as_ref().and_then(|f| f.remove_at);
+        if due.is_some_and(|end| now >= end) {
+            let _ = self.restore_dock();
+            due = None;
+        }
         let glass = &self.glass;
         self.old.retain(|(p, t)| {
             if now >= *t {
@@ -905,7 +963,7 @@ impl Surface {
         });
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
-        self.old.iter().map(|o| o.1).chain(a).chain(b).min()
+        self.old.iter().map(|o| o.1).chain(a).chain(b).chain(due).min()
     }
 }
 

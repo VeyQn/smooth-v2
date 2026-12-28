@@ -50,11 +50,12 @@ first. An inline widget can expand in its own surface or use the space next to a
 fit without hiding other buttons, place the panel beyond the resting edge of the row. Keep the chosen
 layout through nested navigation, title changes and search. Hit testing uses the same final surfaces.
 
-Start animates from the live grid button on the selected monitor. Inline Start uses the space beside the
-app strip, first reducing the panel from 640 toward 420 logical pixels. With auto-collapse enabled,
-compact flexible labels before tucking away widgets. Keep app overflow accessible and protect Show desktop.
-On very narrow screens allow a three-column grid, with a separate popover as a final fallback. The temporary
-row never writes the layout. Pins and All apps use the same column calculation during drawing and scrolling.
+Floating Start animates from the live grid button on the selected monitor. Inline Start uses the closed
+row without changing icon positions, overflow or widget widths. Extend the inner edge of the app strip
+down or up. Match the strip width between 420 and 640 logical pixels, constrained by the viewport.
+The dock and menu keep separate input pages on a single backdrop. Use one continuous outline when
+the two widths differ. A small input bridge covers the join and the icons stay inside the dismissal guard.
+Pins and All apps use the same column calculation during drawing and scrolling.
 
 Win+V uses the music island and Calendar uses the clock. Re-resolve each trigger after closing another panel,
 even if only its animation is still in progress. With an absent trigger, use the center of the configured
@@ -136,9 +137,11 @@ are taken, everything else stays with Windows.
 
 For a bare Windows key tap that Desktop Bar handles, send the mask and the matching left or right key
 release together before requesting focus. Keep the physical release if Windows rejected its substitute.
-A failed mask leaves the tap with Windows. Preserve ownership across game and desktop transitions. When
-the native Start host takes focus, dismiss Desktop Bar's Start without refocusing the game and leave the
-closing keystroke to Windows. Chords passed to Windows keep their physical releases.
+A failed mask leaves the tap with Windows. Preserve ownership across game and desktop transitions.
+Listen for launcher visibility through [IAppVisibility](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-iappvisibility)
+and check the foreground Start host independently. Re-read visibility after a notification because focus
+may have switched again. When Windows opens Start, remove the active or fading Start page immediately
+without refocusing the game. Leave the closing keystroke to Windows. Chords keep their physical releases.
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is

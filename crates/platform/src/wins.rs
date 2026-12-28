@@ -21,7 +21,9 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod games;
+mod launcher;
 pub use games::{listed_game, warm_games};
+pub use launcher::Launcher;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Win {
@@ -1266,6 +1268,8 @@ pub enum Change {
     Snipping(isize),
     /// Another process took the foreground.
     Foreground,
+    /// Windows Start changed visibility, possibly without a focus change.
+    Launcher,
     /// The window in front moved or changed size, including F11 transitions.
     Moved,
     /// A top-level window disappeared, possibly exposing a game.

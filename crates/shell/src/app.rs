@@ -304,6 +304,7 @@ pub struct App {
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
     native_start: bool,
+    launcher: Option<wins::Launcher>,
     desktop_check: Option<DesktopCheck>,
     /// Preserve a covered output across a brief mode switch or display rebuild.
     changing_displays: HashMap<String, Instant>,
@@ -454,6 +455,7 @@ impl App {
             previous_strips: Default::default(),
             game_display: None,
             native_start: false,
+            launcher: None,
             desktop_check: None,
             changing_displays: Default::default(),
             snip: SnipHold::default(),
@@ -508,6 +510,10 @@ impl App {
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
+        if !run.trial && !run.hands_off {
+            a.launcher = wins::Launcher::connect(a.link.post(Msg::Windows)).ok();
+            a.sync_native_start();
+        }
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
@@ -1290,6 +1296,9 @@ impl App {
             Msg::Windows(wins::Change::OleCapture(h, on)) => self.bin_capture(h, on),
             Msg::Windows(wins::Change::Snipping(h)) => self.snipping(h),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Launcher) => {
+                self.sync_native_start();
+            }
             Msg::Windows(wins::Change::Foreground) => {
                 self.sync_native_start();
                 self.tray_foreground(false);
@@ -1746,9 +1755,16 @@ impl App {
     /// Give an independently opened Windows Start menu its own closing
     /// keystroke. Do not refocus or resize the game during that handoff.
     pub fn sync_native_start(&mut self) -> bool {
-        let native = !self.run.trial && wins::native_start(wins::foreground());
-        if native && self.panel() == Some(&What::Start) {
-            self.close(false);
+        let native = !self.run.trial && (self.launcher.as_ref().is_some_and(wins::Launcher::visible) || wins::native_start(wins::foreground()));
+        if native {
+            if self.panel() == Some(&What::Start) {
+                self.close(false);
+            }
+            // A normal dismissal leaves a fading page for a few more frames.
+            // Never paint that page on top of the Windows Start menu.
+            for screen in &mut self.screens {
+                screen.yield_start();
+            }
         }
         if self.native_start != native {
             self.native_start = native;

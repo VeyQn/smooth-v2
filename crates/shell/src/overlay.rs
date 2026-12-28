@@ -577,6 +577,24 @@ impl Overlay {
         Ok(())
     }
 
+    /// Cancel even an in-flight dismissal when Explorer owns Start. Leave
+    /// unrelated popovers and drag carriers alone.
+    pub fn yield_start(&mut self) {
+        if let Some(s) = self.pop.take_if(|s| s.what == What::Start) {
+            let _ = self.panels.Children().and_then(|c| c.Remove(&s.glass.root));
+        }
+        self.leaving.retain(|(s, carrier)| {
+            if carrier.is_some() || s.what != What::Start {
+                return true;
+            }
+            let _ = self.panels.Children().and_then(|c| c.Remove(&s.glass.root));
+            false
+        });
+        if let Some((_, apps)) = self.bar.iter_mut().find(|(i, _)| *i == Island::Apps) {
+            let _ = apps.restore_dock();
+        }
+    }
+
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();
@@ -658,7 +676,9 @@ impl Overlay {
         // A detached panel must never inherit an expanded island's bounds,
         // even when a close and reopen arrive in separate refreshes.
         let detached = matches!(panel.as_ref().map(|p| &p.what), Some(What::Start | What::Clips | What::Agenda));
-        let restore_row = switching && expanded.is_none() && adjacent.is_none() && (detached || self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_))));
+        let start_body = adjacent.filter(|_| panel.as_ref().is_some_and(|p| p.what == What::Start));
+        let was_joined = self.surface(Slot::Bar(Island::Apps)).is_some_and(Surface::has_dock_frame);
+        let restore_row = switching && expanded.is_none() && (adjacent.is_none() || start_body.is_some()) && (detached || self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_))));
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().filter(|_| expanded == Some(*i)).map(|p| p.what.clone()).unwrap_or(What::Island(*i));
@@ -707,6 +727,10 @@ impl Overlay {
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);
             self.leaving.push((s, c));
         }
+
+        // Keep the dock and Start as independent input pages over one
+        // background. Icons, attention badges and More stay live.
+        let joined = if let Some((_, apps)) = self.bar.iter_mut().find(|(i, _)| *i == Island::Apps) { apps.extend_dock(&cx, &self.style, start_body, panel.is_none() && !switching)? } else { false };
 
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
@@ -770,9 +794,19 @@ impl Overlay {
             let rect = px(button, self.scale);
             Shape { rect, radius: rect.h.min(rect.w) / 2.0 }
         };
+        let seam = |r: Rect| {
+            let mut r = px(r, self.scale);
+            if bottom {
+                r.y = r.bottom() - 1.;
+            }
+            r.h = 1.;
+            Shape { rect: r, radius: 0.5 }
+        };
         if closing_shared && !switching && !motion.reduced {
             if let Some(s) = &self.pop {
-                if let Some(button) = self.button(None, &s.what, &st.dock.page) {
+                if was_joined && s.what == What::Start {
+                    s.glass.move_to(seam(s.rect), motion.retreat())?;
+                } else if let Some(button) = self.button(None, &s.what, &st.dock.page) {
                     s.glass.move_to(button_shape(button), motion.retreat())?;
                 }
             }
@@ -792,7 +826,12 @@ impl Overlay {
             }
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
-                    let r = rect_of(&p, inline);
+                    // Switching between the grid and search must leave the
+                    // field under the pointer, even when Start floats.
+                    let r = if resuming && p.what == What::Start { s.rect } else { rect_of(&p, inline) };
+                    if p.what == What::Start && joined != was_joined {
+                        s.glass.skin(!joined)?;
+                    }
                     // DWM switcher thumbnails cannot follow a spring.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if p.what == What::Switcher { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
@@ -806,7 +845,10 @@ impl Overlay {
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
                     let time = if p.what == What::Switcher { switcher_open(motion) } else { motion.popover() };
-                    if inline.is_some() || p.what == What::Start && origin.is_some() {
+                    if joined && p.what == What::Start {
+                        s.glass.skin(false)?;
+                        s.glass.grow_from(seam(r), motion)?;
+                    } else if inline.is_some() || p.what == What::Start && origin.is_some() {
                         s.glass.grow_from(button_shape(origin.unwrap_or(p.from)), motion)?;
                     } else if matches!(p.what, What::Quick(_)) {
                         s.glass.unfold(self.scale, motion)?;
@@ -1222,6 +1264,10 @@ impl Overlay {
             let r = px(r, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
+        if let Some((_, bridge)) = self.dock_join() {
+            let r = px(bridge, k);
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+        }
         for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
@@ -1294,15 +1340,18 @@ impl Overlay {
         // An open panel covers its neighbours.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
-        slots.into_iter().find_map(|s| {
-            let f = self.surface(s)?;
-            let below = || {
-                let What::Island(i) = f.what else { return None };
-                self.to_the_edge(st, i, f.rect).contains(x, y).then(|| ((x - f.rect.x).min(f.rect.w - 1.0), f.rect.h / 2.0))
-            };
-            let (lx, ly) = f.local(x, y).or_else(below)?;
-            Some((s, f.page.hit(lx, ly)))
-        })
+        slots
+            .into_iter()
+            .find_map(|s| {
+                let f = self.surface(s)?;
+                let below = || {
+                    let What::Island(i) = f.what else { return None };
+                    self.to_the_edge(st, i, f.rect).contains(x, y).then(|| ((x - f.rect.x).min(f.rect.w - 1.0), f.rect.h / 2.0))
+                };
+                let (lx, ly) = f.local(x, y).or_else(below)?;
+                Some((s, f.page.hit(lx, ly)))
+            })
+            .or_else(|| self.dock_join().filter(|(_, bridge)| bridge.contains(x, y)).map(|_| (Slot::Pop, None)))
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
         let f = self.surface(s)?;
@@ -1319,11 +1368,33 @@ impl Overlay {
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
+    /// Fill the input seam too. Two independent rounded regions leave
+    /// holes where the user crosses from their icons to the search box.
+    fn dock_join(&self) -> Option<(Rect, Rect)> {
+        let a = self.surface(Slot::Bar(Island::Apps)).filter(|s| s.has_dock_frame())?.rect;
+        let b = self.pop.as_ref().filter(|s| s.what == What::Start)?.rect;
+        let inset = |d: f32| (d.abs() * 0.5).min(a.h * 0.36);
+        let x = a.x.max(b.x) + inset(a.x - b.x);
+        let right = a.right().min(b.right()) - inset(a.right() - b.right());
+        let depth = views::radius(&What::Start, b.h).min(b.h * 0.5);
+        let far = if a.y < b.y { b.y + depth } else { b.bottom() - depth };
+        Some((a, rect(x, a.cy().min(far), right - x, (a.cy() - far).abs())))
+    }
     /// Use the displayed panel and its live trigger, never a neighbouring
     /// button or a previous menu's coordinates. Inline glass is its own trigger.
     pub fn panel_zone(&self, what: &What, pos: (i32, i32)) -> Option<crate::panel_leave::Zone> {
         let (x, y) = self.desktop_point(pos.0, pos.1);
         let surface = self.pop.iter().chain(self.bar.iter().map(|(_, s)| s)).find(|s| s.what == *what)?;
+        if *what == What::Start {
+            if let Some((dock, bridge)) = self.dock_join() {
+                if dock.contains(x, y) {
+                    return Some(crate::panel_leave::Zone::Trigger);
+                }
+                if bridge.contains(x, y) {
+                    return Some(crate::panel_leave::Zone::Panel);
+                }
+            }
+        }
         let from = self.open_row.as_ref().filter(|held| held.row.expanded.is_none() && (held.panel.what == *what || held.panel.continues(self.m.id, what))).map(|held| held.panel.from);
         Some(crate::panel_leave::zone(surface.rect, views::radius(what, surface.rect.h), from.filter(|r| r.w > 0. && r.h > 0.), x, y))
     }
@@ -1737,8 +1808,12 @@ mod tests {
                         let grid = ui.button(Some(Island::Apps), &What::Start, &st.dock.page).unwrap();
                         let r = ui.open_row.as_ref().unwrap().row.adjacent.expect("Start stays inline with 29 apps");
                         assert_eq!(ui.pop.as_ref().unwrap().rect, r);
-                        assert!(r.right() <= grid.x);
-                        assert!(if edge == Edge::Top { (r.y - grid.y).abs() < 1. } else { (r.bottom() - grid.bottom()).abs() < 1. });
+                        let (dock, bridge) = ui.dock_join().expect("single live backdrop");
+                        assert_eq!(grid, start);
+                        assert!(r.x <= grid.cx() && r.right() >= grid.cx());
+                        assert!(if edge == Edge::Top { r.y == dock.bottom() } else { r.bottom() == dock.y });
+                        assert!(bridge.contains(grid.cx(), if edge == Edge::Top { r.y } else { r.bottom() }));
+                        assert_eq!(ui.hit(&st, grid.cx(), grid.cy()).unwrap().0, Slot::Bar(Island::Apps));
                         assert_eq!(ui.hit(&st, r.cx(), r.cy()).unwrap().0, Slot::Pop);
                         continue;
                     }
@@ -1872,7 +1947,36 @@ mod tests {
                     }
                     assert!(ui.button(Some(Apps), &What::Start, &st.dock.page).is_some());
                     assert!(ui.island(ShowDesktop).is_some());
+                    if what == What::Start {
+                        assert_eq!(ui.dock_join().is_some(), !floating);
+                        if let Some((dock, bridge)) = ui.dock_join() {
+                            assert_eq!(ui.panel_zone(&what, to_screen(dock)), Some(Zone::Trigger));
+                            assert_ne!(ui.panel_zone(&what, to_screen(bridge)), Some(Zone::Away));
+                        }
+                    }
                 }
+            }
+            // Explorer can open its own menu before or after ours has
+            // started to fade. No stale glass or dead icon row can remain.
+            shown.panel = None;
+            ui.refresh(&st, motion, &shown, views::topic::VIEW)?;
+            for during_fade in [false, true] {
+                let grid = ui.button(Some(Apps), &What::Start, &st.dock.page).unwrap();
+                shown.panel = Some(Panel { what: What::Start, monitor: m.id, source: None, from: grid });
+                ui.refresh(&st, motion, &shown, views::topic::VIEW)?;
+                let page = ui.pop.as_ref().unwrap().glass.root.clone();
+                assert_eq!(ui.button(Some(Apps), &What::Start, &st.dock.page), Some(grid));
+                assert!(ui.dock_join().is_some());
+                shown.panel = None;
+                if during_fade {
+                    ui.refresh(&st, motion, &shown, views::topic::VIEW)?;
+                }
+                ui.yield_start();
+                assert!(page.Parent().is_err());
+                assert!(ui.pop.is_none() && ui.dock_join().is_none());
+                assert!(ui.leaving.iter().all(|(s, _)| s.what != What::Start));
+                ui.refresh(&st, motion, &shown, views::topic::VIEW)?;
+                assert_eq!(ui.button(Some(Apps), &What::Start, &st.dock.page), Some(grid));
             }
         }
         Ok(())
@@ -1986,6 +2090,14 @@ mod tests {
                         st.track.as_mut().unwrap().title = titles[1].into();
                         ui.refresh(st, motion, &shown, views::topic::PILL)?;
                         assert_eq!(before, geometry(&ui), "{what:?} {edge:?} {scale} {count}");
+                        if what == What::Start {
+                            for text in ["a", "apps", ""] {
+                                st.drafts.insert(Field::Search, desktop_bar_core::edit::TextBox::new(text));
+                                ui.refresh(st, motion, &shown, views::topic::VIEW)?;
+                                assert_eq!(before, geometry(&ui), "typing moved Start on {edge:?} at {scale}x floating={floating}");
+                            }
+                            st.drafts.remove(&Field::Search);
+                        }
                         if what == What::Quick(Quick::Main) {
                             shown.panel.as_mut().unwrap().what = What::Quick(Quick::Sound);
                             ui.refresh(st, motion, &shown, views::topic::VIEW)?;
@@ -2244,7 +2356,7 @@ mod tests {
     }
 
     #[test]
-    fn start_stays_beside_the_strip_on_crowded_win11_bars_and_win10_keeps_its_own_layout() {
+    fn start_joins_the_strip_on_crowded_win11_bars_and_win10_keeps_its_own_layout() {
         use desktop_bar_core::config::Size;
         let sh = Gfx::fonts().unwrap();
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
@@ -2270,10 +2382,12 @@ mod tests {
                         let open = layout::start_row(&st, &sh, &mut ctx, size);
                         assert_eq!(open.expanded, None);
                         if win11 {
-                            let r = open.adjacent.expect("keep Start beside its dock");
+                            let r = open.adjacent.expect("extend Start from the dock");
                             let dock = open.places.iter().find(|p| p.0 == Island::Apps).unwrap().1;
                             assert!(r.w >= 420. && r.w <= size.0);
-                            assert!(r.right() <= dock.x && r.y >= 0. && r.bottom() <= ctx.h);
+                            assert_eq!(open.places, closed);
+                            assert!(r.x <= from.cx() && r.right() >= from.cx() && r.y >= 0. && r.bottom() <= ctx.h);
+                            assert!(if edge == Edge::Top { r.y >= dock.bottom() } else { r.bottom() <= dock.y + 0.01 });
                             assert!(ctx.apps > 0 && ctx.apps <= count);
                             assert_eq!(layout::islands(&st, &sh, &mut ctx, None).places, closed);
                             continue;

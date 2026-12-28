@@ -238,6 +238,45 @@ impl Glass {
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
     }
 
+    /// Keep the input page, hover feedback and icon animations while the
+    /// two pages share a single background.
+    pub fn skin(&self, on: bool) -> Result<()> {
+        self.backdrop.SetIsVisible(on)?;
+        self.tint.SetIsVisible(on)?;
+        self.rim.SetIsVisible(on)
+    }
+
+    /// Grow the existing strip vertically. Only unequal widths need a
+    /// custom silhouette. Its rim is revealed by the same animated clip.
+    pub fn joined(&self, style: &GlassStyle, pal: &Palette, dock: Shape, page: Shape, motion: Motion) -> Result<Glass> {
+        let size = self.rim.Size()?;
+        let frame = Self::new(&self.gfx, (size.X, size.Y))?;
+        let (a, b) = (dock.rect, page.rect);
+        let x = a.x.min(b.x);
+        let y = a.y.min(b.y);
+        let bounds = rect(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y);
+        frame.set_anchor(0.5, if a.y < b.y { 0. } else { 1. })?;
+        let mut radius = dock.radius;
+        if a.x != b.x || a.w != b.w {
+            let c = &self.gfx.compositor;
+            let outline = crate::join::path(c, dock, page)?;
+            frame.root.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
+            let rim = frame.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+            rim.SetGeometry(&outline)?;
+            // The outer half of the stroke is cut by the outline.
+            rim.SetStrokeThickness(2.)?;
+            let clip = frame.content.Parent()?.Clip()?.cast::<CompositionGeometricClip>()?;
+            frame.rim.SetClip(&c.CreateGeometricClipWithGeometry(&clip.Geometry()?)?)?;
+            radius = 1.;
+        }
+        frame.style(style, pal)?;
+        frame.move_to(dock, None)?;
+        frame.move_to(Shape { rect: bounds, radius }, motion.panel())?;
+        frame.show()?;
+        self.root.Children()?.InsertAtBottom(&frame.root)?;
+        Ok(frame)
+    }
+
     /// Tie content of size `w`×`h` to the resting point: while the glass grows from its bottom
     /// edge the content stays on that edge and is only uncovered.
     pub fn pin(&self, v: &ContainerVisual, w: f32, h: f32) -> Result<()> {

@@ -1,5 +1,13 @@
 # Changes
 
+## 0.11.3
+
+Modified on 2026-12-28 from version 0.11.2.
+
+- With **Floating panels** off on Windows 11, Start unfolds directly from the app strip. The icons remain clickable and no other widgets move. This works on top and bottom bars, including crowded layouts.
+- Typing in Start or clearing the search field keeps the menu the same size and in the same position, including with **Floating panels** on.
+- Desktop Bar now listens for Windows Start appearing during a fullscreen focus change. If Windows opens Start, Desktop Bar immediately removes its own Start menu, even mid-animation.
+
 ## 0.11.2
 
 Modified on 2026-12-28 from version 0.11.1.

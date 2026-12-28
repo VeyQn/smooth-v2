@@ -71,7 +71,7 @@ Windows supplies levels for supported Bluetooth accessories and game controllers
 
 On Windows 11, choose **Settings → Bar → Floating panels**. Leave it on to keep the row still. Turn it off to expand widgets in the bar when there is room. Start opens from the app grid, **Win+V** from the music island and the calendar from the clock.
 
-Start keeps the same height with a few pins or several rows, using the extra room for All apps. In the bar, it narrows first. On a packed bar it can temporarily tuck away widgets or put more icons in **More apps**. Show desktop stays available. Closing Start restores the regular layout. This works at either edge, including with the app strip on the left.
+With floating panels off, Start unfolds directly from the app strip. The icons stay clickable in the same positions above the menu on a top bar or below it on a bottom bar. Short strips widen into a readable grid. Long strips extend the menu from the end with the Start button. Opening Start leaves the rest of the row and the **More apps** list in place. Fewer pins leave more room for All apps.
 
 When the owner is missing or the panel cannot fit, it opens below a top bar or above a bottom bar. Windows 10 always uses this separate placement. The bar holds its layout while a panel is open, even when the song title changes. Sound, Wi-Fi and other Quick settings pages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
 

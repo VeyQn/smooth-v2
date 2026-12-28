@@ -81,6 +81,15 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
+        if name == "start-joined" {
+            st.win11 = true;
+            st.cfg.bar.order = vec![Island::Apps];
+            st.cfg.bar.floating_panels = false;
+            st.cfg.bar.edge = if has("bottom") { desktop_bar_core::config::Edge::Bottom } else { desktop_bar_core::config::Edge::Top };
+            st.cfg.bar.start_pins = Some(st.apps.iter().take(3).map(|a| a.id.clone()).collect());
+            let count = val("count").and_then(|s| s.parse().ok()).unwrap_or(9usize).min(60);
+            st.tasks = st.tasks.iter().cycle().take(count).cloned().collect();
+        }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
@@ -106,7 +115,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = if name == "start-joined" { paint_joined(&gfx, &st, scale)? } else { paint(&gfx, &st, &list, scale)? };
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -132,6 +141,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         st.found = Default::default();
     }
     Some(vec![match name {
+        "start-joined" => What::Start,
         "badges" => What::Island(Island::Apps),
         "bar" => {
             // Show the shipped arrangement and privacy defaults.
@@ -700,6 +710,28 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn preview_screen(size: Size) -> Ctx {
     Ctx { apps: 10, monitor: 1, w: 1920.0 / size.factor(), h: 1080.0 / size.factor() }
+}
+
+fn paint_joined(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+    use desktop_bar_compose::Shape;
+    let mut ctx = preview_screen(st.cfg.general.size);
+    let natural = views::size(st, &gfx.shared, ctx, &What::Start);
+    let row = layout::start_row(st, &gfx.shared, &mut ctx, natural);
+    let dock = row.places.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+    let panel = row.adjacent.unwrap();
+    let (dx, dy) = (24. - dock.x.min(panel.x), 24. - dock.y.min(panel.y));
+    let (a, b) = (dock.offset(dx, dy), panel.offset(dx, dy));
+    let (w, h) = (((a.right().max(b.right()) + 24.) * scale).ceil() as u32, ((a.bottom().max(b.bottom()) + 24.) * scale).ceil() as u32);
+    let pixels = gfx.offscreen(w, h, scale, |p| {
+        p.fill_gradient(p.area(), 0., &[(0., rgb(0x252849)), (1., rgb(0x805c78))], true);
+        let apps = What::Island(Island::Apps);
+        let cap = views::radius(&apps, a.h);
+        let end = if a.w == b.w { cap } else { views::radius(&What::Start, b.h) };
+        p.joined(Shape { rect: a, radius: cap }, Shape { rect: b, radius: end }, st.pal.solid, st.pal.rim);
+        view(p, st, ctx, &apps, a);
+        view(p, st, ctx, &What::Start, b);
+    })?;
+    Ok((w, h, pixels))
 }
 
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {

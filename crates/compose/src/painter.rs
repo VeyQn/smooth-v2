@@ -299,6 +299,15 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// Joined strip and panel for off-screen previews.
+    pub fn joined(&self, dock: crate::Shape, panel: crate::Shape, color: Color, rim: Color) {
+        if let (Ok(path), Some(fill), Some(line)) = (crate::join::geometry(&self.gfx.factory, dock, panel), self.brush(color), self.brush(rim)) {
+            unsafe {
+                self.dc.FillGeometry(&path, &fill, None);
+                self.dc.DrawGeometry(&path, &line, 1., None);
+            }
+        }
+    }
     /// Closed, antialiased silhouette with a vertical two-stop fill.
     pub fn polygon(&self, points: &[(f32, f32)], top: Color, bottom: Color) {
         if points.len() < 3 {
