@@ -1,5 +1,12 @@
 # Changes
 
+## 0.10.6
+
+Modified on 2026-12-28 from version 0.10.5.
+
+- Keep Slack and other maximized Chromium windows clear of the bar when they try to resize themselves back to the whole display. This also covers custom title bars without a Windows system menu.
+- Preserve focus, restore bounds and the fullscreen game behind the app. The adjustment applies to both top and bottom bars.
+
 ## 0.10.5
 
 Modified on 2026-12-28 from version 0.10.4.

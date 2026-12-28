@@ -619,12 +619,23 @@ fn client_bounds(w: HWND) -> Option<RECT> {
     Some(RECT { left: origin.x, top: origin.y, right: origin.x.checked_add(client.right)?, bottom: origin.y.checked_add(client.bottom)? })
 }
 
-// Called after inset_maximized has verified the style and all four borders.
-// Discord and other custom title bars can fill the entire client. In that
-// case require a real maximized resize border *outside* the display. A
-// monitor-sized undecorated video or game must retain its full client.
-fn desktop_client(style: WINDOW_STYLE, raw: RECT, screen: RECT, client: RECT) -> bool {
-    client.bottom - client.top < screen.bottom - screen.top || (client == screen && raw.left < screen.left && style.contains(WS_SYSMENU))
+// inset_maximized has already verified a resizable, maximized captioned
+// frame with equal borders. Some Chromium windows have no system menu,
+// even when they draw their own maximize and restore buttons.
+fn desktop_placement(style: WINDOW_STYLE, raw: RECT, screen: RECT, client: RECT, class: &str) -> Option<SET_WINDOW_POS_FLAGS> {
+    let padded = raw.left < screen.left;
+    let chromium = padded && style.contains(WS_MINIMIZEBOX) && class.starts_with("Chrome_WidgetWin_");
+    if client.bottom - client.top >= screen.bottom - screen.top && !(client == screen && padded && (style.contains(WS_SYSMENU) || chromium)) {
+        return None;
+    }
+    let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    // Chromium can rewrite WM_WINDOWPOSCHANGING to the entire OS work
+    // area. Over a background game that would undo the bar's inset. Keep
+    // WM_WINDOWPOSCHANGED so the renderer still learns the new size.
+    if chromium {
+        flags |= SWP_NOSENDCHANGING;
+    }
+    Some(flags)
 }
 
 fn moving_or_sizing(w: HWND) -> bool {
@@ -637,6 +648,7 @@ pub struct DesktopFit {
     pub monitor: isize,
     pub strip: i32,
     style: WINDOW_STYLE,
+    flags: SET_WINDOW_POS_FLAGS,
     raw: RECT,
     fit: RECT,
 }
@@ -663,8 +675,7 @@ impl DesktopFit {
                 return;
             }
             let fit = self.fit;
-            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
-            let _ = SetWindowPos(w, None, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, flags);
+            let _ = SetWindowPos(w, None, fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top, self.flags);
         }
     }
 }
@@ -696,17 +707,18 @@ pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Opti
         let fit = layout(style, raw, m.rcMonitor, m.rcWork, height)?;
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         if (ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0
-            || taskbar_class(w).is_none()
             || GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
             // A drag should not consume any of the caller's limited retries.
             || moving_or_sizing(w)
-            || !desktop_client(style, raw, m.rcMonitor, client_bounds(w)?)
-            // Games can acquire their borderless style several frames after creation.
-            || known_game(h, None, games) || foreground() == h && game_running()
         {
             return None;
         }
-        Some(DesktopFit { h, monitor: monitor.0 as isize, strip: height, style, raw, fit })
+        let flags = desktop_placement(style, raw, m.rcMonitor, client_bounds(w)?, &taskbar_class(w)?)?;
+        // Games can acquire their borderless style several frames after creation.
+        if known_game(h, None, games) || foreground() == h && game_running() {
+            return None;
+        }
+        Some(DesktopFit { h, monitor: monitor.0 as isize, strip: height, style, flags, raw, fit })
     }
 }
 
@@ -1054,7 +1066,8 @@ mod tests {
         let raw = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
         let style = WINDOW_STYLE(0x15cf0000); // Discord
         let target = RECT { top: 50, ..raw };
-        assert!(desktop_client(style, raw, screen, screen));
+        let flags = desktop_placement(style, raw, screen, screen, "Zed::Window").unwrap();
+        assert!(!flags.contains(SWP_NOSENDCHANGING));
         assert_eq!(over_game_maximize(style, raw, screen, screen, 58), Some(target));
         assert_eq!(stale_maximize(style, raw, screen, RECT { top: 58, ..screen }, 58), Some(target));
         assert_eq!(over_game_maximize(style, target, screen, screen, 58), None);
@@ -1066,6 +1079,7 @@ mod tests {
         let screen = RECT { left: -1920, top: 90, right: 0, bottom: 1170 };
         let raw = RECT { left: -1932, top: 78, right: 12, bottom: 1182 };
         let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        let desktop_client = |s, r, m, c| desktop_placement(s, r, m, c, "OrdinaryFrame").is_some();
         assert!(desktop_client(style, raw, screen, screen));
         assert!(desktop_client(style, raw, screen, RECT { top: 122, ..screen }));
         assert!(!desktop_client(style, screen, screen, screen));
@@ -1075,6 +1089,66 @@ mod tests {
         assert!(!desktop_client(style, raw, screen, RECT { left: -1919, ..screen }));
         assert_eq!(stale_maximize(style, raw, screen, RECT { bottom: 1083, ..screen }, -87), Some(RECT { bottom: 1095, ..raw }));
         assert_eq!(stale_maximize(style, raw, screen, RECT { bottom: 1083, ..screen }, 87), None);
+    }
+
+    #[test]
+    fn chromium_custom_frames_keep_the_inset_with_or_without_the_two_pixel_gap() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let raw = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
+        let style = WINDOW_STYLE(0x15c70000); // Slack has no WS_SYSMENU
+        let class = "Chrome_WidgetWin_1";
+        for gap in [0, 2] {
+            let client = RECT { bottom: screen.bottom - gap, ..screen };
+            let flags = desktop_placement(style, raw, screen, client, class).unwrap();
+            assert!(flags.contains(SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING));
+            for strip in [30, -30, 58, -58] {
+                let fit = over_game_maximize(style, raw, screen, screen, strip).unwrap();
+                assert_eq!(fit.top + 8, strip.max(0));
+                assert_eq!(fit.bottom - 8, screen.bottom + strip.min(0));
+                assert_eq!(over_game_maximize(style, fit, screen, screen, strip), None);
+            }
+        }
+        assert!(desktop_placement(style, screen, screen, screen, class).is_none());
+        assert!(desktop_placement(style, raw, screen, screen, "Other").is_none());
+        assert!(desktop_placement(style & !WS_MINIMIZEBOX, raw, screen, screen, class).is_none());
+        assert!(inset_maximized(style | WS_POPUP, raw, screen, 58).is_none());
+        assert!(inset_maximized(style & !WS_CAPTION, raw, screen, 58).is_none());
+    }
+
+    #[test]
+    fn an_app_cannot_rewrite_the_confirmed_inset_to_the_full_work_area() {
+        // Model Chromium changing the proposed bounds. This window stays hidden.
+        unsafe extern "system" fn veto(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe {
+                if msg == WM_WINDOWPOSCHANGING {
+                    (*(lp.0 as *mut WINDOWPOS)).flags |= SWP_NOMOVE | SWP_NOSIZE;
+                    return LRESULT(0);
+                }
+                DefWindowProcW(w, msg, wp, lp)
+            }
+        }
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let raw = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
+        let client = RECT { bottom: 1078, ..screen };
+        let flags = desktop_placement(WINDOW_STYLE(0x15c70000), raw, screen, client, "Chrome_WidgetWin_1").unwrap();
+        unsafe {
+            let name = w!("DesktopBarTestMaximizedClient");
+            let wc = WNDCLASSW { lpfnWndProc: Some(veto), lpszClassName: name, ..Default::default() };
+            assert_ne!(RegisterClassW(&wc), 0);
+            let w = CreateWindowExW(WS_EX_NOACTIVATE, name, None, WS_POPUP, 0, 0, 320, 240, None, None, None, None).unwrap();
+            let apply = |mode| {
+                SetWindowPos(w, None, 0, 58, 320, 182, mode).unwrap();
+                let mut r = RECT::default();
+                GetWindowRect(w, &mut r).unwrap();
+                r
+            };
+            let original = apply(flags & !SWP_NOSENDCHANGING);
+            let fitted = apply(flags);
+            DestroyWindow(w).unwrap();
+            UnregisterClassW(name, None).unwrap();
+            assert_eq!(original, RECT { left: 0, top: 0, right: 320, bottom: 240 });
+            assert_eq!(fitted, RECT { top: 58, ..original });
+        }
     }
 
     #[test]
