@@ -92,7 +92,21 @@ fn arrange(items: &[Item<Island>], plan: &Plan, screen: f32, gap: f32) -> Vec<Pl
 #[derive(Clone)]
 pub struct Row {
     pub places: Vec<(Island, Rect)>,
+    /// A dedicated island can turn into its own panel.
     pub expanded: Option<Island>,
+    /// Shared surfaces (the dock, tray and widget groups) keep their buttons.
+    /// Reserve a panel in the same lane immediately next to the trigger.
+    pub adjacent: Option<Rect>,
+}
+
+/// The dock and a joined group remain single items for lane alignment.
+/// Split the reserved panel out only after aligning all three lanes.
+struct SharedPanel {
+    lead: Island,
+    original: f32,
+    before: bool,
+    width: f32,
+    height: f32,
 }
 
 impl Row {
@@ -100,21 +114,27 @@ impl Row {
     /// task count can use those slots (including More) without moving Start.
     /// The vertical extent of an expanded page can still follow its content.
     pub fn update(&mut self, st: &State, ctx: &mut Ctx, request: Option<(Island, (f32, f32))>) {
+        let resize = |r: &mut Rect| {
+            if let Some((_, (_, h))) = request {
+                let bottom = st.cfg.bar.edge == Edge::Bottom;
+                let inset = if bottom { ctx.h - r.bottom() } else { r.y };
+                r.h = h.min((ctx.h - MARGIN - inset).max(1.0));
+                if bottom {
+                    r.y = ctx.h - inset - r.h;
+                }
+            }
+        };
         for (i, r) in &mut self.places {
             if *i == Island::Apps {
                 let slot = bar::dock_slot(st, ctx.monitor);
                 ctx.apps = fit_apps(bar::dock_count(st, ctx.monitor), slot, 10.0 + slot, r.w + 0.001);
             }
             if Some(*i) == self.expanded {
-                if let Some((_, (_, h))) = request {
-                    let bottom = st.cfg.bar.edge == Edge::Bottom;
-                    let inset = if bottom { ctx.h - r.bottom() } else { r.y };
-                    r.h = h.min((ctx.h - MARGIN - inset).max(1.0));
-                    if bottom {
-                        r.y = ctx.h - inset - r.h;
-                    }
-                }
+                resize(r);
             }
+        }
+        if let Some(r) = &mut self.adjacent {
+            resize(r);
         }
     }
 }
@@ -211,31 +231,53 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
     }
     // Inline mode is optional. A missing owner, an overflowing dock, or
     // insufficient space for the whole panel calls for a separate popover.
-    let grown = request.filter(|&(owner, (width, _))| {
+    let mut shared = None;
+    let mut grown = None;
+    if let Some((owner, (width, height))) = request.filter(|_| ctx.apps == n) {
         let free = budget - total(&items, gap);
-        let Some(item) = items.iter_mut().find(|p| p.kind == owner) else { return false };
-        if ctx.apps < n || width > item.w + free + 0.001 {
-            return false;
+        if let Some(item) = items.iter_mut().find(|p| plan.group(p.kind).contains(&owner)) {
+            let group = plan.group(item.kind);
+            if matches!(owner, Island::Apps | Island::Tray) || group.len() > 1 {
+                // Start is first in the dock. Use the nearer end of a group.
+                if width + gap <= free + 0.001 {
+                    let before = group[..group.len().div_ceil(2)].contains(&owner);
+                    shared = Some(SharedPanel { lead: item.kind, original: item.w, before, width, height });
+                    item.w += width + gap;
+                }
+            } else if width <= item.w + free + 0.001 {
+                item.w = width;
+                grown = Some((owner, height));
+            }
         }
-        item.w = width;
-        true
-    });
+    }
     let placed = arrange(&items, &plan, ctx.w, gap);
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let row = band(st);
     let center = row.inset + row.pill / 2.0;
     let line = if bottom { ctx.h - center } else { center };
-    let place = |p: Placed<Island>| {
+    let mut adjacent = None;
+    let place = |mut p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { row.pill } else { row.button };
+        let bounds = |x, w, h: f32| {
+            let h = h.min((ctx.h - MARGIN - (center - rest / 2.0)).max(1.0));
+            rect(x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, w, h)
+        };
+        if let Some(s) = shared.as_ref().filter(|s| s.lead == p.kind) {
+            adjacent = Some(bounds(if s.before { p.x } else { p.x + s.original + gap }, s.width, s.height));
+            if s.before {
+                p.x += s.width + gap;
+            }
+            p.w = s.original;
+        }
         let h = match grown {
-            Some((i, s)) if i == p.kind => s.1.min((ctx.h - MARGIN - (center - rest / 2.0)).max(1.0)),
+            Some((i, h)) if i == p.kind => h,
             _ if p.kind == Island::Pill => bar::pill_height(st),
             _ => row.button,
         };
         // Panels grow away from the edge.
-        (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
+        (p.kind, bounds(p.x, p.w, h))
     };
-    Row { places: placed.into_iter().map(place).collect(), expanded: grown.map(|(i, _)| i) }
+    Row { places: placed.into_iter().map(place).collect(), expanded: grown.map(|(i, _)| i), adjacent }
 }
 
 #[cfg(test)]
@@ -441,7 +483,7 @@ mod tests {
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {
             for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0)))] {
                 let (mut ctx, st) = screen(w, h);
-                let Row { places: v, expanded } = islands(&st, &sh, &mut ctx, grown);
+                let Row { places: v, expanded, .. } = islands(&st, &sh, &mut ctx, grown);
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
                 let (left, right) = (v[0].1.x, w - v.last().unwrap().1.right());
                 assert!((left - right).abs() < 0.001, "{grown:?} on {w}: {left} vs {right}");
@@ -461,6 +503,68 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn shared_panel_fits_exactly_or_preserves_the_entire_closed_row() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(3600., 900.);
+        st.tasks = (0..3).map(|i| desktop_bar_core::tasks::Task { id: format!("App {i}"), windows: vec![i], pinned: true }).collect();
+        for zone in [Zone::Left, Zone::Center, Zone::Right] {
+            let mut plan = st.cfg.bar.plan("");
+            for (n, button) in [Apps, Disk, Memory, ShowDesktop].into_iter().enumerate() {
+                plan.place(button, zone, n);
+                plan.set_joined(button, n >= 2);
+            }
+            st.cfg.bar.save_plan("", plan.clone());
+            assert_eq!(plan.group(Disk), &[Disk, Memory, ShowDesktop]);
+            for size in [Size::Veyqn, Size::Small, Size::Normal, Size::Large, Size::Larger] {
+                st.cfg.general.size = size;
+                for edge in [Edge::Top, Edge::Bottom] {
+                    st.cfg.bar.edge = edge;
+                    ctx.w = 3600.;
+                    let base = islands(&st, &sh, &mut ctx, None);
+                    let needed = 2. * MARGIN + base.places.iter().map(|(_, r)| r.w + plan.gap as f32).sum::<f32>();
+                    for (owner, width) in [(Apps, 640.), (Disk, 330.), (Memory, 340.)] {
+                        for delta in [-1., 0., 1., 400.] {
+                            ctx.w = needed + width + delta;
+                            let closed = islands(&st, &sh, &mut ctx, None);
+                            let count = ctx.apps;
+                            let mut row = islands(&st, &sh, &mut ctx, Some((owner, (width, 500.))));
+                            assert_eq!(ctx.apps, count);
+                            assert_eq!(row.expanded, None);
+                            if delta < 0. {
+                                assert!(row.adjacent.is_none());
+                                assert_eq!(closed.places, row.places);
+                                continue;
+                            }
+                            let panel = row.adjacent.unwrap();
+                            assert_eq!(panel.w, width);
+                            let columns = |r: &Row| r.places.iter().map(|(i, rect)| (*i, rect.w)).collect::<Vec<_>>();
+                            assert_eq!(columns(&closed), columns(&row));
+                            assert!(panel.x >= MARGIN - 0.001 && panel.right() <= ctx.w - MARGIN + 0.001);
+                            assert!(row.places.iter().all(|(_, r)| r.right() <= panel.x + 0.001 || r.x >= panel.right() - 0.001));
+                            let lane = row.places.iter().find(|p| p.0 == if owner == Apps { Apps } else { Disk }).unwrap().1;
+                            let gap = (lane.x - panel.right()).max(panel.x - lane.right());
+                            assert!((gap - plan.gap as f32).abs() < 0.001);
+                            let anchor = |r: Rect| if edge == Edge::Top { r.y } else { r.bottom() };
+                            assert!((anchor(lane) - anchor(panel)).abs() < 0.001);
+                            let old = row.places.clone();
+                            for height in [100., 650., 500., 1800.] {
+                                row.update(&st, &mut ctx, Some((owner, (width, height))));
+                                assert_eq!(old, row.places);
+                                let next = row.adjacent.unwrap();
+                                assert_eq!((next.x, next.w), (panel.x, width));
+                                assert!((anchor(next) - anchor(panel)).abs() < 0.001);
+                                assert!(next.y >= 0. && next.bottom() <= ctx.h + 0.001);
+                                assert_eq!(ctx.apps, count);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn popovers_clear_the_bar_on_both_edges() {
         let sh = shared();
@@ -513,7 +617,7 @@ mod tests {
         assert_eq!(after, before, "the others do not make room for it");
         // Even a panel as wide as this monitor must leave the button in reach.
         for w in [300.0, 1500.0, 1700.0] {
-            let Row { places: v, expanded } = islands(&st, &sh, &mut ctx, Some((Island::Pill, (w, 500.0))));
+            let Row { places: v, expanded, .. } = islands(&st, &sh, &mut ctx, Some((Island::Pill, (w, 500.0))));
             assert_eq!(v.last(), Some(&(Island::ShowDesktop, r)));
             let panel = v.iter().find(|p| p.0 == Island::Pill).unwrap().1;
             assert!(panel.right() + GAP <= r.x + 0.001);
@@ -561,7 +665,7 @@ mod tests {
                     for w in [320.0, 540.0, 768.0, 1366.0, 1920.0] {
                         ctx.w = w;
                         for grown in [None, Some((Pill, (800.0, 500.0))), Some((Status, (380.0, 500.0)))] {
-                            let Row { places: v, expanded } = islands(&st, &sh, &mut ctx, grown);
+                            let Row { places: v, expanded, .. } = islands(&st, &sh, &mut ctx, grown);
                             assert!(v.windows(2).all(|p| p[0].1.right() <= p[1].1.x + 0.001), "{v:?}");
                             assert!(v.iter().all(|p| p.1.x >= MARGIN - 0.001 && p.1.right() <= w - MARGIN + 0.001));
                             let pin = v.iter().find(|p| matches!(p.0, Downloads | ShowDesktop)).unwrap();

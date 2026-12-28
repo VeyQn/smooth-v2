@@ -1,5 +1,13 @@
 # Changes
 
+## 0.11.1
+
+Modified on 2026-12-28 from version 0.11.0.
+
+- With **Floating panels** off on Windows 11, Disks and the other widgets expand in the bar like Music. Start opens at the app grid, Win+V at the music island and the calendar at the clock.
+- Grouped widgets and the app dock keep their buttons. If a panel cannot fit, it opens below a top bar or above a bottom bar. Windows 10 keeps its separate panels.
+- **Settings → Bar → Close panels when the pointer leaves** is optional and off by default. Return within half a second to keep a panel open. Small misses get extra time. Keyboard navigation, text entry, drags and submenus pause automatic closing.
+
 ## 0.11.0
 
 Modified on 2026-12-28 from version 0.10.14.

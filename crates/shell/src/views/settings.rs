@@ -434,8 +434,10 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             if st.win11 {
-                l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+                let detail = if cfg.bar.floating_panels { tr("Open panels without moving the icons on the bar") } else { tr("Expand inside the bar when there is room") };
+                l.toggle(tr("Floating panels"), detail, cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
             }
+            l.toggle(tr("Close panels when the pointer leaves"), tr("Return within half a second to keep them open"), cfg.bar.auto_close_panels, |c| c.bar.auto_close_panels ^= true);
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),

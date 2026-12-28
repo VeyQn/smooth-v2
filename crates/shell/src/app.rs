@@ -2,7 +2,8 @@
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
-use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::overlay::{in_the_middle, panel_owner, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::panel_leave::{Action as LeaveAction, Event as LeaveEvent, Guard as LeaveGuard};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::views::topic;
@@ -54,6 +55,8 @@ pub enum Tick {
     Tip,
     /// The pointer left a preview.
     Unhover,
+    /// Optional delayed dismissal of a panel the user opened.
+    PanelLeave,
     /// Nothing has come of what was started.
     Passing,
     LaunchRetry,
@@ -273,6 +276,7 @@ pub struct App {
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    panel_leave: LeaveGuard,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     active: bool,
@@ -431,6 +435,7 @@ impl App {
             focus: None,
             focus_name: String::new(),
             soft: false,
+            panel_leave: LeaveGuard::default(),
             before: 0,
             passing: None,
             active: false,
@@ -863,6 +868,7 @@ impl App {
                     self.close(false);
                 }
             }
+            Tick::PanelLeave => self.check_panel_leave(LeaveEvent::Deadline),
             Tick::FullscreenEdge => self.poll_fullscreen_edge(),
             Tick::DesktopCheck => self.check_desktop(),
             Tick::Reveal if self.snip.active() => (),
@@ -2401,6 +2407,61 @@ impl App {
     pub fn panel(&self) -> Option<&What> {
         self.shown.panel.as_ref().map(|p| &p.what)
     }
+    pub fn reset_panel_leave(&mut self) {
+        if self.panel_leave != LeaveGuard::Unarmed {
+            self.panel_leave = LeaveGuard::Unarmed;
+            self.cancel(Tick::PanelLeave);
+        }
+    }
+    /// Do no work on an idle desktop. A real pointer event starts the
+    /// one-shot timer. At expiry ask Windows for the current position, even
+    /// if it left our input region or crossed to a different display.
+    pub fn check_panel_leave(&mut self, event: LeaveEvent) {
+        let Some(p) = self.shown.panel.as_ref() else { return };
+        if !self.st.cfg.bar.auto_close_panels || self.soft || in_the_middle(&p.what) {
+            return;
+        }
+        if self.shown.menu.is_some()
+            || self.shown.picker.is_some()
+            || self.shown.held.is_some()
+            || self.shown.cargo.is_some()
+            || self.tray_menu.is_some()
+            || self.tray_click.is_some()
+            || !matches!(self.grab, crate::input::Grab::None)
+            || self.taking.is_some()
+            || self.st.bin.dragging()
+            || self.st.bin.busy
+            || self.snip.active()
+            || self.st.wifi_ask.is_some()
+            || self.composing()
+            || matches!(self.st.field, Some(Field::WifiPassword | Field::Todo | Field::Agenda | Field::Timer | Field::FolderName))
+            || matches!(p.what, What::Widget(Island::Apps)) && matches!(self.st.dock.page, crate::dock::Page::Edit(_) | crate::dock::Page::Import)
+        {
+            return self.reset_panel_leave();
+        }
+        let Some(screen) = self.screen(p.monitor) else { return };
+        let zone = match event {
+            // The pointer can leave the rounded corner while still inside
+            // its bounding rectangle. Always schedule a real position check.
+            LeaveEvent::WindowExit(h) if h == screen.input => crate::panel_leave::Zone::Near,
+            LeaveEvent::WindowExit(_) => return,
+            LeaveEvent::Pointer(x, y) => {
+                let Some(z) = screen.panel_zone(&p.what, (x, y)) else { return };
+                z
+            }
+            LeaveEvent::Deadline => {
+                let Some(z) = screen.panel_zone(&p.what, self.pointer()) else { return };
+                z
+            }
+        };
+        let pending = matches!(self.panel_leave, LeaveGuard::Left(_));
+        match self.panel_leave.observe(Instant::now(), zone, matches!(event, LeaveEvent::Pointer(..))) {
+            LeaveAction::Keep if pending => self.cancel(Tick::PanelLeave),
+            LeaveAction::Keep => {}
+            LeaveAction::Check(t) => self.at(Tick::PanelLeave, t),
+            LeaveAction::Close => self.close(true),
+        }
+    }
     /// The screen to open something on when nobody said which.
     pub fn here(&self) -> isize {
         let (x, y) = util::cursor();
@@ -2417,6 +2478,7 @@ impl App {
 
     // Also run when another panel replaces this one without a close event.
     fn leave_panel(&mut self) {
+        self.reset_panel_leave();
         match self.panel() {
             Some(What::Start) => {
                 self.cancel(Tick::Files);
@@ -2456,12 +2518,7 @@ impl App {
         } else {
             monitor
         };
-        let island = match &what {
-            What::Widget(i) => *i,
-            What::Weather | What::Quick(_) | What::Agenda => Island::Status,
-            What::Start | What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
-        };
+        let island = panel_owner(&what).unwrap_or(if matches!(what, What::Windows(_)) { Island::Apps } else { Island::Pill });
         // When a nested Quick page opens, keep the original trigger, even
         // when the panel was launched from the tray instead of Status.
         let prior = self.shown.panel.as_ref().filter(|p| p.continues(monitor, &what) && from.is_none());
@@ -2487,6 +2544,10 @@ impl App {
             self.leave_panel();
         }
         let was = std::mem::take(&mut self.soft);
+        self.reset_panel_leave();
+        if self.st.cfg.bar.auto_close_panels && source.is_some() && !in_the_middle(&what) {
+            self.panel_leave = LeaveGuard::Inside;
+        }
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from, source });
         self.cancel_launch_focus();
         self.shown.tip = None;
@@ -2521,6 +2582,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.reset_panel_leave();
         if self.panel() != Some(&what) {
             self.st.preview_start = 0;
         }
@@ -2703,6 +2765,7 @@ impl App {
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, slot: Slot, x: f32, y: f32) {
+        self.reset_panel_leave();
         self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);
@@ -3023,6 +3086,9 @@ impl App {
         f(&mut self.st.cfg);
         self.st.cfg.repair();
         let now = self.st.cfg.clone();
+        if was.bar.auto_close_panels != now.bar.auto_close_panels {
+            self.reset_panel_leave();
+        }
         if was == now {
             return;
         }

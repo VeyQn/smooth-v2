@@ -10,6 +10,8 @@ pub struct BarStyle {
     size: Size,
     edge: Edge,
     floating_panels: bool,
+    #[serde(default)]
+    auto_close_panels: bool,
     hide: Hide,
     reserve_space: bool,
     icon_size: f32,
@@ -45,6 +47,7 @@ impl BarStyle {
             size: c.general.size,
             edge: b.edge,
             floating_panels: b.floating_panels,
+            auto_close_panels: b.auto_close_panels,
             hide: b.hide,
             reserve_space: b.reserve_space,
             icon_size: b.icon_size,
@@ -72,6 +75,7 @@ impl BarStyle {
         let b = &mut c.bar;
         b.edge = self.edge;
         b.floating_panels = self.floating_panels;
+        b.auto_close_panels = self.auto_close_panels;
         b.hide = self.hide;
         b.reserve_space = self.reserve_space;
         b.icon_size = self.icon_size;
@@ -104,6 +108,7 @@ mod tests {
         source.bar.use_preset("Private display", Preset::Mac);
         source.feeds.screen_time = true;
         source.bar.edge = Edge::Bottom;
+        source.bar.auto_close_panels = true;
         source.general.size = Size::Veyqn;
         source.look.glass = Glass::Solid;
         source.look.accent = "#ff12ab".into();
@@ -125,6 +130,13 @@ mod tests {
         assert!(!destination.feeds.screen_time);
         undo.apply(&mut destination);
         assert_eq!(before, destination);
+    }
+
+    #[test]
+    fn earlier_styles_keep_manual_dismissal() {
+        let mut old = serde_json::to_value(BarStyle::capture(&Config::default())).unwrap();
+        old.as_object_mut().unwrap().remove("auto_close_panels");
+        assert!(!BarStyle::parse(&serde_json::to_vec(&old).unwrap()).unwrap().auto_close_panels);
     }
 
     #[test]

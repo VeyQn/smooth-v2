@@ -336,14 +336,19 @@ impl Glass {
     /// pinned contents. Prepare the clip and opacity while still invisible.
     pub fn unfold(&self, scale: f32, motion: Motion) -> Result<()> {
         let target = self.target();
+        self.grow_from(folded(target, self.anchor().1, scale, motion), motion)
+    }
+    /// A button on shared glass opens a new surface at the original
+    /// button bounds while its neighbours make room in the same row.
+    pub fn grow_from(&self, start: Shape, motion: Motion) -> Result<()> {
+        let target = self.target();
         let ay = self.anchor().1;
         // The closing zoom must also stay on this edge, even on a quick dismissal.
         self.root.SetCenterPoint(Vector3 { X: target.rect.cx(), Y: target.rect.y + target.rect.h * ay, Z: 0.0 })?;
-        let start = folded(target, ay, scale, motion);
-        self.move_to(start, None)?;
-        if start == target {
+        if motion.reduced || start == target {
             return self.show();
         }
+        self.move_to(start, None)?;
         self.move_to(target, motion.panel())?;
         fade(&self.root, Some(0.0), 1.0, motion.content_in(), Duration::ZERO)?;
         self.root.SetIsVisible(true)?;

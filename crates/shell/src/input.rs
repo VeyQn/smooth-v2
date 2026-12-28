@@ -2,6 +2,7 @@
 use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
+use crate::panel_leave::Event as LeaveEvent;
 use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
@@ -112,6 +113,15 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
+        if self.st.cfg.bar.auto_close_panels && self.shown.panel.is_some() {
+            match &e {
+                Ev::Move(_, x, y) if self.last != (*x, *y) => self.check_panel_leave(LeaveEvent::Pointer(*x, *y)),
+                Ev::Leave(h) if !self.run.hands_off => self.check_panel_leave(LeaveEvent::WindowExit(*h)),
+                Ev::Key(_) | Ev::Char(_) | Ev::Ime(_) => self.reset_panel_leave(),
+                Ev::Press(_, _, x, y) | Ev::Wheel(_, _, x, y) => self.check_panel_leave(LeaveEvent::Pointer(*x, *y)),
+                _ => {}
+            }
+        }
         match e {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
@@ -777,7 +787,7 @@ impl App {
             _ => None,
         }
     }
-    fn composing(&self) -> bool {
+    pub(crate) fn composing(&self) -> bool {
         self.st.field.and_then(|f| self.st.drafts.get(&f)).is_some_and(TextBox::composing)
     }
     fn cancel_ime(&mut self) {

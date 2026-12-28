@@ -59,13 +59,17 @@ Scroll over Apps to reach more icons or search the overflow. Right-click a pin t
 
 Click the bin for recent items, restore an item or open the full Windows Recycle Bin. Drag local files or folders toward the bin. When the lid lifts, release on the bin or the **Drop to recycle** target to review a request to recycle them. Cancel to keep the originals. Emptying the bin uses the Windows confirmation dialog.
 
+### Panel behavior
+
+On Windows 11, choose **Settings → Bar → Floating panels**. Leave it on to keep the row still. Turn it off to expand widgets in the bar when there is room. Start expands at the app grid, **Win+V** at the music island and the calendar at the clock. The dock and grouped widgets keep their other buttons available.
+
+When a panel would hide a button or its widget is missing, the panel opens below a top bar or above a bottom bar. Windows 10 always uses this separate placement. The bar holds its layout while a panel is open, even when the song title changes. Sound, Wi-Fi and other Quick settings pages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
+
+**Settings → Bar → Close panels when the pointer leaves** is off by default. Turn it on to dismiss a panel half a second after leaving. Move back to the panel or its button to cancel. Near an edge or in the gap you have up to 1.2 seconds. Keyboard shortcuts and typing keep the panel open until the pointer visits it again. Dragging, editing, submenus and the Settings window are protected.
+
 ### Quick settings and notifications
 
-Start, Clipboard and the clock panel open below a top bar or above a bottom bar and leave the row in place. Start follows its button. **Win+V** opens Clipboard next to the music island, or at the center of the display edge if that island is hidden.
-
 Click the date and time for the current month. Select the month heading to switch to a single week. Select a day to view or add local events. Switch between **Calendar** and **Notifications** without changing your Stash or to-do selection on the music side.
-
-On Windows 10 all panels open separately. On Windows 11, **Floating panels** keeps the row still for other panels too. With that option off, a panel can expand in the row when there is room. When apps overflow or the panel would hide a button, it opens separately. The bar keeps that arrangement while the panel is open, even if the song title changes. Floating Quick settings unfolds from the top or bottom edge. Sound, Wi-Fi and other subpages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
 
 Click the network or volume icons. The microphone tile toggles mute. Its arrow opens input device and volume controls. Power settings are available from the gauge in the footer. The keyboard indicator shows the active input language. Use **Win + Space** to change it.
 

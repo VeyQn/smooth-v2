@@ -18,6 +18,7 @@ mod jobs;
 mod landing;
 mod layout;
 mod overlay;
+mod panel_leave;
 mod pick;
 mod private_store;
 mod render;

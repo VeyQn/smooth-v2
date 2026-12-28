@@ -142,6 +142,18 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                         targets(&st, ctx, w, content, &list, &mut issues);
                     }
                     match w {
+                        What::Settings(Page::Bar) => {
+                            let label = desktop_bar_core::i18n::tr("Close panels when the pointer leaves");
+                            let toggle = list.spots.iter().find(|s| s.label == label).expect("Bar settings must expose pointer dismissal");
+                            assert!(matches!(toggle.role, crate::ui::Role::Toggle(false)));
+                            let Act::Set(change) = &toggle.act else { panic!("missing pointer dismissal action") };
+                            let mut copy = st.cfg.clone();
+                            change(&mut copy);
+                            assert!(copy.bar.auto_close_panels);
+                            assert_eq!(copy.bar.floating_panels, st.cfg.bar.floating_panels);
+                            change(&mut copy);
+                            assert_eq!(copy, st.cfg);
+                        }
                         What::Clips => {
                             assert!(out.spots.iter().any(|s| matches!(s.act, Act::Paste(_)) && s.r.w >= 64.0 && s.r.h >= 34.0));
                         }
