@@ -1,5 +1,6 @@
 //! Custom maximized frames can paint an invisible resize border into the
-//! transparent gap. Trim only a verified padded edge. Never resize the app.
+//! transparent gap. Changing the frame never resizes the app. On exit,
+//! return any verified virtual insets to Explorer's actual work area.
 use super::*;
 
 const MARKER: PCWSTR = w!("DesktopBar.MicaFrame.v1");
@@ -60,7 +61,23 @@ fn fits(style: WINDOW_STYLE, raw: RECT, client: RECT, screen: RECT, strip: i32, 
         && (0..=if kind == Frame::Custom { 0 } else { 2 }).contains(&area.bottom.saturating_sub(client.bottom))
 }
 
-fn candidate(w: HWND, monitor: isize, strip: i32) -> Option<(u32, Frame)> {
+#[derive(Clone, Copy)]
+struct Measured {
+    owner: u32,
+    kind: Frame,
+    style: WINDOW_STYLE,
+    raw: RECT,
+    client: RECT,
+    screen: RECT,
+    work: RECT,
+}
+
+enum Check {
+    Trim(i32),
+    Exit,
+}
+
+fn measure(w: HWND, monitor: isize, check: Check) -> Option<Measured> {
     unsafe {
         if !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || !IsWindowVisible(w).as_bool() {
             return None;
@@ -77,19 +94,107 @@ fn candidate(w: HWND, monitor: isize, strip: i32) -> Option<(u32, Frame)> {
         if m.0 as isize != monitor || !GetMonitorInfoW(m, &mut info).as_bool() {
             return None;
         }
+        // Preserve the cheap foreground rejection on the frequent refresh
+        // path. A virtual edge over a game still needs the active Mica fix.
+        if matches!(check, Check::Trim(_)) && (kind == Frame::Custom || info.rcWork != info.rcMonitor) && GetForegroundWindow() == w {
+            return None;
+        }
         GetWindowRect(w, &mut raw).ok()?;
-        // A real work area normally clips the active frame. A virtual
-        // reservation over a game still needs the existing Mica fix.
-        if (GetForegroundWindow() == w && (kind == Frame::Custom || info.rcWork != info.rcMonitor))
-            || !fits(style, raw, client_bounds(w)?, info.rcMonitor, strip, kind)
-            || cloaked(w)
-            || moving_or_sizing(w)
-            || GetWindow(w, GW_OWNER).is_ok_and(|h| !h.is_invalid())
-        {
+        let client = client_bounds(w)?;
+        if let Check::Trim(strip) = check {
+            if !fits(style, raw, client, info.rcMonitor, strip, kind) {
+                return None;
+            }
+        }
+        if cloaked(w) || moving_or_sizing(w) || GetWindow(w, GW_OWNER).is_ok_and(|h| !h.is_invalid()) {
             return None;
         }
         let owner = pid(w);
-        (owner != 0 && owner != GetCurrentProcessId()).then_some((owner, kind))
+        (owner != 0 && owner != GetCurrentProcessId()).then_some(Measured { owner, kind, style, raw, client, screen: info.rcMonitor, work: info.rcWork })
+    }
+}
+
+/// Explorer knows nothing about the inset used over a background game.
+/// It may restore the full height but keep the old vertical offset.
+/// Retain the measurement only across the call that gives the taskbar back.
+pub struct VirtualFrame {
+    h: isize,
+    monitor: isize,
+    strip: i32,
+    before: Measured,
+}
+
+fn padded(area: RECT, pad: i32) -> Option<RECT> {
+    Some(RECT { left: area.left.checked_sub(pad)?, top: area.top.checked_sub(pad)?, right: area.right.checked_add(pad)?, bottom: area.bottom.checked_add(pad)? })
+}
+
+impl VirtualFrame {
+    pub fn capture(win: &Win, strip: i32, game_pid: u32, games: &[String]) -> Option<Self> {
+        if win.minimized || win.pid == game_pid {
+            return None;
+        }
+        let before = measure(hwnd(win.hwnd), win.monitor, Check::Exit)?;
+        if before.owner != win.pid
+            || before.work != before.screen
+            || !fits(before.style, before.raw, before.client, before.screen, strip, before.kind)
+            || known_game(win.hwnd, Some(&win.exe), games)
+            || (foreground() == win.hwnd && game_running())
+        {
+            return None;
+        }
+        Some(Self { h: win.hwnd, monitor: win.monitor, strip, before })
+    }
+
+    fn target(&self, now: &Measured) -> Option<RECT> {
+        let old = &self.before;
+        let (screen, work) = (now.screen, now.work);
+        if now.owner != old.owner
+            || now.kind != old.kind
+            || now.style != old.style
+            || screen != old.screen
+            || work.left < screen.left
+            || work.right > screen.right
+            || work.top < screen.top
+            || work.bottom > screen.bottom
+            || work.top >= work.bottom
+            || work.left >= work.right
+        {
+            return None;
+        }
+        let pad = screen.left.checked_sub(old.raw.left)?;
+        let target = padded(work, pad)?;
+        if now.raw == target {
+            return None;
+        }
+        // Reject further changes to the client, including entering fullscreen.
+        let inside = padded(now.raw, -pad)?;
+        if bottom_gap(inside, now.client)? != bottom_gap(strip_area(screen, self.strip)?, old.client)? {
+            return None;
+        }
+        let shifted =
+            |area: RECT| area.top.checked_add(self.strip) == Some(inside.top) && area.bottom.checked_add(self.strip) == Some(inside.bottom) && area.left == inside.left && area.right == inside.right;
+        (now.raw == old.raw || shifted(screen) || shifted(work)).then_some(target)
+    }
+
+    pub fn restore(self) {
+        let Some(now) = measure(hwnd(self.h), self.monitor, Check::Exit) else { return };
+        let Some(fit) = self.target(&now) else { return };
+        // Recheck process, monitor, placement, and drag state before posting.
+        // Never bring the window forward or wait for its UI thread.
+        DesktopFit {
+            h: self.h,
+            guard: FitGuard::Foreground,
+            monitor: self.monitor,
+            strip: self.strip,
+            process: now.owner,
+            screen: now.screen,
+            work: now.work,
+            style: now.style,
+            flags: SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING,
+            raw: now.raw,
+            fit,
+        }
+        .place();
     }
 }
 
@@ -144,7 +249,7 @@ impl FrameEdges {
     pub fn refresh(&mut self, targets: impl IntoIterator<Item = (isize, isize, i32)>) {
         for (h, monitor, strip) in targets {
             let w = hwnd(h);
-            let Some((owner, kind)) = candidate(w, monitor, strip) else { continue };
+            let Some(Measured { owner, kind, .. }) = measure(w, monitor, Check::Trim(strip)) else { continue };
             if let Some((saved, previous, keep)) = self.active.get_mut(&h) {
                 if *saved == owner && *previous == kind && marked(w, owner, kind) {
                     if number(w, DWMWA_NCRENDERING_ENABLED) == Some(1) {
@@ -201,6 +306,75 @@ mod tests {
 
     fn matches_edge(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, raw: RECT, client: RECT, screen: RECT, strip: i32) -> bool {
         frame(style, ex, "Chrome_WidgetWin_1").is_some_and(|kind| fits(style, raw, client, screen, strip, kind))
+    }
+
+    fn custom_at(screen: RECT, strip: i32, pad: i32, gap: i32) -> VirtualFrame {
+        let area = strip_area(screen, strip).unwrap();
+        let before = Measured {
+            owner: 7,
+            kind: if gap == 0 { Frame::Custom } else { Frame::Mica },
+            style: WINDOW_STYLE(if gap == 0 { 0x15cf0000 } else { 0x15c70000 }),
+            raw: padded(area, pad).unwrap(),
+            client: RECT { bottom: area.bottom - gap, ..area },
+            screen,
+            work: screen,
+        };
+        assert!(fits(before.style, before.raw, before.client, screen, strip, before.kind));
+        VirtualFrame { h: 10, monitor: 1, strip, before }
+    }
+
+    #[test]
+    fn exiting_with_a_background_game_removes_only_the_virtual_offset() {
+        for (x, y, pad) in [(0, 0, 8), (-1920, 0, 10), (0, -1080, 12), (2560, 345, 16)] {
+            let screen = RECT { left: x, top: y, right: x + 1920, bottom: y + 1080 };
+            for strip in [30, 58, 87, 116, -30, -58, -87, -116] {
+                for gap in [0, 1, 2] {
+                    let frame = custom_at(screen, strip, pad, gap);
+                    for work in [screen, RECT { bottom: screen.bottom - 48, ..screen }, RECT { top: y + 72, ..screen }, RECT { left: x + 60, ..screen }] {
+                        let expected = padded(work, pad).unwrap();
+                        let now = Measured { work, ..frame.before };
+                        assert_eq!(frame.target(&now), Some(expected));
+                        for base in [screen, work] {
+                            let shifted = RECT { top: base.top + strip, bottom: base.bottom + strip, ..base };
+                            let moved = Measured { raw: padded(shifted, pad).unwrap(), client: RECT { bottom: shifted.bottom - gap, ..shifted }, ..now };
+                            assert_eq!(frame.target(&moved), Some(expected));
+                        }
+                        let done = Measured { raw: expected, client: RECT { bottom: work.bottom - gap, ..work }, ..now };
+                        assert_eq!(frame.target(&done), None);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quitting_with_discord_shifted_by_58_pixels_respects_the_native_taskbar() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let frame = custom_at(screen, 58, 8, 0);
+        let restored = Measured { work: RECT { bottom: 1032, ..screen }, raw: RECT { left: -8, top: 50, right: 1928, bottom: 1146 }, client: RECT { top: 58, bottom: 1138, ..screen }, ..frame.before };
+        assert_eq!(frame.target(&restored), Some(RECT { left: -8, top: -8, right: 1928, bottom: 1040 }));
+    }
+
+    #[test]
+    fn exit_leaves_replaced_moved_and_fullscreen_windows_alone() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let frame = custom_at(screen, 58, 8, 0);
+        let now = Measured { work: RECT { bottom: 1032, ..screen }, ..frame.before };
+        for other in [
+            Measured { owner: 12, ..now },
+            Measured { kind: Frame::Mica, ..now },
+            Measured { style: now.style & !WS_MAXIMIZE, ..now },
+            Measured { screen: RECT { bottom: 1200, ..screen }, ..now },
+            Measured { work: RECT { top: -1, ..screen }, ..now },
+            Measured { work: RECT { bottom: 0, ..screen }, ..now },
+            Measured { raw: screen, client: screen, ..now },
+            Measured { raw: padded(screen, 8).unwrap(), client: screen, ..now },
+            Measured { client: RECT { bottom: 1078, ..now.client }, ..now },
+            Measured { raw: RECT { top: 51, ..now.raw }, client: RECT { top: 59, ..now.client }, ..now },
+            Measured { raw: RECT { bottom: 1146, ..now.raw }, client: RECT { bottom: 1135, ..now.client }, ..now },
+        ] {
+            assert_eq!(frame.target(&other), None);
+        }
     }
 
     #[test]

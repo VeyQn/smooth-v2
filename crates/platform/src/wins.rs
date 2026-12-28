@@ -558,7 +558,7 @@ pub fn elevated(pid: u32) -> bool {
 }
 
 mod frame_edges;
-pub use frame_edges::FrameEdges;
+pub use frame_edges::{FrameEdges, VirtualFrame};
 mod presentation;
 pub use presentation::{spans_display, Presentation};
 

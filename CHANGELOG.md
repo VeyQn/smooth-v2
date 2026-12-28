@@ -1,5 +1,13 @@
 # Changes
 
+## 0.11.7
+
+Modified on 2026-12-28 from version 0.11.6.
+
+- Fixed a Windows 11 issue where quitting Desktop Bar with a fullscreen game still open could leave a maximized Discord or Chromium window partly off-screen. The bar checks the work area Windows restores and clears a leftover offset on matching windows without changing focus.
+- The correction runs only during a normal exit. It skips games and any window that you moved, resized or that already fits the new work area.
+- The one-time Windows key setup from 0.11.6 carries over automatically.
+
 ## 0.11.6
 
 Modified on 2026-12-28 from version 0.11.5.

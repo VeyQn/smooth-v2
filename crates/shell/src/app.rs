@@ -3407,6 +3407,28 @@ impl App {
         win::retiring();
         self.quit = true;
     }
+
+    fn virtual_frames(&self) -> Vec<wins::VirtualFrame> {
+        let mut frames = Vec::new();
+        if self.st.win11 && self.reserves_space() && !self.run.hands_off {
+            for screen in &self.screens {
+                let id = screen.m.id;
+                let Some(&game) = self.presentations.get(&id) else { continue };
+                let owner = wins::pid(util::hwnd(game));
+                if owner == 0 || screen.reserved() {
+                    continue;
+                }
+                let strip = edge_offset(self.st.cfg.bar.edge, screen.strip_height());
+                for win in self.st.wins.iter().filter(|win| win.monitor == id && win.hwnd != game) {
+                    if let Some(frame) = wins::VirtualFrame::capture(win, strip, owner, &self.st.cfg.games.exes) {
+                        frames.push(frame);
+                    }
+                }
+            }
+        }
+        frames
+    }
+
     fn leave(&mut self) {
         self.set_admin_key(false);
         win::retiring();
@@ -3424,6 +3446,7 @@ impl App {
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        let frames = self.virtual_frames();
         // ABM_REMOVE needs its registered HWND to still exist.
         for s in &mut self.screens {
             s.forget_strip();
@@ -3434,6 +3457,9 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
+            for frame in frames {
+                frame.restore();
+            }
         }
     }
 
