@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use windows::core::{Error, Result, HSTRING};
-use windows::Win32::Foundation::{ERROR_PATH_NOT_FOUND, E_FAIL};
+use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_PATH_NOT_FOUND, E_FAIL};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -87,7 +87,7 @@ pub fn installed_exe() -> Option<PathBuf> {
     Some(paths().ok()?.0.join(EXE))
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.to_str().zip(b.to_str()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
@@ -312,18 +312,39 @@ fn install_for(replacing: Option<(u32, Version)>) -> Result<()> {
 
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Result<()> {
+    let (home, shortcut) = paths()?;
+    let to = home.join(EXE);
+    let this_copy = same_path(&std::env::current_exe()?, &to);
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let helper = manual_launch("", |key| std::env::var_os(key).is_some()) && crate::key_task::needs_removal();
+    // Only the installed copy can ask Windows to withdraw an approval.
+    // Forward an explicit uninstall from a download before showing any
+    // prompts or stopping the bar. Never launch a user copy elevated.
+    if helper && !this_copy {
+        if crate::key_task::elevated() || !local_path(&to.to_string_lossy()) || update::product_version(&to).is_none_or(|v| v < (0, 11, 6)) {
+            return Err(E_FAIL.into());
+        }
+        Command::new(&to).arg("--uninstall").spawn()?;
+        return Ok(());
+    }
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
     if ask(tr("Remove Desktop Bar from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let (home, shortcut) = paths()?;
-    let to = home.join(EXE);
-    let this_copy = std::env::current_exe()? == to;
     stop(None)?;
+    let cleanup = if helper { crate::admin_key::uninstall() } else { Ok(()) };
+    if let Err(e) = cleanup {
+        if !crate::key_task::elevated() {
+            let _ = Command::new(&to).spawn();
+        }
+        if e.code() == ERROR_CANCELLED.to_hresult() {
+            return Ok(());
+        }
+        return Err(e);
+    }
     desktop_bar_platform::banners::restore();
     taskbar::restore();
     crate::guard::cleanup();
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     set_autostart(false)?;
     // Keep both the executable and the saved line if restoration needs attention.
     claude_undo().map_err(|e| Error::new(E_FAIL, e))?;

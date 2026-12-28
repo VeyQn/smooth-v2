@@ -112,6 +112,7 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         for edge in [Edge::Top, Edge::Bottom] {
             st.cfg.bar.edge = edge;
             st.admin_key = if edge == Edge::Top { crate::admin_key::Status::Off } else { crate::admin_key::Status::Active };
+            st.key_setup = if edge == Edge::Top { crate::key_task::Setup::Off } else { crate::key_task::Setup::Installed };
             st.cfg.batteries.pins = (edge == Edge::Bottom).then(|| vec![st.batteries.items[2].key(), 123]);
             st.updates.reset();
             if edge == Edge::Bottom {
@@ -158,6 +159,7 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                     match w {
                         What::Settings(Page::Keys) => {
                             assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::AdminKey(on) if on == (edge == Edge::Top))).count(), 1);
+                            assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::AdminSetup(on) if on == (edge == Edge::Top))).count(), 1);
                         }
                         What::Settings(Page::About | Page::Privacy) => {
                             let offered = edge == Edge::Bottom;

@@ -26,7 +26,11 @@ struct Image {
 const RECOVERY: Image = Image { folder: "Recovery", name: "desktop-bar-recovery.exe", bytes: include_bytes!(concat!(env!("OUT_DIR"), "/desktop-bar-recovery.exe")) };
 const WIN_KEY: Image = Image { folder: "WindowsKey", name: "desktop-bar-win-key.exe", bytes: include_bytes!(concat!(env!("OUT_DIR"), "/desktop-bar-win-key.exe")) };
 
-fn digest(bytes: &[u8]) -> io::Result<String> {
+pub(crate) fn key_image() -> &'static [u8] {
+    WIN_KEY.bytes
+}
+
+pub(crate) fn digest(bytes: &[u8]) -> io::Result<String> {
     use std::fmt::Write;
     let mut hash = [0u8; 32];
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }.ok().map_err(io::Error::other)?;
@@ -52,7 +56,7 @@ fn local(path: &Path) -> io::Result<()> {
     }
 }
 
-fn open_image(path: &Path) -> io::Result<(File, Vec<u8>)> {
+pub(crate) fn open_image(path: &Path) -> io::Result<(File, Vec<u8>)> {
     local(path)?;
     let mut file = File::options().read(true).share_mode(FILE_SHARE_READ.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
     let meta = file.metadata()?;

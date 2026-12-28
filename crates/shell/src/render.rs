@@ -46,6 +46,10 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         let scale = scale * size.factor();
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        if has("helper-active") {
+            st.key_setup = crate::key_task::Setup::Installed;
+            st.admin_key = crate::admin_key::Status::Active;
+        }
         st.cfg.general.size = size;
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "game-notification" {

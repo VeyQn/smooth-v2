@@ -63,6 +63,8 @@ extern "system" {
     fn GetCurrentProcess() -> RawHandle;
     fn OpenProcess(access: u32, inherit: i32, id: u32) -> RawHandle;
     fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> RawHandle;
+    fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> RawHandle;
+    fn ReleaseMutex(mutex: RawHandle) -> i32;
     fn SetEvent(handle: RawHandle) -> i32;
     fn ResetEvent(handle: RawHandle) -> i32;
     fn WaitForSingleObject(handle: RawHandle, ms: u32) -> u32;
@@ -89,6 +91,8 @@ extern "system" {
     fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const RawHandle, ms: u32, mask: u32, flags: u32) -> u32;
     fn SendInput(n: u32, batch: *const Input, size: i32) -> u32;
     fn AllowSetForegroundWindow(id: u32) -> i32;
+    fn FindWindowExW(parent: usize, after: usize, class: *const u16, title: *const u16) -> usize;
+    fn GetPropW(window: usize, key: *const u16) -> usize;
 }
 
 fn handle(h: RawHandle) -> Option<OwnedHandle> {
@@ -239,17 +243,58 @@ unsafe extern "system" fn hook(code: i32, w: usize, l: isize) -> isize {
     answer
 }
 
-fn run() -> Option<()> {
-    let mut args = std::env::args().skip(1);
-    let window: usize = args.next()?.parse().ok()?;
-    let id = args.next()?;
-    if args.next().is_some() || !valid_id(&id) || window == 0 {
-        return None;
+// Task Scheduler runs only the fixed protected image. A manual Run in
+// Task Scheduler without a requesting bar returns before installing a hook.
+fn requesting_bar() -> Option<(usize, String)> {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let class = wide("DesktopBarShellHost");
+    let names = win_events::NONCE.map(wide);
+    let mut window = 0;
+    for _ in 0..32 {
+        window = unsafe { FindWindowExW(0, window, class.as_ptr(), std::ptr::null()) };
+        if window == 0 {
+            break;
+        }
+        let [a, b] = names.each_ref().map(|n| unsafe { GetPropW(window, n.as_ptr()) });
+        if a != 0 && b != 0 {
+            return Some((window, format!("{a:016x}{b:016x}")));
+        }
     }
+    None
+}
+
+fn request(args: &[String], find: impl FnOnce() -> Option<(usize, String)>) -> Option<(usize, String)> {
+    let (window, id) = match args {
+        [flag] if flag == win_events::WITH_BAR => find()?,
+        [host, nonce] => (host.parse().ok()?, nonce.clone()),
+        _ => return None,
+    };
+    (window != 0 && valid_id(&id)).then_some((window, id))
+}
+
+// The normal app cannot reliably open an elevated process by PID. Ownership
+// of this mutex lets the app detect even an unexpected helper exit.
+struct Lifetime(OwnedHandle);
+impl Lifetime {
+    fn claim(id: &str) -> Option<Self> {
+        let name: Vec<_> = win_events::lifetime(id).encode_utf16().chain([0]).collect();
+        let handle = handle(unsafe { OpenMutexW(SYNCHRONIZE | 1, 0, name.as_ptr()) })?;
+        (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == 0).then(|| Self(handle))
+    }
+}
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
+    }
+}
+
+fn run() -> Option<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
     let this = token(unsafe { GetCurrentProcess() })?;
     if !full(&this) {
         return None;
     }
+    let (window, id) = request(&args, requesting_bar)?;
     let mut class = [0u16; 64];
     let n = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
     if n <= 0 || !class[..n as usize].iter().copied().eq("DesktopBarShellHost".encode_utf16()) {
@@ -262,6 +307,7 @@ fn run() -> Option<()> {
         return None;
     }
     let ready = event(&id, 1, EVENT_MODIFY_STATE)?;
+    let _lifetime = Lifetime::claim(&id)?;
     let session = Session { host, parent, stop: event(&id, 0, SYNCHRONIZE)?, tap: event(&id, 2, EVENT_MODIFY_STATE)?, claim: event(&id, 3, EVENT_MODIFY_STATE)?, press: Press::default() };
     if !session.live() {
         return None;
@@ -303,6 +349,19 @@ mod tests {
     use std::mem::{align_of, offset_of};
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, KEYBDINPUT};
     use windows::Win32::UI::WindowsAndMessaging::{KBDLLHOOKSTRUCT, MSG};
+
+    #[test]
+    fn on_demand_requires_a_live_host_and_no_extra_arguments() {
+        let nonce = "0123456789abcdef9876543210abcdef".to_owned();
+        let task = win_events::WITH_BAR.to_owned();
+        let host = || Some((15, nonce.clone()));
+        assert_eq!(request(std::slice::from_ref(&task), host), host());
+        assert_eq!(request(std::slice::from_ref(&task), || None), None);
+        assert_eq!(request(&["15".into(), nonce.clone()], || panic!()), host());
+        for args in [vec![], vec![task.clone(), nonce.clone()], vec!["0".into(), nonce.clone()], vec!["15".into(), "other".into()], vec![task, "15".into(), nonce.clone()]] {
+            assert_eq!(request(&args, || panic!()), None);
+        }
+    }
 
     #[test]
     fn standalone_layouts_match_windows() {

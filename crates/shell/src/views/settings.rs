@@ -584,23 +584,40 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.win_key,
                 |c| c.general.win_key ^= true,
             );
-            if cfg.general.win_key {
-                use crate::admin_key::Status;
-                let title = tr("Administrator games and apps");
-                let (sub, label, enable) = match st.admin_key {
-                    Status::Off => (tr("Approve a Windows key helper for this session. Desktop Bar keeps normal permissions."), tr("Enable"), true),
-                    Status::Waiting => (tr("Waiting for Windows approval…"), tr("Cancel"), false),
-                    Status::Active => (tr("Windows key helper active until Desktop Bar exits."), tr("Turn off"), false),
-                    Status::Failed => (tr("Helper unavailable. Approve with the same Windows account."), tr("Try again"), true),
-                };
-                l.button(title, sub, label, Act::AdminKey(enable));
-            }
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             if cfg.feeds.clipboard {
                 l.toggle("Win+V", tr("What you copied, with pictures and a search"), cfg.general.clips_key, |c| c.general.clips_key ^= true);
             } else {
                 l.button("Win+V", tr("Needs “Remember what I copy”, under Privacy"), tr("Privacy"), Act::Open(What::Settings(Page::Privacy)));
+            }
+            use crate::admin_key::Status;
+            use crate::key_task::Setup;
+            let auto = st.key_setup.automatic();
+            if cfg.general.win_key || auto || st.key_setup == Setup::Changing {
+                l.section(tr("Administrator games and apps"));
+                let title = tr("Start with Desktop Bar");
+                match st.key_setup {
+                    Setup::Off => l.button(title, tr("Approve once to install an on-demand task. Only the Windows key helper runs as administrator."), tr("Set up"), Act::AdminSetup(true)),
+                    Setup::Installed => l.button(title, tr("Starts automatically when the Windows key is enabled."), tr("Remove"), Act::AdminSetup(false)),
+                    Setup::Repair | Setup::Failed => l.button(title, tr("Setup incomplete. Use the same Windows account."), tr("Try again"), Act::AdminSetup(true)),
+                    Setup::RemovalFailed => l.button(title, tr("Could not remove the helper. Try again."), tr("Remove"), Act::AdminSetup(false)),
+                    Setup::Changing => l.note(tr("Waiting for Windows approval…")),
+                    Setup::Checking => l.note(tr("Working…")),
+                    Setup::Elevated => l.note(tr("Desktop Bar is already running as administrator.")),
+                    Setup::Portable => l.note(tr("Install Desktop Bar to enable automatic startup.")),
+                }
+                if cfg.general.win_key && !st.key_setup.busy() && st.key_setup != Setup::Elevated {
+                    let (sub, label, enable) = match st.admin_key {
+                        Status::Off if auto => (tr("The helper is paused until the bar restarts."), tr("Start"), true),
+                        Status::Off => (tr("Approve a Windows key helper for this session. Desktop Bar keeps normal permissions."), tr("Enable"), true),
+                        Status::Waiting if auto => (tr("Working…"), tr("Cancel"), false),
+                        Status::Waiting => (tr("Waiting for Windows approval…"), tr("Cancel"), false),
+                        Status::Active => (tr("Windows key helper active until Desktop Bar exits."), tr("Turn off"), false),
+                        Status::Failed => (tr("Helper unavailable. Approve with the same Windows account."), tr("Try again"), true),
+                    };
+                    l.button(tr("This session"), sub, label, Act::AdminKey(enable));
+                }
             }
             l.section(tr("All shortcuts"));
             for (k, t) in [

@@ -45,9 +45,12 @@ Each settings folder runs one bar. Opening the shortcut again brings up settings
 
 ### Windows key in administrator games and apps
 
-Leave Desktop Bar running with normal permissions. If pressing the Windows key in an elevated game opens Windows Start, turn on **Settings → Shortcuts → Windows key**, then choose **Administrator games and apps → Enable**. Approve **Desktop Bar Windows Key** (`desktop-bar-win-key.exe`) in the Windows prompt with the same Windows account. A tap of either Windows key can then open Desktop Bar's Start menu over elevated apps. The helper leaves key combinations to Windows.
+If tapping the Windows key in an administrator app opens Windows Start, enable **Settings → Shortcuts → Windows key**. Under **Administrator games and apps**, choose how long you want the helper to run.
 
-Use **Turn off** to stop the helper. Turning off **Windows key**, quitting or restarting Desktop Bar also stops it. Approval lasts for this session only. The helper has no sign-in task, cannot launch apps, and sends only a Start request. It does not save keystrokes. Secure desktops, other accounts and games that block shortcuts may still use Windows Start or ignore the key.
+- **Start with Desktop Bar → Set up** is available on installed copies. Approve the setup once with the same Windows administrator account. It installs the helper in Program Files and adds a visible, on-demand task named **Desktop Bar - Windows Key** followed by your Windows account ID. It starts when Desktop Bar needs it and survives normal updates. Use **Remove** to withdraw approval.
+- **This session → Enable** asks Windows for approval each time you enable the helper. This option works on portable copies too. **Turn off** pauses the helper for the current session.
+
+Quitting the bar or turning off **Windows key** stops the helper. Only the helper (`desktop-bar-win-key.exe`) runs elevated during normal use. Desktop Bar and its launcher keep their usual permissions. The helper sends only a Start request, leaves combinations to Windows and saves no keystrokes. Windows security screens, other accounts and games that block shortcuts may still use Windows Start or ignore the key. If the approved task is removed or needs repair, return to **Shortcuts** to set it up again.
 
 ### Layout and apps
 

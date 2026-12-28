@@ -1,5 +1,13 @@
 # Changes
 
+## 0.11.6
+
+Modified on 2026-12-28 from version 0.11.5.
+
+- Fixed the gray strip that could appear below the bar when a maximized Discord window lost focus. The fix leaves the window in place and restores its frame when it regains focus.
+- Installed copies now offer **Settings → Shortcuts → Start with Desktop Bar → Set up**. Approve once with your Windows account to start the Windows key helper automatically for administrator games and apps. Only the helper runs elevated during normal use.
+- You can still enable it for one session, pause it, or remove the automatic setup. Normal bar updates keep the approved helper. Users who leave it off get no new startup task or approval prompts.
+
 ## 0.11.5
 
 Modified on 2026-12-28 from version 0.11.4.

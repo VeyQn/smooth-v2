@@ -12,7 +12,7 @@ use windows::Win32::System::Variant::VARIANT;
 const DESCRIPTION: &str = "Start Desktop Bar at sign-in for this account.";
 pub const ARG: &str = "--startup";
 
-fn current_user() -> Result<String> {
+pub(crate) fn current_user() -> Result<String> {
     // The SID follows an account rename. No password or session token is stored.
     #[repr(C)]
     struct Buffer {

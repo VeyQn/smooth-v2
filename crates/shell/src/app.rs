@@ -515,6 +515,7 @@ impl App {
         if !run.trial && !run.hands_off {
             a.launcher = wins::Launcher::connect(a.link.post(Msg::Windows)).ok();
             a.sync_native_start();
+            a.change_key_setup(None);
         }
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
@@ -1231,6 +1232,7 @@ impl App {
         match m {
             Msg::Key(k) => self.key(k),
             Msg::AdminKey(id, notice) => self.admin_key_notice(id, notice),
+            Msg::AdminSetup(setup, start) => self.key_setup_done(setup, start),
             Msg::Players(_) | Msg::Track(_) if !st.cfg.home.media => (),
             Msg::Players(players) => {
                 st.players = players;
@@ -1784,9 +1786,7 @@ impl App {
 
     fn take_keys(&mut self) {
         self.sync_native_start();
-        if !self.st.cfg.general.win_key || self.run.trial || self.run.hands_off {
-            self.set_admin_key(false);
-        }
+        self.sync_admin_key();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         let alt_tab = !self.run.trial && g.alt_tab;
@@ -2303,15 +2303,17 @@ impl App {
         } else {
             self.desktop_alignment.clear();
         }
-        // The compositor clips native AppBar reservations itself. Only
-        // the virtual edge over a presentation can expose the Mica band.
-        if !self.presentations.is_empty() && self.reserves_space() && !self.run.hands_off {
-            let screens = &self.screens;
+        // An inactive custom frame can expose its resize border at either
+        // a native or virtual edge, even when no game is running.
+        if self.st.win11 && self.reserves_space() && !self.run.hands_off && !self.run.trial {
+            let wins = &self.st.wins;
             let edge = self.st.cfg.bar.edge;
-            self.frame_edges.refresh(self.st.wins.iter().filter(|w| !w.minimized).filter_map(|w| {
-                let s = screens.iter().find(|s| s.m.id == w.monitor)?;
-                (!s.reserved() && self.presentations.contains_key(&w.monitor)).then(|| (w.hwnd, w.monitor, edge_offset(edge, s.strip_height())))
-            }));
+            let edges = self.screens.iter().filter_map(|s| {
+                let monitor = s.m.id;
+                let eligible = if s.reserved() { !self.covered.contains(&monitor) && s.strip_settled() } else { self.presentations.contains_key(&monitor) };
+                eligible.then(|| (monitor, edge_offset(edge, s.strip_height())))
+            });
+            self.frame_edges.refresh(edges.flat_map(|(monitor, strip)| wins.iter().filter(move |w| !w.minimized && w.monitor == monitor).map(move |w| (w.hwnd, monitor, strip))));
         } else {
             self.frame_edges.refresh([]);
         }

@@ -1,9 +1,24 @@
-//! A maximized Chromium window using Mica can paint its invisible resize
-//! border in the floating bar's transparent gap. Keep the app's own client
-//! intact. Only change the two DWM appearance settings, never window bounds.
+//! Custom maximized frames can paint an invisible resize border into the
+//! transparent gap. Trim only a verified padded edge. Never resize the app.
 use super::*;
 
 const MARKER: PCWSTR = w!("DesktopBar.MicaFrame.v1");
+const INACTIVE: PCWSTR = w!("DesktopBar.InactiveFrame.v1");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Mica,
+    Custom,
+}
+
+impl Frame {
+    fn marker(self) -> PCWSTR {
+        match self {
+            Self::Mica => MARKER,
+            Self::Custom => INACTIVE,
+        }
+    }
+}
 
 fn number(w: HWND, attr: DWMWINDOWATTRIBUTE) -> Option<i32> {
     let mut n = 0i32;
@@ -15,14 +30,23 @@ fn set(w: HWND, attr: DWMWINDOWATTRIBUTE, n: i32) -> bool {
     unsafe { DwmSetWindowAttribute(w, attr, (&n as *const i32).cast(), size_of::<i32>() as u32).is_ok() }
 }
 
-fn matches_edge(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, raw: RECT, client: RECT, screen: RECT, strip: i32) -> bool {
-    if !ex.contains(WS_EX_NOREDIRECTIONBITMAP)
-        || (ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)).0 != 0
-        || style.contains(WS_SYSMENU)
-        || !style.contains(WS_MINIMIZEBOX)
-    {
-        return false;
+fn frame(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, class: &str) -> Option<Frame> {
+    if !ex.contains(WS_EX_NOREDIRECTIONBITMAP) || (ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)).0 != 0 || !style.contains(WS_MINIMIZEBOX) {
+        return None;
     }
+    if !style.contains(WS_SYSMENU) && class.starts_with("Chrome_WidgetWin_") {
+        Some(Frame::Mica)
+    } else if class == "Zed::Window" && style.contains(WS_SYSMENU) && ex.contains(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE) {
+        // The custom frame also used by Discord has a real system menu
+        // and a full-height client. Its inactive border can paint even
+        // with a settled Windows AppBar and no fullscreen presentation.
+        Some(Frame::Custom)
+    } else {
+        None
+    }
+}
+
+fn fits(style: WINDOW_STYLE, raw: RECT, client: RECT, screen: RECT, strip: i32, kind: Frame) -> bool {
     let pad = screen.left.saturating_sub(raw.left);
     if !(1..=48).contains(&pad) {
         return false;
@@ -33,19 +57,20 @@ fn matches_edge(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, raw: RECT, client: REC
         && client.left == area.left
         && client.right == area.right
         && client.top == area.top
-        && (0..=2).contains(&area.bottom.saturating_sub(client.bottom))
+        && (0..=if kind == Frame::Custom { 0 } else { 2 }).contains(&area.bottom.saturating_sub(client.bottom))
 }
 
-fn candidate(w: HWND, monitor: isize, strip: i32) -> Option<u32> {
+fn candidate(w: HWND, monitor: isize, strip: i32) -> Option<(u32, Frame)> {
     unsafe {
         if !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || !IsWindowVisible(w).as_bool() {
             return None;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        if !ex.contains(WS_EX_NOREDIRECTIONBITMAP) || style.contains(WS_SYSMENU) {
+        if !ex.contains(WS_EX_NOREDIRECTIONBITMAP) {
             return None;
         }
+        let kind = frame(style, ex, &class(w))?;
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let mut raw = RECT::default();
         let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
@@ -53,8 +78,10 @@ fn candidate(w: HWND, monitor: isize, strip: i32) -> Option<u32> {
             return None;
         }
         GetWindowRect(w, &mut raw).ok()?;
-        if !matches_edge(style, ex, raw, client_bounds(w)?, info.rcMonitor, strip)
-            || !class(w).starts_with("Chrome_WidgetWin_")
+        // A real work area normally clips the active frame. A virtual
+        // reservation over a game still needs the existing Mica fix.
+        if (GetForegroundWindow() == w && (kind == Frame::Custom || info.rcWork != info.rcMonitor))
+            || !fits(style, raw, client_bounds(w)?, info.rcMonitor, strip, kind)
             || cloaked(w)
             || moving_or_sizing(w)
             || GetWindow(w, GW_OWNER).is_ok_and(|h| !h.is_invalid())
@@ -62,16 +89,16 @@ fn candidate(w: HWND, monitor: isize, strip: i32) -> Option<u32> {
             return None;
         }
         let owner = pid(w);
-        (owner != 0 && owner != GetCurrentProcessId()).then_some(owner)
+        (owner != 0 && owner != GetCurrentProcessId()).then_some((owner, kind))
     }
 }
 
-fn marked(w: HWND, owner: u32) -> bool {
-    owner != 0 && unsafe { GetPropW(w, MARKER).0 as usize == owner as usize } && pid(w) == owner
+fn marked(w: HWND, owner: u32, kind: Frame) -> bool {
+    owner != 0 && unsafe { GetPropW(w, kind.marker()).0 as usize == owner as usize } && pid(w) == owner
 }
 
-fn restore(w: HWND, owner: u32) {
-    if !marked(w, owner) {
+fn restore(w: HWND, owner: u32, kind: Frame) {
+    if !marked(w, owner, kind) {
         return;
     }
     // Restore only the values still set by us. Windows exposes the enabled
@@ -79,36 +106,37 @@ fn restore(w: HWND, owner: u32) {
     if number(w, DWMWA_NCRENDERING_ENABLED) == Some(0) {
         set(w, DWMWA_NCRENDERING_POLICY, DWMNCRP_USEWINDOWSTYLE.0);
     }
-    if number(w, DWMWA_SYSTEMBACKDROP_TYPE) == Some(DWMSBT_NONE.0) {
+    if kind == Frame::Mica && number(w, DWMWA_SYSTEMBACKDROP_TYPE) == Some(DWMSBT_NONE.0) {
         set(w, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0);
     }
     unsafe {
-        let _ = RemovePropW(w, MARKER);
+        let _ = RemovePropW(w, kind.marker());
     }
 }
 
-fn trim(w: HWND, owner: u32) -> bool {
-    if number(w, DWMWA_SYSTEMBACKDROP_TYPE) != Some(DWMSBT_MAINWINDOW.0) || number(w, DWMWA_NCRENDERING_ENABLED) != Some(1) {
+fn trim(w: HWND, owner: u32, kind: Frame) -> bool {
+    let backdrop = if kind == Frame::Mica { DWMSBT_MAINWINDOW } else { DWMSBT_AUTO };
+    if number(w, DWMWA_SYSTEMBACKDROP_TYPE) != Some(backdrop.0) || number(w, DWMWA_NCRENDERING_ENABLED) != Some(1) {
         return false;
     }
     unsafe {
         // Check only on first acquisition. Windows may install its own
         // full rectangle when non-client rendering changes.
-        if GetWindowRgnBox(w, &mut RECT::default()) != RGN_ERROR || !GetPropW(w, MARKER).is_invalid() || SetPropW(w, MARKER, Some(HANDLE(owner as usize as _))).is_err() {
+        if GetWindowRgnBox(w, &mut RECT::default()) != RGN_ERROR || !GetPropW(w, kind.marker()).is_invalid() || SetPropW(w, kind.marker(), Some(HANDLE(owner as usize as _))).is_err() {
             return false;
         }
     }
-    if set(w, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0) && set(w, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0) {
+    if (kind == Frame::Custom || set(w, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0)) && set(w, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0) {
         true
     } else {
-        restore(w, owner);
+        restore(w, owner, kind);
         false
     }
 }
 
 #[derive(Default)]
 pub struct FrameEdges {
-    active: HashMap<isize, (u32, bool)>,
+    active: HashMap<isize, (u32, Frame, bool)>,
 }
 
 impl FrameEdges {
@@ -116,22 +144,25 @@ impl FrameEdges {
     pub fn refresh(&mut self, targets: impl IntoIterator<Item = (isize, isize, i32)>) {
         for (h, monitor, strip) in targets {
             let w = hwnd(h);
-            let Some(owner) = candidate(w, monitor, strip) else { continue };
-            if let Some((saved, keep)) = self.active.get_mut(&h) {
-                if *saved == owner && marked(w, owner) {
+            let Some((owner, kind)) = candidate(w, monitor, strip) else { continue };
+            if let Some((saved, previous, keep)) = self.active.get_mut(&h) {
+                if *saved == owner && *previous == kind && marked(w, owner, kind) {
+                    if number(w, DWMWA_NCRENDERING_ENABLED) == Some(1) {
+                        set(w, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0);
+                    }
                     *keep = true;
                     continue;
                 }
             }
-            if trim(w, owner) {
-                self.active.insert(h, (owner, true));
+            if trim(w, owner, kind) {
+                self.active.insert(h, (owner, kind, true));
             }
         }
-        self.active.retain(|&h, (owner, keep)| {
+        self.active.retain(|&h, (owner, kind, keep)| {
             if std::mem::take(keep) {
                 return true;
             }
-            restore(hwnd(h), *owner);
+            restore(hwnd(h), *owner, *kind);
             false
         });
     }
@@ -139,9 +170,16 @@ impl FrameEdges {
     /// Window properties survive an unexpected exit but not HWND destruction.
     pub fn recover() {
         unsafe extern "system" fn visit(w: HWND, _: LPARAM) -> BOOL {
-            let owner = unsafe { GetPropW(w, MARKER) }.0 as usize as u32;
-            if owner != 0 && marked(w, owner) && class(w).starts_with("Chrome_WidgetWin_") {
-                restore(w, owner);
+            for kind in [Frame::Mica, Frame::Custom] {
+                let owner = unsafe { GetPropW(w, kind.marker()) }.0 as usize as u32;
+                if owner != 0
+                    && match kind {
+                        Frame::Mica => class(w).starts_with("Chrome_WidgetWin_"),
+                        Frame::Custom => class(w) == "Zed::Window",
+                    }
+                {
+                    restore(w, owner, kind);
+                }
             }
             true.into()
         }
@@ -160,6 +198,36 @@ impl Drop for FrameEdges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn matches_edge(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, raw: RECT, client: RECT, screen: RECT, strip: i32) -> bool {
+        frame(style, ex, "Chrome_WidgetWin_1").is_some_and(|kind| fits(style, raw, client, screen, strip, kind))
+    }
+
+    #[test]
+    fn custom_inactive_border_requires_a_full_client_at_the_precise_bar_edge() {
+        let style = WINDOW_STYLE(0x15cf0000);
+        let ex = WINDOW_EX_STYLE(0x00240100);
+        let kind = frame(style, ex, "Zed::Window").unwrap();
+        assert_eq!(kind, Frame::Custom);
+        assert_eq!(frame(style, ex, "Other"), None);
+        assert_eq!(frame(style, ex, "Chrome_WidgetWin_1"), None);
+        for changed in [ex | WS_EX_TRANSPARENT, ex | WS_EX_LAYERED, ex & !WS_EX_APPWINDOW, ex & !WS_EX_WINDOWEDGE] {
+            assert_eq!(frame(style, changed, "Zed::Window"), None);
+        }
+        for (x, y, pad) in [(0, 0, 8), (-1920, 0, 12), (1920, -1080, 16)] {
+            let screen = RECT { left: x, top: y, right: x + 1920, bottom: y + 1080 };
+            for strip in [58i32, 30, -58, -30] {
+                let client = RECT { top: y + strip.max(0), bottom: screen.bottom + strip.min(0), ..screen };
+                let raw = RECT { left: x - pad, top: client.top - pad, right: client.right + pad, bottom: client.bottom + pad };
+                assert!(fits(style, raw, client, screen, strip, kind));
+                assert!(!fits(style, raw, client, screen, -strip, kind));
+                assert!(!fits(style, raw, screen, screen, strip, kind));
+                assert!(!fits(style, raw, RECT { bottom: client.bottom - 1, ..client }, screen, strip, kind));
+                assert!(!fits(style & !WS_MAXIMIZE, raw, client, screen, strip, kind));
+                assert!(!fits(style | WS_POPUP, raw, client, screen, strip, kind));
+            }
+        }
+    }
 
     #[test]
     fn only_the_padded_custom_frame_at_the_reserved_edge_qualifies() {

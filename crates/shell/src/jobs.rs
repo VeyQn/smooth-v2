@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Msg {
     Key(os::keys::Key),
     AdminKey(u64, crate::admin_key::Notice),
+    AdminSetup(crate::key_task::Setup, bool),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),

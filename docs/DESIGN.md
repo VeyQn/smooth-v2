@@ -152,8 +152,19 @@ and check the foreground Start host independently. Re-read visibility after a no
 may have switched again. When Windows opens Start, remove the active or fading Start page immediately
 without refocusing the game. Leave the closing keystroke to Windows. Chords keep their physical releases.
 
-Only the Shortcuts settings button can request a [Windows elevation prompt](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow) for the embedded Windows key helper.
-The bar verifies and locks the helper image through approval. The helper checks the host window class,
+Only explicit setup, session enablement and removal (including uninstall) can request a
+[Windows elevation prompt](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow).
+For one session the bar verifies and locks the embedded helper through approval. Installed copies
+also offer a one-time setup. Setup checks the account and writes the helper to a protected per-user
+folder under Program Files. It registers a visible, on-demand [interactive task](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks)
+with one fixed executable, working directory and argument. There are no triggers or saved credentials.
+The account has read and execute access. Administrators and SYSTEM can change the task and files.
+
+On startup a worker checks the task, account, executable hash and file permissions. It requests
+the verified task in the [current session](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
+only when Windows key handling is on. A missing or broken setup never prompts at startup.
+An ordinary update retains the approved image. A transient host property pair identifies a new
+request, and a mutex signals unexpected helper exit. The helper checks the host window class,
 process, user and elevation. It waits on the parent process and a stop event, with a message loop for
 physical key taps. The normal hook yields claimed Windows presses. A bare tap must start and finish on
 the same elevated foreground window under the same account. Any other press cancels it. The helper
@@ -207,7 +218,7 @@ Opening Start over a game leaves that game's edge free. Pending placements expir
 A settings rebuild releases the old reservations while their windows are still valid. Keep a covered display clear for 320 ms through a mode switch, using the display name if its monitor handle changes.
 At shell creation, check maximized apps against the actual top reservation. Recheck the foreground app after activation, resize and work-area changes. On Windows 11 a confirmed background presentation can leave the work area equal to the monitor. In this case fit the foreground app and any eligible maximized apps stacked above the game, leaving the game and global work area unchanged. Recheck focus and stacking order before applying a correction. Each window has its own retry budget.
 Require a maximized, resizable, unowned frame. Accept unequal outer borders only if DWM confirms the visible frame exactly matches the display. A frame may also be offset by exactly the signed bar height with positive outer borders. Anchor both edges to the monitor so a shifted window fits without clipping. If the client covers the whole display, also require exact client bounds, a positive invisible border and either a system menu or a Chromium frame with a minimize button. On such padded Chromium frames, send the inset with `SWP_NOSENDCHANGING` to keep the app from rewriting the proposed bounds to the full screen. Windows still sends the final size change. Skip games, overlays, popups and active drags. Keep the opposite edge, focus and z-order intact. Limit asynchronous retries independently of fullscreen position corrections.
-On Windows 11, a maximized Chromium frame without a system menu may expose its Mica backdrop through the floating bar when a fullscreen app has the entire work area. Windows handles clipping when the native edge is registered. Match the exact client and outer frame against the reserved edge. Skip windows with custom regions. While a matching window is fitted, disable its DWM backdrop and non-client drawing. A per-window property records the owner PID for recovery. Return the backdrop to its previous main-window type and restore the window-style rendering policy when the match ends. Windows provides the original enabled state but does not expose the original rendering policy. No image sampling runs in the product.
+On Windows 11, a maximized Chromium frame without a system menu may expose its Mica backdrop through the floating bar. An inactive custom frame such as Discord's can also paint its resize border into a settled native reservation, even without a game. Match the client and outer frame against the exact reserved edge. Skip custom regions, owned windows, overlays, active drags and fullscreen clients. Suppress non-client drawing for a matching inactive custom frame, leaving its backdrop and geometry alone. Matching Chromium frames also need the Mica backdrop disabled, including while active on a virtual edge. Per-window properties record the type and owner PID for recovery. Restore the affected attributes when the match ends. Windows exposes the original enabled state but not the original rendering policy, so the policy returns to the window-style default. No image sampling runs in the product.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 

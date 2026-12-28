@@ -17,6 +17,7 @@ mod icons;
 mod input;
 mod install;
 mod jobs;
+mod key_task;
 mod landing;
 mod layout;
 mod overlay;
@@ -64,6 +65,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    if first == key_task::ARG {
+        if crate::key_task::manage(&args[1..]).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
