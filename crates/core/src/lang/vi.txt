@@ -624,3 +624,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = K
 Standard = Chuẩn
 Previous appearance = Giao diện trước
 Undo = Hoàn tác
+Maximised windows start below it = Cửa sổ phóng to bắt đầu bên dưới thanh

@@ -623,3 +623,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = �
 Standard = 标准
 Previous appearance = 上一个外观
 Undo = 撤销
+Maximised windows start below it = 最大化窗口的顶部位于栏的下方

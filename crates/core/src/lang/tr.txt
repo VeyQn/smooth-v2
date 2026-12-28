@@ -623,3 +623,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = B
 Standard = Standart
 Previous appearance = Önceki görünüm
 Undo = Geri al
+Maximised windows start below it = Ekranı kaplayan pencereler çubuğun altında başlar

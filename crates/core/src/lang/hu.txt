@@ -621,3 +621,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = M
 Standard = Alapérték
 Previous appearance = Előző megjelenés
 Undo = Visszavonás
+Maximised windows start below it = A teljes méretű ablakok a sáv alatt kezdődnek

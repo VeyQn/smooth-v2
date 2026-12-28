@@ -623,3 +623,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = �
 Standard = 標準
 Previous appearance = 以前の外観
 Undo = 元に戻す
+Maximised windows start below it = 最大化したウィンドウの上端をバーの下に合わせます

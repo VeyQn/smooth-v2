@@ -131,6 +131,38 @@ impl App {
 mod tests {
     use super::*;
     use desktop_bar_core::{arrange::Preset, config::Bar};
+
+    #[test]
+    fn presets_can_be_shared_over_existing_files_without_crossing_formats() {
+        use desktop_bar_core::config::{Config, Edge};
+        use std::fs;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("Desktop Bar {stamp} — test"));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("Desktop Bar.style.json");
+        let name = file.to_str().unwrap();
+        let save = |style| transfer(name, Some(serde_json::to_vec_pretty(&style)), BarStyle::parse);
+        let mut config = Config::default();
+        let top = BarStyle::capture(&config);
+        config.bar.edge = Edge::Bottom;
+        let bottom = BarStyle::capture(&config);
+        let load = || transfer(name, None, BarStyle::parse).unwrap().unwrap();
+        assert!(save(&top).unwrap().is_none());
+        assert_eq!(load(), top);
+        let temp = file.with_extension(format!("desktop-bar-{}.tmp", std::process::id()));
+        fs::write(&temp, "other").unwrap();
+        assert!(save(&bottom).is_err());
+        assert_eq!(load(), top);
+        assert_eq!(fs::read(&temp).unwrap(), b"other");
+        fs::remove_file(&temp).unwrap();
+        assert!(save(&bottom).unwrap().is_none());
+        assert_eq!(load(), bottom);
+        assert!(transfer(name, None, plan).is_err());
+        assert!(transfer(&format!("{name}.exe"), Some(serde_json::to_vec(&top)), BarStyle::parse).is_err());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn share_only_one_layout() {
         let mut bar = Bar::default();

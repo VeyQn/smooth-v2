@@ -621,3 +621,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = T
 Standard = Standard
 Previous appearance = Apparence précédente
 Undo = Annuler
+Maximised windows start below it = Les fenêtres maximisées commencent sous la barre

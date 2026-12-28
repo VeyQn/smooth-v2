@@ -620,3 +620,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = R
 Standard = Standardowy
 Previous appearance = Poprzedni wygląd
 Undo = Cofnij
+Maximised windows start below it = Zmaksymalizowane okna zaczynają się pod paskiem

@@ -620,3 +620,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = �
 Standard = Стандарт
 Previous appearance = Прежний вид
 Undo = Отменить
+Maximised windows start below it = Развёрнутые окна начинаются под панелью

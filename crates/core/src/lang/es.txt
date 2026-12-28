@@ -623,3 +623,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = T
 Standard = Estándar
 Previous appearance = Apariencia anterior
 Undo = Deshacer
+Maximised windows start below it = Las ventanas maximizadas empiezan debajo de la barra

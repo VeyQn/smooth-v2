@@ -621,3 +621,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = V
 Standard = Standardní
 Previous appearance = Předchozí vzhled
 Undo = Vrátit
+Maximised windows start below it = Maximalizovaná okna začínají pod lištou

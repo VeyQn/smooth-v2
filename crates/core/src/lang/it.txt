@@ -620,3 +620,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = D
 Standard = Standard
 Previous appearance = Aspetto precedente
 Undo = Annulla
+Maximised windows start below it = Le finestre ingrandite iniziano sotto la barra

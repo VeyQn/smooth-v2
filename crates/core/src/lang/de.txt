@@ -621,3 +621,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = G
 Standard = Standard
 Previous appearance = Vorheriges Aussehen
 Undo = Rückgängig
+Maximised windows start below it = Maximierte Fenster beginnen unter der Leiste

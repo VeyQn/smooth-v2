@@ -442,7 +442,11 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             if cfg.bar.hide == Hide::Never && cfg.general.replace_taskbar {
-                l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
+                let detail = match cfg.bar.edge {
+                    Edge::Top => tr("Maximised windows start below it"),
+                    Edge::Bottom => tr("Maximised windows end above it"),
+                };
+                l.toggle(tr("Keep space for the bar"), detail, cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
             }
             let monitor = l.ui.ctx.monitor;
             let display = st.displays.iter().position(|(m, _)| *m == monitor).filter(|_| cfg.bar.has_override(st.display_key(monitor)));

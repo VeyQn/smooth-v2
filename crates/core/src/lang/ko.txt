@@ -622,3 +622,4 @@ Size, position, panels, glass and motion. Keeps your layout and permissions. = �
 Standard = 표준
 Previous appearance = 이전 모양
 Undo = 실행 취소
+Maximised windows start below it = 최대화된 창이 막대 아래에서 시작됩니다
