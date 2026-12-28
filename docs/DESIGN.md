@@ -48,6 +48,10 @@ anchor. Unrelated menus use separate surfaces. Navigation within one panel prepa
 visual tree and detaches its predecessor during the same refresh. Fading panels from an earlier dismissal are
 removed when the next menu opens. Track changes can still cross-fade within the music section.
 
+Clipboard has no inline owner. Win+V follows the restored pill on the chosen display, falling back to the
+middle of that display's configured edge. Clipboard and Start both use the space remaining outside the row.
+Finish a pending inline collapse before placing either popover, even if the dismissal has already changed the
+island's content and only its animated bounds still differ.
 Windows 11 honors the floating panel preference for other panels. Compute the closed row first and
 allow inline expansion only when the owner is visible, all apps fit and the panel fits without hiding any
 neighbours. Hit testing and keyboard navigation use the resulting surfaces.
@@ -192,9 +196,13 @@ Check the current foreground, its owner and the remaining windows in stacking or
 On Windows 11, distinguish the visible bar from its AppBar reservation. When a regular app takes focus over a monitor-sized
 borderless client, show the bar but keep the work area at full size. This avoids an Explorer work-area change that can move
 the game on Alt+Tab. Check the last presentation handle first, then the current window stack. Always validate live bounds,
-styles, visibility and ownership. Ignore minimized, cloaked and desktop-hidden clients. Fit only the foreground desktop
-window if it has a standard maximized frame and the work area still equals the entire display. Restore the reservation when
-no fullscreen client remains. Windows 10 continues to use visible coverage alone.
+styles, visibility and ownership. Ignore minimized, cloaked and desktop-hidden clients. Check eligible maximized windows
+above the game, including captionless Chromium frames with the same one-to-four-pixel bottom gap in both the client
+and the visible DWM frame. Fullscreen clients lack that gap. When a fitted app leaves the bar strip exposed, fill
+the gap on the existing click-through layer. Skip this fill if a nearer window occupies the edge. On an edge or
+size change, remember the previous frame only for maximized windows that matched it. Check the owner, display,
+live bounds and work area again before adjusting that frame. A change to another program's reservation takes
+precedence. Restore the reservation when no fullscreen client remains. Windows 10 continues to use visible coverage alone.
 
 On Windows 10 check the first maximized desktop frame on each uncovered display with a requested edge. A smaller
 foreground app can leave another title bar exposed. Before moving a background frame, revalidate its process,

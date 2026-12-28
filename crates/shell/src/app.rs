@@ -1057,7 +1057,7 @@ impl App {
         const CREATED: u32 = 1;
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
-        if code == CREATED && self.reserves_space() && !self.run.hands_off && (!self.st.win11 || self.st.cfg.bar.edge == Edge::Top) && !self.st.wins.iter().any(|w| w.hwnd == h) {
+        if code == CREATED && self.reserves_space() && !self.run.hands_off && !self.st.wins.iter().any(|w| w.hwnd == h) {
             wins::fit_new_maximized(h, &self.st.cfg.games.exes, |monitor| {
                 self.screen(monitor).filter(|s| s.reserved() && !self.covered.contains(&monitor)).map(|s| edge_offset(self.st.cfg.bar.edge, s.strip_height()))
             });
@@ -1437,7 +1437,7 @@ impl App {
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(desktop_bar_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty();
-                if accent != st.accent || glass {
+                if accent != st.accent || glass || !self.presentations.is_empty() {
                     st.accent = accent;
                     self.look();
                     self.restyle();
@@ -1591,7 +1591,11 @@ impl App {
     fn remember_strips(&mut self, edge: Edge) {
         let until = Instant::now() + Duration::from_secs(2);
         for s in &self.screens {
-            self.previous_strips.insert(s.m.name.clone(), (edge_offset(edge, s.strip_height()), until));
+            let strip = edge_offset(edge, s.strip_height());
+            if self.st.win11 && self.presentations.contains_key(&s.m.id) && !self.run.hands_off {
+                self.lister.remember_edge(&s.m, strip);
+            }
+            self.previous_strips.insert(s.m.name.clone(), (strip, until));
         }
     }
 
@@ -1974,7 +1978,7 @@ impl App {
                 self.at(Tick::Strip, due);
             }
         } else {
-            if let Some(fit) = wins::desktop_fit(front, games, |id| {
+            if let Some(fit) = self.lister.desktop_fit(front, games, |id| {
                 let s = self.screen(id)?;
                 let background = self.presentations.contains_key(&id);
                 (!self.covered.contains(&id) && (s.reserved() || background)).then(|| (edge_offset(edge, s.strip_height()), background))
@@ -2128,6 +2132,15 @@ impl App {
             }
         }
         self.sync_coverage(covered, presentations, &immediate);
+        let virtual_edges = self.reserves_space() && !self.run.hands_off;
+        for s in &mut self.screens {
+            let id = s.m.id;
+            let show = virtual_edges
+                && !s.reserved()
+                && !self.covered.contains(&id)
+                && self.presentations.get(&id).is_some_and(|&game| self.lister.virtual_gap(front, game, &s.m, edge_offset(self.st.cfg.bar.edge, s.strip_height())));
+            let _ = s.virtual_edge(&self.st, show);
+        }
         if self.reserves_space() && !self.run.hands_off && front != 0 && front == foreground {
             self.fit_desktop_windows(front);
         } else {

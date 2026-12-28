@@ -1,5 +1,14 @@
 # Changes
 
+## 0.10.13
+
+Modified on 2026-12-28 from version 0.10.12.
+
+- Win+V opens Clipboard above a bottom bar or below a top bar. The music island and app buttons stay in place, even with Floating panels off.
+- On Windows 11, keep maximized Chromium windows with custom title bars clear of the bar when switching away from a fullscreen game. Cover the exposed desktop strip so background menus and resize borders stay hidden.
+- Finish closing an expanded menu before showing the first frame of Start or Clipboard, even when you reopen immediately.
+- Keep maximized desktop windows aligned when changing the bar's size or edge while a fullscreen game is running.
+
 ## 0.10.12
 
 Modified on 2026-12-28 from version 0.10.11.

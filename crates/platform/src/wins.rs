@@ -39,6 +39,8 @@ struct Owner {
     next_check: Instant,
     exe: String,
     pid: u32,
+    // Set only when changing bar geometry while a fullscreen app owns the display.
+    previous_edge: Option<(isize, i32, RECT)>,
 }
 
 /// Remembers who owns which window, so listing them is cheap.
@@ -156,7 +158,7 @@ fn owner_pid(h: HWND, class: &str) -> u32 {
 impl Owner {
     fn new(pid: u32, now: Instant) -> Self {
         let process_aumid = process_aumid(pid).unwrap_or_default();
-        Self { aumid: process_aumid.clone(), process_aumid, next_check: now, exe: process_path(pid).unwrap_or_default(), pid }
+        Self { aumid: process_aumid.clone(), process_aumid, next_check: now, exe: process_path(pid).unwrap_or_default(), pid, previous_edge: None }
     }
 
     // Browsers can publish an app or profile identity after showing the window. Cache the process,
@@ -209,6 +211,9 @@ impl Lister {
                 }
                 o.refresh(now, id(h) == front, || window_property(h, &PKEY_AppUserModel_ID));
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
+                if o.previous_edge.is_some_and(|(old, _, _)| old != monitor || unsafe { !IsZoomed(h).as_bool() }) {
+                    o.previous_edge = None;
+                }
                 Some(Win { hwnd: id(h), title: t, aumid: o.aumid.clone(), exe: o.exe.clone(), pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
             .collect();
@@ -795,27 +800,152 @@ impl DesktopFit {
 
 /// Shell creation can precede activation. Only use an existing OS reservation here.
 pub fn fit_new_maximized(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<i32>) {
-    if let Some(fit) = desktop_fit(h, games, |id| Some((strip(id)?, false))) {
+    if let Some(fit) = desktop_fit_inner(h, games, |id| Some((strip(id)?, DesktopArea::Reserved)), None) {
         fit.place();
     }
 }
 
-/// Recheck late maximization and work-area changes. The second return value
-/// of the callback allows a virtual edge only over a confirmed presentation.
-pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, bool)>) -> Option<DesktopFit> {
-    desktop_fit_inner(h, games, |id| {
-        let (height, background) = strip(id)?;
-        Some((height, if background { DesktopArea::AboveGame } else { DesktopArea::Reserved }))
-    })
-}
-
+#[derive(Clone, Copy)]
 enum DesktopArea {
     Reserved,
     AboveGame,
     Win10(i32),
 }
 
-fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, DesktopArea)>) -> Option<DesktopFit> {
+fn strip_area(screen: RECT, strip: i32) -> Option<RECT> {
+    let top = screen.top.checked_add(strip.max(0))?;
+    let bottom = screen.bottom.checked_add(strip.min(0))?;
+    (strip != 0 && top < bottom).then_some(RECT { top, bottom, ..screen })
+}
+
+fn owns_edge(area: DesktopArea, work: RECT, screen: RECT, strip: i32) -> bool {
+    !matches!(area, DesktopArea::Win10(_)) && strip_area(screen, strip).is_some_and(|target| work == target || (work == screen && matches!(area, DesktopArea::AboveGame)))
+}
+
+// Reconstruct the exact invisible border of a maximized desktop window.
+// A snapped or restored window never qualifies just because it touches an edge.
+fn framed_area(screen: RECT, raw: RECT, strip: i32) -> Option<RECT> {
+    let pad = screen.left.checked_sub(raw.left)?;
+    if !(0..=48).contains(&pad) || raw.right.checked_sub(screen.right)? != pad {
+        return None;
+    }
+    let area = strip_area(screen, strip)?;
+    Some(RECT { top: area.top.checked_sub(pad)?, bottom: area.bottom.checked_add(pad)?, ..raw })
+}
+
+// Chromium can leave a small taskbar gap at the bottom of its maximized
+// client. Allow for rounding at 100–200% scaling, never an arbitrary inset.
+fn bottom_gap(area: RECT, client: RECT) -> Option<i32> {
+    let gap = area.bottom.checked_sub(client.bottom)?;
+    (client.left == area.left && client.right == area.right && client.top == area.top && (0..=4).contains(&gap)).then_some(gap)
+}
+
+// A smaller foreground window may leave a maximized app visible behind it.
+// Stop if a window actually occupies the edge: never cover its controls.
+fn edge_decision(screen: RECT, strip: i32, visible: RECT, zoomed: bool) -> Option<bool> {
+    if visible.right <= screen.left || visible.left >= screen.right || visible.bottom <= screen.top || visible.top >= screen.bottom {
+        return None;
+    }
+    let area = strip_area(screen, strip)?;
+    if zoomed {
+        return Some(bottom_gap(area, visible).is_some());
+    }
+    (if strip > 0 { visible.top < area.top } else { visible.bottom > area.bottom }).then_some(false)
+}
+
+impl Lister {
+    // A game can stay foreground longer than the short display-change grace
+    // period. Remember only windows observed at the old edge, bound to the
+    // window's owner and monitor. Repeated settings changes may precede Alt+Tab.
+    pub fn remember_edge(&self, m: &crate::util::Monitor, strip: i32) {
+        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+        for (&h, owner) in self.owners.borrow_mut().iter_mut() {
+            let w = hwnd(h);
+            let mut raw = RECT::default();
+            unsafe {
+                if !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || MonitorFromWindow(w, MONITOR_DEFAULTTONULL).0 as isize != m.id || GetWindowRect(w, &mut raw).is_err() {
+                    continue;
+                }
+            }
+            if framed_area(screen, raw, strip) == Some(raw) && pid(w) == owner.pid {
+                owner.previous_edge = Some((m.id, strip, raw));
+            }
+        }
+    }
+
+    fn previous_edge(&self, h: isize, monitor: isize, raw: RECT) -> Option<i32> {
+        let mut owners = self.owners.borrow_mut();
+        let owner = owners.get_mut(&h)?;
+        let (display, strip, bounds) = owner.previous_edge?;
+        if monitor == display && raw == bounds && pid(hwnd(h)) == owner.pid {
+            Some(strip)
+        } else {
+            owner.previous_edge = None;
+            None
+        }
+    }
+
+    /// The second part of the callback's result permits a virtual edge
+    /// only over a confirmed fullscreen presentation.
+    pub fn desktop_fit(&self, h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, bool)>) -> Option<DesktopFit> {
+        desktop_fit_inner(
+            h,
+            games,
+            |id| {
+                let (height, background) = strip(id)?;
+                Some((height, if background { DesktopArea::AboveGame } else { DesktopArea::Reserved }))
+            },
+            Some(self),
+        )
+    }
+
+    pub fn virtual_gap(&self, front: isize, game: isize, m: &crate::util::Monitor, strip: i32) -> bool {
+        if front == game || front == 0 {
+            return false;
+        }
+        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+        let stack = self.stack.borrow();
+        // Alt+Tab can precede the next snapshot. Never look through a game
+        // whose position in the window stack is still unknown.
+        let end = stack.iter().position(|&(h, _)| h == game).unwrap_or(0);
+        let candidates = std::iter::once(front).chain(stack[..end].iter().map(|&(h, _)| h).filter(|&h| h != front));
+        for h in candidates {
+            let w = hwnd(h);
+            unsafe {
+                if self.behind_desktop(h, m) || pid(w) == GetCurrentProcessId() || IsIconic(w).as_bool() || !IsWindowVisible(w).as_bool() || cloaked(w) {
+                    continue;
+                }
+                let mut visible = RECT::default();
+                if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut visible as *mut RECT).cast(), size_of::<RECT>() as u32).is_err() {
+                    continue;
+                }
+                if let Some(show) = edge_decision(screen, strip, visible, IsZoomed(w).as_bool()) {
+                    return show && (h == front || still_above(h, game));
+                }
+            }
+        }
+        false
+    }
+}
+
+// Some Chromium hosts drop WS_CAPTION and all resize padding when maximized.
+// Require a nonzero taskbar gap also confirmed by DWM: a genuine
+// fullscreen client, even one retaining WS_MAXIMIZE, must never be inset.
+fn frameless_chromium(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, class: &str, raw: RECT, client: RECT, visible: Option<RECT>, target: RECT) -> Option<RECT> {
+    if !class.starts_with("Chrome_WidgetWin_")
+        || !style.contains(WS_MAXIMIZE | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+        || (style & (WS_CHILD | WS_POPUP | WS_CAPTION)).0 != 0
+        || !ex.contains(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP)
+        || bottom_gap(raw, client)? == 0
+        || visible != Some(client)
+        || raw == target
+    {
+        return None;
+    }
+    Some(target)
+}
+
+fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Option<(i32, DesktopArea)>, lister: Option<&Lister>) -> Option<DesktopFit> {
     let w = hwnd(h);
     unsafe {
         if h == 0 || !IsZoomed(w).as_bool() || IsIconic(w).as_bool() || pid(w) == GetCurrentProcessId() {
@@ -834,14 +964,21 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
             DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32).ok()?;
             Some(frame)
         };
-        let fit = match area {
+        let ours = owns_edge(area, m.rcWork, m.rcMonitor, height);
+        let old = ours && lister.and_then(|l| l.previous_edge(h, monitor.0 as isize, raw)).is_some_and(|prev| prev != height && framed_area(m.rcMonitor, raw, prev) == Some(raw));
+        let standard = match area {
             DesktopArea::Win10(previous) => win10_maximize(style, raw, m.rcMonitor, m.rcWork, height, previous, visible),
             DesktopArea::Reserved if m.rcWork == m.rcMonitor => None,
+            _ if old && inset_maximized(style, m.rcMonitor, m.rcMonitor, height).is_some() => framed_area(m.rcMonitor, raw, height),
             _ => {
                 let layout = if m.rcWork == m.rcMonitor { over_game_maximize } else { stale_maximize };
                 layout(style, raw, m.rcMonitor, m.rcWork, height).or_else(|| measured_maximize(style, raw, m.rcMonitor, m.rcWork, height, visible))
             }
-        }?;
+        };
+        let custom = ours && (raw == m.rcMonitor || old && raw.left == m.rcMonitor.left);
+        if standard.is_none() && !custom {
+            return None;
+        }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         if (ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0
             || GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
@@ -850,7 +987,15 @@ fn desktop_fit_inner(h: isize, games: &[String], strip: impl FnOnce(isize) -> Op
         {
             return None;
         }
-        let flags = desktop_placement(style, raw, m.rcMonitor, client_bounds(w)?, &taskbar_class(w)?)?;
+        let client = client_bounds(w)?;
+        let class = taskbar_class(w)?;
+        let mut flags = desktop_placement(style, raw, m.rcMonitor, client, &class)?;
+        let fit = if let Some(fit) = standard {
+            fit
+        } else {
+            flags |= SWP_NOSENDCHANGING;
+            frameless_chromium(style, ex, &class, raw, client, visible(), strip_area(m.rcMonitor, height)?)?
+        };
         // Games can acquire their borderless style several frames after creation.
         if known_game(h, None, games) || foreground() == h && game_running() {
             return None;
@@ -893,7 +1038,7 @@ impl Lister {
             // Stop at this frame even when it is already fitted. Apps
             // behind it are not visible and need no work.
             let process = pid(w);
-            let mut fit = desktop_fit_inner(h, games, |id| (id == m.id).then_some((strip, DesktopArea::Win10(previous))))?;
+            let mut fit = desktop_fit_inner(h, games, |id| (id == m.id).then_some((strip, DesktopArea::Win10(previous))), None)?;
             if h != front {
                 fit.guard = FitGuard::OtherDesktopWindow { front, process };
             }
@@ -913,7 +1058,7 @@ impl Lister {
                 if !titled || h == front || self.behind_desktop(h, m) {
                     return None;
                 }
-                let mut fit = desktop_fit(h, games, |id| (id == m.id).then_some((strip, true)))?;
+                let mut fit = self.desktop_fit(h, games, |id| (id == m.id).then_some((strip, true)))?;
                 fit.guard = FitGuard::AboveGame { front, game };
                 Some(fit)
             })
@@ -1260,6 +1405,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edge_backdrop_only_fills_a_verified_gap() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let floating = RECT { left: 317, top: 129, right: 1619, bottom: 1072 };
+        assert_eq!(edge_decision(screen, 58, floating, false), None);
+        assert_eq!(edge_decision(screen, 58, RECT { top: 40, ..floating }, false), Some(false));
+        assert_eq!(edge_decision(screen, 58, RECT { top: 58, ..screen }, true), Some(true));
+        assert_eq!(edge_decision(screen, 58, RECT { top: 58, bottom: 1078, ..screen }, true), Some(true));
+        assert_eq!(edge_decision(screen, -58, RECT { bottom: 1022, ..screen }, true), Some(true));
+        assert_eq!(edge_decision(screen, -58, floating, false), Some(false));
+        assert_eq!(edge_decision(screen, 58, screen, true), Some(false));
+        assert_eq!(edge_decision(screen, 58, RECT { left: -1920, right: 0, ..screen }, true), None);
+    }
+
+    #[test]
+    fn scaled_desktop_frames_fit_once_on_each_edge_and_clear_when_the_game_returns() {
+        let style = WINDOW_STYLE(0x15070000);
+        let ex = WINDOW_EX_STYLE(0x240100);
+        for screen in [RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, RECT { left: -2560, top: -320, right: 0, bottom: 1120 }] {
+            for height in [30, 58, 73, 87, 102, 116] {
+                for strip in [height, -height] {
+                    let fit = |c| frameless_chromium(style, ex, "Chrome_WidgetWin_1", screen, c, Some(c), strip_area(screen, strip)?);
+                    for gap in 1..=4 {
+                        let target = fit(RECT { bottom: screen.bottom - gap, ..screen }).unwrap();
+                        let visible = RECT { bottom: target.bottom - gap, ..target };
+                        assert_eq!(edge_decision(screen, strip, visible, true), Some(true));
+                        assert!(fit(visible).is_none());
+                        assert_eq!(edge_decision(screen, strip, screen, false), Some(false));
+                    }
+                    assert!(fit(screen).is_none());
+                    assert!(fit(RECT { bottom: screen.bottom - 5, ..screen }).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn maximized_chromium_with_no_caption_above_a_game_is_not_a_fullscreen_client() {
+        let screen = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let frame = RECT { bottom: 1078, ..screen };
+        let style = WINDOW_STYLE(0x15070000);
+        let ex = WINDOW_EX_STYLE(0x240100);
+        let fit = |s, e, c, f, strip| frameless_chromium(s, e, "Chrome_WidgetWin_1", screen, c, Some(f), strip_area(screen, strip)?);
+        assert_eq!(fit(style, ex, frame, frame, 58), Some(RECT { top: 58, ..screen }));
+        assert_eq!(fit(style, ex, frame, frame, -58), Some(RECT { bottom: 1022, ..screen }));
+        assert!(fit(style, ex, screen, screen, 58).is_none());
+        assert!(fit(style, ex, frame, screen, 58).is_none());
+        assert!(fit(style | WS_POPUP, ex, frame, frame, 58).is_none());
+        assert!(fit(style & !WS_MAXIMIZE, ex, frame, frame, 58).is_none());
+        assert!(fit(style, ex & !WS_EX_APPWINDOW, frame, frame, 58).is_none());
+        assert!(frameless_chromium(style, ex, "LaunchUnrealUWindowsClient", screen, frame, Some(frame), strip_area(screen, 58).unwrap()).is_none());
+    }
+
+    #[test]
+    fn win11_retained_reservations_and_virtual_edges_require_exact_bounds() {
+        let screen = RECT { left: -1920, top: -200, right: 0, bottom: 880 };
+        for strip in [30, 58, -58, -87] {
+            let target = strip_area(screen, strip).unwrap();
+            assert!(owns_edge(DesktopArea::AboveGame, screen, screen, strip));
+            assert!(!owns_edge(DesktopArea::Reserved, screen, screen, strip));
+            assert!(!owns_edge(DesktopArea::Win10(0), target, screen, strip));
+            for area in [DesktopArea::Reserved, DesktopArea::AboveGame] {
+                assert!(owns_edge(area, target, screen, strip));
+                assert!(!owns_edge(area, RECT { left: target.left + 10, ..target }, screen, strip));
+                assert!(!owns_edge(area, target, screen, -strip));
+                assert!(!owns_edge(area, screen, screen, 0));
+            }
+            let raw = RECT { left: -1928, top: -208, right: 8, bottom: 888 };
+            let fitted = framed_area(screen, raw, strip).unwrap();
+            assert_eq!(inset_maximized(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE, raw, screen, strip), Some(fitted));
+            assert_eq!(framed_area(screen, fitted, -strip), framed_area(screen, raw, -strip));
+            assert!(framed_area(screen, RECT { right: 7, ..raw }, strip).is_none());
+            let client = RECT { bottom: target.bottom - 2, ..target };
+            let flip = |next| frameless_chromium(WINDOW_STYLE(0x15070000), WINDOW_EX_STYLE(0x240100), "Chrome_WidgetWin_1", target, client, Some(client), strip_area(screen, next)?);
+            assert_eq!(flip(-strip), strip_area(screen, -strip));
+            assert!(flip(strip).is_none());
+        }
+    }
+
+    #[test]
     fn custom_title_bar_with_a_screen_sized_client_still_has_a_maximized_frame() {
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         let raw = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
@@ -1460,7 +1684,7 @@ mod tests {
     #[test]
     fn late_window_identity_overrides_process_and_refreshes_on_focus() {
         let now = Instant::now();
-        let mut o = Owner { aumid: String::new(), process_aumid: "Browser".into(), next_check: now, exe: String::new(), pid: 7 };
+        let mut o = Owner { aumid: String::new(), process_aumid: "Browser".into(), next_check: now, exe: String::new(), pid: 7, previous_edge: None };
         o.refresh(now, false, || Some(String::new()));
         assert_eq!(o.aumid, "Browser");
         o.refresh(now, false, || panic!("background queries are throttled"));
