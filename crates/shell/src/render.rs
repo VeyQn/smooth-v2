@@ -296,7 +296,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Settings(Page::Layout)
         }
-        "about" => What::Settings(Page::About),
+        "about" | "settings-about" => {
+            st.installation = Some(crate::install::Info {
+                installed: crate::update::version(env!("CARGO_PKG_VERSION")),
+                running_installed: true,
+                updates_installed: true,
+                startup: crate::install::Startup::Installed,
+            });
+            st.display_info = vec![
+                DisplayInfo { width: 1920, height: 1080, scale: 100, reserved: 58, state: desktop_bar_core::i18n::tr("Space reserved") },
+                DisplayInfo { width: 2560, height: 1440, scale: 150, reserved: 0, state: desktop_bar_core::i18n::tr("Fullscreen") },
+            ];
+            What::Settings(Page::About)
+        }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {

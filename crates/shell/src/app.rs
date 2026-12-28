@@ -338,6 +338,7 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
+    welcome_pending: bool,
     clipboard_epoch: u64,
 }
 
@@ -472,6 +473,7 @@ impl App {
             apps_again: vec![],
             pins_were: vec![],
             quit: false,
+            welcome_pending: false,
             clipboard_epoch: 0,
         };
         a.tidy();
@@ -520,9 +522,8 @@ impl App {
         if stash_error {
             a.say(tr("Stash"), tr("That did not work"));
         }
-        if !a.st.cfg.general.welcomed && !run.hands_off {
-            a.open(What::Welcome(0), None, None);
-        }
+        // The initial Look tick runs after the first surface is ready.
+        a.welcome_pending = !a.st.cfg.general.welcomed && !run.hands_off;
         Ok(a)
     }
 
@@ -622,7 +623,7 @@ impl App {
         }
         let mut failed = false;
         for s in &mut self.screens {
-            failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
+            failed |= s.present(&self.st, self.motion, &self.shown, dirty).is_err();
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
         if failed && self.gfx.recover() {
@@ -631,7 +632,7 @@ impl App {
             }
             self.restyle();
             for s in &mut self.screens {
-                let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
+                let _ = s.present(&self.st, self.motion, &self.shown, topic::ALL);
             }
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
@@ -2209,9 +2210,13 @@ impl App {
             self.covered.contains(&p.monitor)
                 && ((self.soft && !self.screen(p.monitor).is_some_and(|s| s.reveal.open()))
                     || matches!(p.what, What::Shot)
-                    || matches!(p.what, What::Settings(_)) && foreground_display == Some(p.monitor) && foreground == front)
+                    || matches!(p.what, What::Settings(_) | What::Welcome(_)) && foreground_display == Some(p.monitor) && foreground == front)
         }) {
             self.close(false);
+        }
+        if self.welcome_pending && self.covered.is_empty() && self.presentations.is_empty() && !self.game && self.panel().is_none() && self.shown.menu.is_none() {
+            self.welcome_pending = false;
+            self.open(What::Welcome(0), None, None);
         }
         self.aside();
         if matches!(self.panel(), Some(What::Settings(Page::About))) {
@@ -2498,13 +2503,14 @@ impl App {
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
         if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
-            if let Some(h) = self.screen(monitor).map(|s| s.input) {
+            if let Some(n) = self.screens.iter().position(|s| s.m.id == monitor) {
+                let h = self.screens[n].input;
                 let front = wins::foreground();
                 if front != h {
                     if !self.screens.iter().any(|s| s.input == front) {
                         self.before = front;
                     }
-                    win::focus(h);
+                    self.screens[n].focus(front);
                 }
                 if switcher && wins::foreground() == h {
                     win::release_cursor();

@@ -33,6 +33,10 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
     let gfx = Gfx::new()?;
     let mut st = State::new(Default::default(), desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
     st.win11 = true;
+    st.installation = Some(crate::install::Info { installed: Some((0, 10, 14)), running_installed: false, updates_installed: false, startup: crate::install::Startup::Multiple });
+    st.display_info =
+        vec![DisplayInfo { width: 1920, height: 1080, scale: 100, reserved: 58, state: "Space reserved" }, DisplayInfo { width: 2560, height: 1440, scale: 150, reserved: 0, state: "Fullscreen" }];
+    st.style_undo = Some(desktop_bar_core::preset::BarStyle::capture(&st.cfg));
     st.cfg.home.notifications = true;
     st.cfg.feeds.clipboard = true;
     st.stats.disks = vec![Default::default(); 6];

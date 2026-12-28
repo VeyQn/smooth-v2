@@ -305,6 +305,8 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     input_hidden: bool,
+    published: bool,
+    first_focus: Option<isize>,
     hide_at: Option<Instant>,
 }
 
@@ -318,13 +320,12 @@ fn strip_recheck(now: Instant, due: Option<Instant>, pending: impl FnOnce() -> b
 impl Overlay {
     pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
         let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
-        let overlay = Self::inside(gfx, st, m, show, input).inspect_err(|_| {
+        // Construct both HWNDs hidden. The first coverage pass runs after
+        // all monitors have been created, including after a settings rebuild.
+        Self::inside(gfx, st, m, show, input).inspect_err(|_| {
             win::destroy(input);
             win::destroy(show);
-        })?;
-        win::visible(show, true);
-        win::visible(input, true);
-        Ok(overlay)
+        })
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.cfg.general.size.factor();
@@ -392,6 +393,8 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             input_hidden: false,
+            published: false,
+            first_focus: None,
             hide_at: None,
         };
         Ok(o)
@@ -544,6 +547,35 @@ impl Overlay {
     pub fn forget_strip(&mut self) {
         self.strip = None;
         self.strip_due = None;
+    }
+
+    /// A settings rebuild can reopen a panel before the replacement
+    /// input HWND is visible. Never steal focus back from a newer app.
+    pub fn focus(&mut self, front: isize) {
+        if self.published {
+            win::focus(self.input);
+        } else {
+            self.first_focus = Some(front);
+        }
+    }
+
+    /// Only publish a fully drawn frame and its matching input region.
+    /// If a game was already here, the normal wake path owns first show.
+    pub fn present(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
+        self.refresh(st, motion, shown, dirty)?;
+        if !std::mem::replace(&mut self.published, true) {
+            let focus = self.first_focus.take();
+            if !self.input_hidden {
+                if self.side != Side::Gone || self.reveal_layer.is_some() {
+                    win::visible(self.show, true);
+                }
+                win::visible(self.input, true);
+                if focus.is_some_and(|old| desktop_bar_platform::wins::foreground() == old) && shown.panel.as_ref().is_some_and(|p| p.monitor == self.m.id) {
+                    win::focus(self.input);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Bring everything on this screen in line with the state.
@@ -1105,7 +1137,10 @@ impl Overlay {
                 self.reveal.clear();
             }
         }
-        self.vanish(self.side.suspend_input(self.kept_off) && self.reveal_layer.is_none());
+        // A permanent bar has no edge gesture while waiting for a stable
+        // desktop after fullscreen. Keep both windows hidden in that gap.
+        let suspended = self.kept_off || st.cfg.bar.hide == desktop_bar_core::config::Hide::Never;
+        self.vanish(self.side.suspend_input(suspended) && self.reveal_layer.is_none());
     }
 
     /// Take clicks exactly where there is glass.
@@ -1326,6 +1361,9 @@ impl Overlay {
     fn wake(&mut self) {
         self.hide_at = None;
         self.vanish(false);
+        if !self.published {
+            return;
+        }
         win::visible(self.show, true);
         win::raise(self.show);
         win::raise(self.input);
@@ -1437,7 +1475,9 @@ impl Overlay {
                 let _ = carrier.stow();
             }
         }
-        win::visible(self.input, !gone);
+        if self.published {
+            win::visible(self.input, !gone);
+        }
     }
 
     /// Finish what was scheduled. Returns when to look again.
@@ -1581,6 +1621,20 @@ mod tests {
         st.tasks = (0..29).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
         let m = Monitor { id: 1, name: "Test".into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1., primary: true };
         let motion = Motion::default();
+        {
+            // Startup in fullscreen must never publish a blank topmost
+            // window or its hit target, even for a single event cycle.
+            let mut ui = Overlay::new(&gfx, &st, &m)?;
+            let invisible = |h| unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(desktop_bar_platform::util::hwnd(h)).as_bool() };
+            assert!(invisible(ui.show) && invisible(ui.input));
+            ui.keep_off(&st, true);
+            ui.step_aside(&st, motion, Side::Gone, None);
+            ui.present(&st, motion, &Shown::default(), views::topic::ALL)?;
+            assert!(invisible(ui.show) && invisible(ui.input));
+            ui.keep_off(&st, false);
+            ui.sync_reveal(&st, motion);
+            assert!(invisible(ui.show) && invisible(ui.input));
+        }
         for (win11, floating, edge) in [(false, false), (true, true), (true, false)].into_iter().flat_map(|(win11, floating)| [Edge::Top, Edge::Bottom].map(|edge| (win11, floating, edge))) {
             st.win11 = win11;
             st.cfg.bar.edge = edge;
