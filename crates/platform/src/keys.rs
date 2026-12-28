@@ -44,7 +44,6 @@ const SHORTCUTS: u8 = 1;
 const WIN_ONLY: u8 = 2;
 const NATIVE_GAME: u8 = 3;
 static WIN_MODE: AtomicU8 = AtomicU8::new(NATIVE);
-static ORDER_WIN_UP: AtomicBool = AtomicBool::new(false);
 static GAME_DESKTOPS: std::sync::RwLock<Vec<isize>> = std::sync::RwLock::new(Vec::new());
 
 /// The rest of the bar uses the display under the pointer for shortcuts.
@@ -92,16 +91,6 @@ pub fn takes_volume() -> bool {
     VOLUME.load(Relaxed) && mode_at_pointer(WIN_MODE.load(std::sync::atomic::Ordering::Acquire)) < WIN_ONLY
 }
 
-fn needs_ordered_release(build: Option<u32>, fullscreen: bool) -> bool {
-    fullscreen && matches!(build, Some(10240..22000))
-}
-
-/// Only the foreground display matters. Read the OS build off the hook thread.
-pub fn foreground_fullscreen(active: bool) {
-    static BUILD: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ORDER_WIN_UP.store(needs_ordered_release(*BUILD.get_or_init(crate::util::windows_build), active), Relaxed);
-}
-
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
@@ -140,8 +129,9 @@ struct Machine {
     by_hand: bool,
     /// Windows itself has seen a Win key held during this press.
     win_async: bool,
-    /// Keep the fullscreen decision through a focus change during a tap.
-    ordered_release: bool,
+    /// A tap that started in native Start must finish there, even if
+    /// it loses focus before the release.
+    claimed: bool,
     /// Hardware timestamp when `win` became true.
     win_at: u32,
     /// Something else was pressed while Win was down, and Windows saw it.
@@ -165,7 +155,7 @@ impl Default for Machine {
             win: false,
             by_hand: false,
             win_async: false,
-            ordered_release: false,
+            claimed: false,
             win_at: 0,
             used: false,
             kept: false,
@@ -209,13 +199,6 @@ struct Held {
 }
 
 impl Machine {
-    fn guard_win_tap(&mut self, v: VIRTUAL_KEY, down: bool, fullscreen: bool) -> bool {
-        if down && matches!(v, VK_LWIN | VK_RWIN) && !self.win {
-            self.ordered_release = fullscreen;
-        }
-        self.ordered_release || fullscreen
-    }
-
     /// Some releases never arrive: after Win+L they go to the lock screen, and a program
     /// running as administrator keeps its keys to itself. Without this the letters typed next
     /// would be taken for shortcuts.
@@ -290,7 +273,8 @@ impl Machine {
                     if !was && !self.win {
                         let with = self.alt || self.shift || self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
                         (self.win, self.win_async, self.used, self.with, self.kept, self.win_at) = (true, false, false, with, false, now);
-                        self.hidden = on.deaf && (on.win || on.win_only);
+                        self.claimed = on.win || on.win_only;
+                        self.hidden = on.deaf && self.claimed;
                     }
                     if self.hidden {
                         self.win_at = now;
@@ -299,7 +283,7 @@ impl Machine {
                 } else if !self.down[VK_LWIN.0 as usize] && !self.down[VK_RWIN.0 as usize] {
                     self.win_async = false;
                     let active = std::mem::replace(&mut self.win, false);
-                    if active && !self.used && (on.win || on.win_only || self.kept) {
+                    if active && !self.used && (self.claimed && (on.win || on.win_only) || self.kept) {
                         // Again, for those who hold Win back and give it to Windows only after the other key.
                         out.mask = true;
                         if !self.kept && !self.with {
@@ -416,15 +400,23 @@ const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 /// False if Windows did not take it.
 fn mask_key() -> bool {
-    unsafe { SendInput(&[press(NOTHING, false), press(NOTHING, true)], size_of::<INPUT>() as i32) == 2 }
+    send_masked(&[press(NOTHING, false), press(NOTHING, true)]) == 2
 }
 
-/// On Windows 10 a fullscreen app can lose focus to native Start if the
-/// physical Win-up reaches Explorer ahead of the mask. Queue both in order
-/// before asking our UI to take focus. Never suppress the physical release
-/// unless the matching release was accepted, or Win could remain held.
-fn order_win_up(verdict: &mut Verdict, key: VIRTUAL_KEY, guarded: bool, send: impl FnOnce(&[INPUT]) -> u32) {
-    if !guarded || !verdict.mask || verdict.swallow || verdict.key != Some(Key::Win) || !matches!(key, VK_LWIN | VK_RWIN) {
+fn send_masked(inputs: &[INPUT]) -> u32 {
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if sent == 1 {
+        // A partial batch must not leave even the unused key held.
+        unsafe { SendInput(&[press(NOTHING, true)], size_of::<INPUT>() as i32) };
+    }
+    sent
+}
+
+/// A bare tap belongs to just one Start menu. Queue the mask and matching
+/// release together before changing focus. This also covers game launches,
+/// Alt+Tab and monitor changes before fullscreen detection catches up.
+fn order_win_up(verdict: &mut Verdict, key: VIRTUAL_KEY, send: impl FnOnce(&[INPUT]) -> u32) {
+    if !verdict.mask || verdict.swallow || verdict.key != Some(Key::Win) || !matches!(key, VK_LWIN | VK_RWIN) {
         return;
     }
     let mut up = press(key, true);
@@ -432,8 +424,13 @@ fn order_win_up(verdict: &mut Verdict, key: VIRTUAL_KEY, guarded: bool, send: im
         up.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
     }
     let sent = send(&[press(NOTHING, false), press(NOTHING, true), up]);
+    // Never eat the physical release unless Windows accepted a substitute.
+    // If even the mask failed, let Windows alone handle this tap.
     verdict.swallow = sent == 3;
-    verdict.mask = sent < 2;
+    verdict.mask = false;
+    if sent < 2 {
+        verdict.key = None;
+    }
 }
 
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -474,7 +471,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: matches!(mode, SHORTCUTS | WIN_ONLY) && down && matches!(vk, VK_LWIN | VK_RWIN) && !mask_key(),
                 };
-                let (mut v, guarded) = STATE.with_borrow_mut(|(m, post)| {
+                let mut v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
                     if TRACK_SNIPS.load(Relaxed) && down && (v == VK_SNAPSHOT || v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN))) {
@@ -492,15 +489,17 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
-                    let guarded = m.guard_win_tap(v, down, ORDER_WIN_UP.load(Relaxed));
                     let v = m.step(k.vkCode as u16, down, &on, k.time, injected);
                     if TRACK_SNIPS.load(Relaxed) && v.key == Some(Key::Native(VK_S.0, true)) {
                         SNIP.store(GetTickCount64(), Relaxed);
                     }
-                    (v, guarded)
+                    v
                 });
                 // SendInput can re-enter the hook. Release the mutable borrow first.
-                order_win_up(&mut v, VIRTUAL_KEY(k.vkCode as u16), guarded, |inputs| SendInput(inputs, size_of::<INPUT>() as i32));
+                order_win_up(&mut v, vk, send_masked);
+                if v.mask {
+                    mask_key();
+                }
                 if let Some(key) = v.key {
                     STATE.with_borrow(|(_, post)| {
                         if let Some(p) = post {
@@ -512,9 +511,6 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(key);
                         }
                     });
-                }
-                if v.mask {
-                    mask_key();
                 }
                 if v.swallow {
                     return LRESULT(1);
@@ -603,27 +599,14 @@ mod tests {
         }
     }
     #[test]
-    fn only_windows_10_foreground_fullscreen_needs_ordered_win_up() {
-        for build in [10240, 19045, 21999] {
-            assert!(needs_ordered_release(Some(build), true));
-            assert!(!needs_ordered_release(Some(build), false));
-        }
-        for build in [None, Some(9600), Some(22000), Some(26100)] {
-            assert!(!needs_ordered_release(build, true));
-        }
-    }
-
-    #[test]
-    fn fullscreen_win_tap_masks_before_releasing_the_same_key() {
+    fn win_tap_orders_the_same_release_on_desktop_in_game_and_during_focus_changes() {
         for win in [VK_LWIN, VK_RWIN] {
-            for (start, end) in [(true, true), (true, false), (false, true)] {
+            for (start, end) in [(true, true), (true, false), (false, true), (false, false)] {
                 let mut m = Machine::default();
                 let game = On { win_only: true, win: false, clips: false, ..ALL };
-                m.guard_win_tap(win, true, start);
                 assert_eq!(m.step(win.0, true, if start { &game } else { &ALL }, 0, false), Verdict::default());
-                let guarded = m.guard_win_tap(win, false, end);
                 let mut up = m.step(win.0, false, if end { &game } else { &ALL }, 1, false);
-                order_win_up(&mut up, win, guarded, |batch| {
+                order_win_up(&mut up, win, |batch| {
                     let keys: Vec<_> = batch.iter().map(|i| unsafe { i.Anonymous.ki }).collect();
                     assert!(keys.iter().all(|k| k.dwExtraInfo == OURS));
                     assert_eq!(keys.iter().map(|k| k.wVk).collect::<Vec<_>>(), [NOTHING, NOTHING, win]);
@@ -633,7 +616,24 @@ mod tests {
                     3
                 });
                 assert_eq!(up, Verdict { swallow: true, mask: false, key: Some(Key::Win) });
-                assert!(!m.guard_win_tap(win, true, false));
+            }
+        }
+    }
+
+    #[test]
+    fn closing_native_start_cannot_reopen_our_menu_on_the_same_tap() {
+        let native = On { win: false, win_only: false, ..ALL };
+        let game = On { win: false, win_only: true, ..ALL };
+        for win in [VK_LWIN, VK_RWIN] {
+            for mode in [&ALL, &game] {
+                let mut m = Machine::default();
+                for (before, after) in [(&native, mode), (mode, &native)] {
+                    assert_eq!(m.step(win.0, true, before, 0, false), Verdict::default());
+                    assert_eq!(m.step(win.0, true, after, 1, false), Verdict::default());
+                    assert_eq!(m.step(win.0, false, after, 2, false), Verdict::default());
+                }
+                assert_eq!(m.step(win.0, true, mode, 3, false), Verdict::default());
+                assert_eq!(m.step(win.0, false, mode, 4, false).key, Some(Key::Win));
             }
         }
     }
@@ -642,10 +642,10 @@ mod tests {
     fn blocked_or_partial_input_never_leaves_win_pressed() {
         for sent in 0..3 {
             let mut tap = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, false)]);
-            order_win_up(&mut tap[1], VK_LWIN, true, |_| sent);
+            order_win_up(&mut tap[1], VK_LWIN, |_| sent);
             assert!(!tap[1].swallow);
-            assert_eq!(tap[1].key, Some(Key::Win));
-            assert_eq!(tap[1].mask, sent < 2);
+            assert_eq!(tap[1].key, (sent == 2).then_some(Key::Win));
+            assert!(!tap[1].mask);
         }
     }
 
@@ -655,9 +655,9 @@ mod tests {
         let tap = [(LWIN, true), (LWIN, false)];
         let snip = [(LWIN, true), (VK_LSHIFT.0, true), (VK_S.0, true), (VK_S.0, false), (VK_LSHIFT.0, false), (LWIN, false)];
         let explorer = [(LWIN, true), (VK_E.0, true), (VK_E.0, false), (LWIN, false)];
-        for (on, guarded, seq) in [(&game, true, snip.as_slice()), (&game, true, &explorer), (&game, false, &tap), (&On { win: false, ..ALL }, true, &tap), (&On { deaf: true, ..ALL }, true, &tap)] {
+        for (on, seq) in [(&game, snip.as_slice()), (&game, &explorer), (&On { win: false, ..ALL }, &tap), (&On { deaf: true, ..ALL }, &tap)] {
             let mut v = run(&mut Machine::default(), on, seq);
-            order_win_up(v.last_mut().unwrap(), VK_LWIN, guarded, |_| panic!("unexpected synthetic Win release"));
+            order_win_up(v.last_mut().unwrap(), VK_LWIN, |_| panic!("unexpected synthetic Win release"));
         }
     }
 

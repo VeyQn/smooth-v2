@@ -3,6 +3,7 @@ mod acts;
 mod alignment;
 mod app;
 mod badges;
+mod batteries;
 mod bin;
 mod clips;
 mod dock;
@@ -22,6 +23,7 @@ mod panel_leave;
 mod pick;
 mod private_store;
 mod render;
+mod restart;
 mod reveal;
 mod search;
 mod share_layout;
@@ -65,11 +67,18 @@ fn main() {
     }
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // Commands that just talk to another instance need no theme or language setup.
-    if !matches!(first, "" | "--try" | signin::ARG | "--recover" | "--quit" | "--restore" | "--version" | "--desktop-bar-claude") {
+    if !matches!(first, "" | "--try" | signin::ARG | restart::ARG | "--recover" | "--quit" | "--restore" | "--version" | "--desktop-bar-claude") {
         desktop_bar_core::i18n::set_language(util::system_look().language);
     }
     match first {
-        "" | "--try" | signin::ARG => run(first),
+        "" | "--try" | signin::ARG => run(first, None),
+        restart::ARG if args.len() == 1 => {
+            if let Some(previous) = restart::accept() {
+                run(first, Some(previous));
+            } else {
+                std::process::exit(1);
+            }
+        }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -103,12 +112,15 @@ fn end(result: windows::core::Result<()>) {
     }
 }
 
-fn run(mode: &str) {
-    let trial = mode == "--try";
+fn run(mode: &str, previous: Option<restart::Previous>) {
+    let hands_off = std::env::var_os("DESKTOP_BAR_TEST").is_some();
+    // An isolated restart test must never take over Explorer, global
+    // shortcuts or the work area on the interactive desktop.
+    let trial = mode == "--try" || (hands_off && mode == restart::ARG);
     let since = Instant::now();
     while !guard::alone() {
         // A sign-in notification after a manual start must never open Settings.
-        if mode == signin::ARG {
+        if mode == signin::ARG || mode == restart::ARG {
             return;
         }
         // A newer download must not silently open the old copy's settings.
@@ -129,12 +141,12 @@ fn run(mode: &str) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("DESKTOP_BAR_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("DESKTOP_BAR_TEST").is_some(), screens };
+    let how = app::Run { trial, hands_off, screens };
     // A previous crash can leave Explorer hidden.
     if !trial && taskbar::hidden() {
         taskbar::give_back(PATIENCE);
     }
-    match std::panic::catch_unwind(|| app::start(how)) {
+    match std::panic::catch_unwind(|| app::start(how, previous)) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             if !trial {

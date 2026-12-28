@@ -1182,6 +1182,7 @@ impl App {
             }
         };
         match k {
+            Key::Win | Key::Search if self.sync_native_start() => {}
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => {

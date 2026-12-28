@@ -29,6 +29,7 @@ fn glyph(i: Island) -> char {
         Island::Tray => g::UP,
         Island::Downloads => '\u{E896}',
         Island::Bin => g::DELETE,
+        Island::Batteries => g::BATTERY[7],
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
         Island::Disk => g::DISK,

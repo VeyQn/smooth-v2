@@ -9,6 +9,8 @@ A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts w
 
 ## Updating a running copy
 
+From 0.11.2 onward, use **Settings → About → Update & restart** when a download is ready. Older versions can upgrade once using the [latest release](https://github.com/k1ri2o/smooth-v2/releases/latest).
+
 Pin any clipboard items you want to keep before restarting. Open a newer `desktop-bar.exe` on the default profile. The prompt shows both versions. Choose **Yes** to install for this Windows account and restart. **No** leaves a running copy alone. If the installed bar is closed, **No** runs the downloaded copy once and **Cancel** exits.
 
 Check **Settings → About** to compare the running and installed versions, see which copy starts at sign-in and receives updates, and check the resolution, scale and edge reservation for each active display. These details stay on your PC.
@@ -59,11 +61,19 @@ Scroll over Apps to reach more icons or search the overflow. Right-click a pin t
 
 Click the bin for recent items, restore an item or open the full Windows Recycle Bin. Drag local files or folders toward the bin. When the lid lifts, release on the bin or the **Drop to recycle** target to review a request to recycle them. Cancel to keep the originals. Emptying the bin uses the Windows confirmation dialog.
 
+### Device batteries
+
+Turn on **Settings → Bar → Islands → Device batteries**, or drag it from **Hidden** in **Edit layout**. It starts off. The button shows the lowest live percentage. Select it for individual levels and charging status, or use the refresh button for a fresh reading. Devices that report no percentage show a dash or a coarse level.
+
+Windows supplies levels for supported Bluetooth accessories and game controllers. For compatible USB receivers, earbuds and other devices, run [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) separately. Desktop Bar reads its [local status file](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/main/docs/yasb.md) when fresh. It never installs or launches BatteryHub. Device names and readings stay in memory. Removing the widget from all active bars stops its background checks.
+
 ### Panel behavior
 
-On Windows 11, choose **Settings → Bar → Floating panels**. Leave it on to keep the row still. Turn it off to expand widgets in the bar when there is room. Start expands at the app grid, **Win+V** at the music island and the calendar at the clock. The dock and grouped widgets keep their other buttons available.
+On Windows 11, choose **Settings → Bar → Floating panels**. Leave it on to keep the row still. Turn it off to expand widgets in the bar when there is room. Start opens from the app grid, **Win+V** from the music island and the calendar from the clock.
 
-When a panel would hide a button or its widget is missing, the panel opens below a top bar or above a bottom bar. Windows 10 always uses this separate placement. The bar holds its layout while a panel is open, even when the song title changes. Sound, Wi-Fi and other Quick settings pages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
+Start keeps the same height with a few pins or several rows, using the extra room for All apps. In the bar, it narrows first. On a packed bar it can temporarily tuck away widgets or put more icons in **More apps**. Show desktop stays available. Closing Start restores the regular layout. This works at either edge, including with the app strip on the left.
+
+When the owner is missing or the panel cannot fit, it opens below a top bar or above a bottom bar. Windows 10 always uses this separate placement. The bar holds its layout while a panel is open, even when the song title changes. Sound, Wi-Fi and other Quick settings pages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
 
 **Settings → Bar → Close panels when the pointer leaves** is off by default. Turn it on to dismiss a panel half a second after leaving. Move back to the panel or its button to cancel. Near an edge or in the gap you have up to 1.2 seconds. Keyboard shortcuts and typing keep the panel open until the pointer visits it again. Dragging, editing, submenus and the Settings window are protected.
 
@@ -141,9 +151,9 @@ For a new Wi-Fi connection, Desktop Bar uses a temporary Windows profile and cle
 
 ### Updates
 
-Use **Settings → About → Check for updates** to check now. The same button appears in **Settings → Privacy**. If a newer version is available, Desktop Bar downloads and verifies it. With automatic updates off, select **Install on exit** to approve just that update. Quit Desktop Bar and open it again to finish. Changing the automatic update setting cancels any pending installation.
+Choose **Settings → About → Check for updates** to check now. You can also check in **Settings → Privacy**. When a download is ready, **Update & restart** replaces the check button. Pin clipboard items you want to keep, then click once. Desktop Bar saves settings and restarts itself. A normal quit or changing the automatic download preference discards the pending download.
 
-Automatic updates are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about a minute after launch and then daily. A newer release must have a `vX.Y.Z` tag and a `desktop-bar.exe` asset. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version before installing it on exit. The new version runs the next time you start the bar. The previous executable stays alongside it as `desktop-bar.previous.exe`. Pushing commits to a branch does not send an update to installed copies.
+Automatic downloads are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about 15 seconds after launch and every four hours while up to date. A failed check retries after 15 minutes. Only publishing a stable `vX.Y.Z` release with a `desktop-bar.exe` asset offers an update to installed copies. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version. The previous file is kept until the replacement starts successfully. If the replacement fails to launch, the bar attempts to restore the original and lets you retry.
 
 GitHub receives a normal HTTPS request including your IP address. Desktop Bar sends no clipboard contents, search terms, settings or usage history. Links on the **About** page open the fork in your browser only when selected.
 

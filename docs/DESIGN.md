@@ -40,23 +40,25 @@ The identity of the pressed application survives changes to the accessible label
 
 ## Glass
 
-A `Glass` shares its position, size and corner radius across its backdrop, tint, rim and content. Bar items, panels
-and menus have no drop shadows. Drag feedback uses a separate visual. On Windows 10 panels always float, so opening
-them leaves each display’s row intact. On both systems Start is a separate popover anchored to the current
-Start button, including keyboard invocation. Switching to or from Start creates a fresh surface at the new
-anchor. Unrelated menus use separate surfaces. Navigation within one panel prepares the new page or list off the
-visual tree and detaches its predecessor during the same refresh. Fading panels from an earlier dismissal are
-removed when the next menu opens. Track changes can still cross-fade within the music section.
+A `Glass` shares position, size and corner radius across its backdrop, tint, rim and content. Bar items, panels and
+menus have no drop shadows. Drag feedback uses a separate visual. Unrelated menus use separate surfaces.
+Navigation within one panel prepares the new page or list off the visual tree and detaches its predecessor in
+the same refresh. Fading panels from an earlier dismissal are removed when the next menu opens.
 
-Clipboard has no inline owner. Win+V follows the restored pill on the chosen display, falling back to the
-middle of that display's configured edge. Clipboard, Start and the clock panel use the space remaining outside the row.
-After restoring the row, locate the date and time button for Calendar and Notifications, including when switching
-from expanded Quick settings. The music pill opens Home and retains its independent Stash or to-do selection.
-Finish a pending inline collapse before placing either popover, even if the dismissal has already changed the
-island's content and only its animated bounds still differ.
-Windows 11 honors the floating panel preference for other panels. Compute the closed row first and
-allow inline expansion only when the owner is visible, all apps fit and the panel fits without hiding any
-neighbours. Hit testing and keyboard navigation use the resulting surfaces.
+Windows 10 uses separate panels. Windows 11 honors the floating panel preference. Compute the closed row
+first. An inline widget can expand in its own surface or use the space next to a joined group. If it cannot
+fit without hiding other buttons, place the panel beyond the resting edge of the row. Keep the chosen
+layout through nested navigation, title changes and search. Hit testing uses the same final surfaces.
+
+Start animates from the live grid button on the selected monitor. Inline Start uses the space beside the
+app strip, first reducing the panel from 640 toward 420 logical pixels. With auto-collapse enabled,
+compact flexible labels before tucking away widgets. Keep app overflow accessible and protect Show desktop.
+On very narrow screens allow a three-column grid, with a separate popover as a final fallback. The temporary
+row never writes the layout. Pins and All apps use the same column calculation during drawing and scrolling.
+
+Win+V uses the music island and Calendar uses the clock. Re-resolve each trigger after closing another panel,
+even if only its animation is still in progress. With an absent trigger, use the center of the configured
+edge on that display. Music retains its own Stash or to-do selection.
 
 The live backdrop samples the windows behind the shell. The wallpaper option shows a blurred image instead. Solid mode also applies
 when Windows transparency is off. Menus can overlap panels within the same window, so `Glass::over` adds a second blur there.
@@ -132,10 +134,11 @@ run, even minimised, Windows takes no keys from other programs. That is tried ou
 that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only Win on its own and Alt+Tab
 are taken, everything else stays with Windows.
 
-When the foreground app is fullscreen on Windows 10, the hook sends the mask and the corresponding left or right Win
-release together before opening Start. It lets the physical release through if Windows rejects the batch. The hook
-remembers fullscreen status across focus changes during a tap. A fullscreen app on an inactive monitor does not
-change how the foreground desktop handles Win.
+For a bare Windows key tap that Desktop Bar handles, send the mask and the matching left or right key
+release together before requesting focus. Keep the physical release if Windows rejected its substitute.
+A failed mask leaves the tap with Windows. Preserve ownership across game and desktop transitions. When
+the native Start host takes focus, dismiss Desktop Bar's Start without refocusing the game and leave the
+closing keystroke to Windows. Chords passed to Windows keep their physical releases.
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
@@ -312,20 +315,40 @@ pass the local path check before a handoff.
 
 ## Updates
 
-The updater is the only built-in network client. It defaults to on, checks about a minute after launch and repeats daily.
-It requests the latest stable release of `k1ri2o/smooth-v2` through GitHub's HTTPS API. It only accepts a newer `vX.Y.Z`
-release and the asset named `desktop-bar.exe`. The download must match the exact byte count and SHA-256 digest in the
-release metadata. The executable's Windows product information must identify Desktop Bar and match the release version.
-Manual checks from About and Privacy use the same worker and do not change the automatic setting. One request runs
-at a time. A preference change discards the pending package and invalidates the request ID so late results cannot
-schedule an installation. When automatic updates are off, a verified download needs explicit approval for that exit.
-Trial and test sessions skip both kinds of checks.
+The updater is the only built-in network client. With automatic downloads enabled, the first check runs
+15 seconds after launch. The next check runs four hours after a current result or 15 minutes after
+a failed check. Manual checks use the same worker. Trial and test sessions skip both kinds of checks.
 
-This trusts the publisher's GitHub account. The update installs on exit and runs on the next launch.
+Only accept stable releases from `k1ri2o/smooth-v2` with a newer `vX.Y.Z` tag, an exact `desktop-bar.exe`
+asset and a matching byte count and SHA-256 digest in GitHub's release metadata. This trusts the
+publisher's GitHub account. The checked download normally lives in a private, delete-on-close file.
+A read-only profile can keep the bytes in memory. Cancelling or quitting drops the file. Ignore duplicate
+or stale completions. Only a click on **Update & restart** can move a ready package to installation.
+
+Save pending edits before the swap. Check the staged image's digest, Windows product metadata and version.
+Hold its read-only handle through the rename. Compare volume and file identity at the destination and deny
+writes and renames while launching. Looking up the launch path from the running process can otherwise return
+the old mapped version. Use the resolved path for version checks. Reject aliases, unexpected backups and
+downgrades. Roll back a blocked launch while the current host still owns its windows and single-instance lock.
+
+The successor acknowledges private inherited events, waits for the original process to exit successfully
+and takes over the same profile. The version receipt can flag an interrupted install but cannot specify a path
+or authorize a retry. Retire the exact displaced file only after the new host starts. Repair an enabled,
+misdirected Desktop Bar sign-in entry on a registered installation. Keep disabled sign-in disabled.
 
 The WinHTTP client in `platform/web.rs` disables cookies, automatic authentication and automatic redirects.
 It caps metadata at 1 MiB and the executable at 40 MiB. The asset request uses a numeric GitHub asset ID and can
 follow one HTTPS redirect to a recognized GitHub release storage host. User data and configuration never supply a URL.
+
+## Device batteries
+
+Only an active bar containing the optional widget requests readings. A worker queries Windows for connected
+Bluetooth devices and controller battery reports. It also accepts a bounded local [BatteryHub snapshot](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/main/docs/yasb.md)
+from `%LOCALAPPDATA%\WirelessBattery\status.json`. Both file and snapshot must be less than three minutes old.
+Use a single in-flight request, poll once a minute and refresh early on expiration. Dropping the last
+active widget clears readings, cancels the timer and rejects stale worker completions. Only current numeric
+readings contribute to the badge. No receiver commands, network calls, external processes or history files
+are needed by this integration.
 
 ## Local data and testing
 

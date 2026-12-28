@@ -443,6 +443,7 @@ impl App {
             Act::Set(f) => self.set(|c| f(c)),
             Act::RefreshDownloads => self.refresh_downloads(),
             Act::Bin(action) => self.bin_action(action),
+            Act::RefreshBatteries => self.refresh_batteries(),
             Act::OpenDownloads => self.open_downloads_folder(),
             Act::Download(path) => self.open_download(path, false),
             Act::RevealDownload(path) => self.open_download(path, true),
@@ -455,11 +456,7 @@ impl App {
                     self.set(|c| old.apply(c));
                 }
             }
-            Act::InstallUpdate => {
-                self.st.updates.approve();
-                self.st.updates.mark_ready();
-                self.dirty |= topic::VIEW;
-            }
+            Act::InstallUpdate => self.request_update(),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

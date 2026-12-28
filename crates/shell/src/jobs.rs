@@ -52,6 +52,7 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Downloads(u64, Option<os::downloads::Listing>),
     Bin(crate::bin::Reading),
+    Batteries(crate::batteries::Reading),
     BinChanged(bool),
     Update(u64, crate::update::Outcome),
     Installation(u64, crate::install::Info),

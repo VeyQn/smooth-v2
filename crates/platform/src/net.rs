@@ -288,7 +288,7 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
     Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
 }
 
-fn paired() -> Vec<Bluetooth> {
+pub fn paired() -> Vec<Bluetooth> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
     let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
@@ -323,14 +323,23 @@ fn paired() -> Vec<Bluetooth> {
                 .collect())
         };
         for (name, v) in levels().unwrap_or_default() {
-            if let Some(d) = out.iter_mut().find(|d| d.connected && name.starts_with(&d.name)) {
-                d.battery = Some(v.min(100));
-            }
+            attach_battery(&mut out, &name, v);
         }
     }
     out.retain(|d| !d.name.is_empty());
     out.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
     out
+}
+
+fn attach_battery(devices: &mut [Bluetooth], driver: &str, percent: u8) {
+    // Some drivers use 255 for unavailable. Avoid giving a similarly
+    // named device (e.g. "Mouse" and "Mouse Pro") its neighbour's level.
+    if percent <= 100 {
+        let best = devices.iter_mut().filter(|d| !d.name.is_empty() && driver.starts_with(&d.name)).max_by_key(|d| d.name.len());
+        if let Some(d) = best.filter(|d| d.connected) {
+            d.battery = Some(percent);
+        }
+    }
 }
 
 pub fn start(post: Post<Net>) -> Sender<Cmd> {
@@ -446,6 +455,20 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_levels_match_the_longest_device_name_and_unknown_is_not_full() {
+        let mut devices = ["Mouse", "Mouse Pro", ""].map(|name| Bluetooth { name: name.into(), connected: true, battery: None });
+        attach_battery(&mut devices, "Mouse Pro Battery", 79);
+        attach_battery(&mut devices, "Speaker", 43);
+        attach_battery(&mut devices, "Mouse", 255);
+        assert_eq!(devices.each_ref().map(|d| d.battery), [None, Some(79), None]);
+        devices[1].connected = false;
+        attach_battery(&mut devices, "Mouse Pro", 23);
+        assert_eq!(devices[0].battery, None);
+        attach_battery(&mut devices, "Mouse", 0);
+        assert_eq!(devices[0].battery, Some(0));
+    }
 
     #[test]
     fn new_wifi_secrets_are_temporary_and_existing_profiles_are_reused() {

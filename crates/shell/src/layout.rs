@@ -140,6 +140,17 @@ impl Row {
 }
 
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, (f32, f32))>) -> Row {
+    layout_row(st, sh, ctx, request, false)
+}
+
+/// Start owns the grid at the front of the dock. More apps and folders
+/// share the same island but must never collapse the strip they came from.
+pub fn start_row(st: &State, sh: &Shared, ctx: &mut Ctx, size: (f32, f32)) -> Row {
+    let inline = st.win11 && !st.cfg.bar.floating_panels && st.order_on(ctx.monitor).contains(&Island::Apps);
+    layout_row(st, sh, ctx, inline.then_some((Island::Apps, size)), inline)
+}
+
+fn layout_row(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, (f32, f32))>, start: bool) -> Row {
     let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
     let desktop = desktop_group(&plan);
     let order = &plan.order;
@@ -173,7 +184,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
     // user's chosen widths in the plan so they return as soon as space allows.
     let far = |kind| order.iter().position(|&o| o == kind).unwrap_or(mid).abs_diff(mid);
     tight.sort_by_key(|&(kind, _)| (kind.fixed(), std::cmp::Reverse(far(kind))));
-    for (kind, min) in tight {
+    for &(kind, min) in &tight {
         let space = room_for_apps(&items, gap);
         if space + 0.001 >= minimum && (kind.fixed() || !plan.collapse || capacity(space) >= n.min(10)) {
             break;
@@ -200,8 +211,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
         p.w = pad + slot * (ctx.apps + usize::from(ctx.apps < n)) as f32;
     }
     let total = |items: &[Item<Island>], gap: f32| items.iter().map(|p| p.w).sum::<f32>() + items.len().saturating_sub(1) as f32 * gap;
-    // Fit the closed row first. A menu must never cause an icon or widget
-    // to be discarded, including on monitors with different layouts.
+    // Fit the closed row first. Start's temporary layout is calculated
+    // independently, without mutating saved widths, order or grouping.
     if total(&items, gap) > budget + 0.001 {
         gap = 0.0;
     }
@@ -229,11 +240,79 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, 
     if let [one] = &mut items[..] {
         one.w = one.w.min(budget);
     }
-    // Inline mode is optional. A missing owner, an overflowing dock, or
-    // insufficient space for the whole panel calls for a separate popover.
+    // Start can adjust the temporary row. Other panels only expand
+    // when the entire panel and all existing controls fit.
     let mut shared = None;
     let mut grown = None;
-    if let Some((owner, (width, height))) = request.filter(|_| ctx.apps == n) {
+    if let Some((Island::Apps, (preferred, height))) = request.filter(|_| start && items.iter().any(|p| p.kind == Island::Apps)) {
+        // Shrink the panel first. Keep normal button widths and use More
+        // for excess apps only after making room in the temporary row.
+        let mut open = items.clone();
+        let free = |v: &[Item<Island>]| budget - total(v, gap) - gap;
+        let mut minimum_panel = preferred.min(420.);
+        let protected = |kind| kind == Island::ShowDesktop || Some(kind) == desktop;
+        let room = |v: &[Item<Island>]| free(v) + v.iter().find(|i| i.kind == Island::Apps).map_or(0., |i| i.w) - minimum;
+        // Respect Auto-collapse. Try compact labels before tucking away
+        // an entire widget or moving another app into the overflow.
+        if plan.collapse {
+            for &(kind, min) in &tight {
+                if free(&open) >= minimum_panel {
+                    break;
+                }
+                if !kind.fixed() && !protected(kind) {
+                    if let Some(item) = open.iter_mut().find(|p| p.kind == kind) {
+                        item.w = min;
+                    }
+                }
+            }
+        }
+        // Already overflowing? Keep visible controls wherever possible.
+        // A few extra apps in More are preferable to hiding every widget.
+        while free(&open) < minimum_panel && (ctx.apps == n || room(&open) < minimum_panel) {
+            let short = minimum_panel - free(&open);
+            let discard = open
+                .iter()
+                .filter(|p| !p.kind.fixed() && !protected(p.kind))
+                .min_by_key(|p| {
+                    let gained = p.w + gap;
+                    (gained < short, (gained - short).abs().round() as i32, std::cmp::Reverse(far(p.kind)))
+                })
+                .map(|p| p.kind);
+            let Some(out) = discard else { break };
+            open.retain(|p| p.kind != out);
+        }
+        // On narrow screens preserve Show Desktop, even inside a joined
+        // group. All changes here are local to this opening.
+        if room(&open) < minimum_panel {
+            if let Some(pin) = open.iter_mut().find(|p| protected(p.kind)) {
+                pin.kind = Island::ShowDesktop;
+                pin.w = bar::member(st, sh, *ctx, Island::ShowDesktop, plan.width(Island::ShowDesktop)).0;
+            }
+            for kind in [Island::Pill, Island::Status] {
+                if room(&open) < minimum_panel {
+                    open.retain(|p| p.kind != kind);
+                }
+            }
+            minimum_panel = minimum_panel.min(room(&open));
+        }
+        if minimum_panel >= 300. {
+            let mut width = free(&open).min(preferred);
+            let dock = open.iter_mut().find(|p| p.kind == Island::Apps).unwrap();
+            if width < minimum_panel {
+                let available = dock.w - (minimum_panel - width);
+                ctx.apps = capacity(available);
+                let compact = pad + slot * (ctx.apps + usize::from(ctx.apps < n)) as f32;
+                width = (width + dock.w - compact).min(preferred);
+                dock.w = compact;
+            }
+            // Keep a left-pinned Start button at the left edge. Other
+            // arrangements grow from the grid toward the left of the dock.
+            let before = plan.zone(Island::Apps) != Zone::Left;
+            shared = Some(SharedPanel { lead: Island::Apps, original: dock.w, before, width, height });
+            dock.w += width + gap;
+            items = open;
+        }
+    } else if let Some((owner, (width, height))) = request.filter(|_| ctx.apps == n) {
         let free = budget - total(&items, gap);
         if let Some(item) = items.iter_mut().find(|p| plan.group(p.kind).contains(&owner)) {
             let group = plan.group(item.kind);
@@ -588,6 +667,88 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn start_narrows_before_tucking_widgets_and_returns_the_unchanged_row() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(3600., 1080.);
+        st.win11 = true;
+        st.cfg.bar.floating_panels = false;
+        st.cfg.bar.order = vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Bin, Batteries, ShowDesktop];
+        st.tasks = (0..7).map(|i| desktop_bar_core::tasks::Task { id: format!("App {i}"), windows: vec![i], pinned: true }).collect();
+        let original = st.cfg.bar.clone();
+        let g = original.plan("").gap as f32;
+        let base = islands(&st, &sh, &mut ctx, None);
+        let needed = 2. * MARGIN + base.places.iter().map(|(_, r)| r.w + g).sum::<f32>();
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            for pins in [3, 12, 45] {
+                st.cfg.bar.start_pins = Some((0..pins).map(|i| format!("App {i}")).collect());
+                let plan = st.cfg.bar.clone();
+                for free in [810., 640., 502., 420., 419., 200., 10.] {
+                    ctx.w = needed + free;
+                    let closed = islands(&st, &sh, &mut ctx, None);
+                    let natural = crate::views::start::size(&st, ctx);
+                    assert_eq!(natural, (640., 615.));
+                    let open = start_row(&st, &sh, &mut ctx, natural);
+                    let panel = open.adjacent.unwrap();
+                    assert_eq!(panel.h, 615.);
+                    assert_eq!(ctx.apps, 7);
+                    if free >= 420. {
+                        assert_eq!(open.places.len(), closed.places.len());
+                        assert!((panel.w - free.min(640.)).abs() < 0.01, "{panel:?}, {free}");
+                    } else {
+                        assert!(open.places.len() < closed.places.len() || open.places.iter().zip(&closed.places).any(|(a, b)| a.1.w < b.1.w));
+                        assert!(panel.w >= 420. && panel.w <= 640.);
+                    }
+                    let app = open.places.iter().find(|p| p.0 == Apps).unwrap().1;
+                    assert!((panel.right() + g - app.x).abs() < 0.02);
+                    assert!(open.places.iter().any(|p| p.0 == ShowDesktop));
+                    assert_eq!(st.cfg.bar, plan);
+                    assert_eq!(islands(&st, &sh, &mut ctx, None).places, closed.places);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn start_is_clear_of_app_buttons_at_both_edges_and_every_dock_position() {
+        use Island::*;
+        let sh = shared();
+        let (_, mut st) = screen(1920., 1080.);
+        st.win11 = true;
+        st.cfg.bar.floating_panels = false;
+        st.cfg.bar.order = vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Bin, Batteries, ShowDesktop];
+        for count in [0, 3, 7, 13, 29, 80] {
+            st.tasks = (0..count).map(|i| desktop_bar_core::tasks::Task { id: format!("App {i}"), windows: vec![i], pinned: true }).collect();
+            for zone in [Zone::Left, Zone::Center, Zone::Right] {
+                let mut plan = st.cfg.bar.plan("");
+                plan.place(Apps, zone, if zone == Zone::Left { 0 } else { 5 });
+                st.cfg.bar.save_plan("", plan);
+                for edge in [Edge::Top, Edge::Bottom] {
+                    st.cfg.bar.edge = edge;
+                    for (w, h) in [(1280., 720.), (1366., 768.), (1920., 1080.), (2560., 1440.), (3840., 2160.)] {
+                        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                            let mut ctx = Ctx { apps: 0, monitor: 0, w: w / scale, h: h / scale };
+                            let size = crate::views::start::size(&st, ctx);
+                            let before = islands(&st, &sh, &mut ctx, None);
+                            let open = start_row(&st, &sh, &mut ctx, size);
+                            let panel = open.adjacent.unwrap_or_else(|| panic!("missing {w} {scale} {zone:?} {count}"));
+                            let app = open.places.iter().find(|p| p.0 == Apps).unwrap().1;
+                            let gap = if zone == Zone::Left { panel.x - app.right() } else { app.x - panel.right() };
+                            assert!((gap - st.cfg.bar.plan("").gap as f32).abs() < 0.02, "{gap} {w} {scale} {zone:?} {count}");
+                            assert!(panel.x >= -0.01 && panel.right() <= ctx.w + 0.01 && panel.y >= -0.01 && panel.bottom() <= ctx.h + 0.01);
+                            assert!(open.places.iter().any(|p| p.0 == ShowDesktop));
+                            assert!(open.places.iter().all(|(_, r)| r.right() <= panel.x + 0.01 || panel.right() <= r.x + 0.01));
+                            assert!(ctx.apps <= count as usize);
+                            assert_eq!(islands(&st, &sh, &mut ctx, None).places, before.places);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn start_and_search_share_an_anchor() {
         let (ctx, mut st) = screen(1920.0, 1080.0);

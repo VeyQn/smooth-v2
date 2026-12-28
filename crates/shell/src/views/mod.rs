@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod agenda;
 pub mod bar;
+pub mod batteries;
 pub mod bin;
 pub mod clips;
 #[cfg(test)]
@@ -48,6 +49,7 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const PLAYERS: u32 = 1 << 24;
     pub const BIN: u32 = 1 << 25;
+    pub const BATTERIES: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -86,6 +88,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Downloads) => CLOCK | EDIT | VIEW,
         What::Island(I::Bin) => BIN,
         What::Widget(I::Bin) => BIN | CLOCK | VIEW,
+        What::Island(I::Batteries) | What::Widget(I::Batteries) => BATTERIES | VIEW,
         What::Island(I::Apps) => APPS | ICONS,
         What::Widget(I::Apps) => APPS | ICONS | EDIT | VIEW,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,

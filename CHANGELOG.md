@@ -1,5 +1,14 @@
 # Changes
 
+## 0.11.2
+
+Modified on 2026-12-28 from version 0.11.1.
+
+- **Update & restart** applies a verified download when you click. The bar saves your settings, starts the replacement and retires its old executable after startup. An ordinary quit leaves the installed version alone. Pin clipboard entries you want to keep before restarting.
+- The Windows key now uses the same Start handling on Windows 10 and 11, including while switching into or out of fullscreen. If Windows opens its own Start menu, Desktop Bar yields to it.
+- Start opens from the app grid with a taller, stable layout. On Windows 11 with **Floating panels** off, it narrows first and temporarily makes room beside the apps when necessary. Your saved layout and pins stay intact.
+- **Edit layout → Hidden → Device batteries** adds an optional panel for connected Bluetooth accessories, supported controllers and [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) readings. The bar shows the lowest current percentage and keeps last-known values in the panel.
+
 ## 0.11.1
 
 Modified on 2026-12-28 from version 0.11.0.

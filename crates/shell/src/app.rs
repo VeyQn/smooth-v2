@@ -48,6 +48,7 @@ pub enum Tick {
     LookAgain,
     Downloads,
     Bin,
+    Batteries,
     BinDrag,
     Snipping,
     Cover,
@@ -78,6 +79,7 @@ pub enum Tick {
     Files,
     Rescan,
     Updates,
+    ApplyUpdate,
     Limits,
     Agents,
     Save,
@@ -301,6 +303,7 @@ pub struct App {
     // A mode or settings change may leave a game offset by the previous strip.
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
+    native_start: bool,
     desktop_check: Option<DesktopCheck>,
     /// Preserve a covered output across a brief mode switch or display rebuild.
     changing_displays: HashMap<String, Instant>,
@@ -450,6 +453,7 @@ impl App {
             frame_edges: Default::default(),
             previous_strips: Default::default(),
             game_display: None,
+            native_start: false,
             desktop_check: None,
             changing_displays: Default::default(),
             snip: SnipHold::default(),
@@ -515,7 +519,7 @@ impl App {
             a.at(t, now);
         }
         if a.st.cfg.general.auto_update && !run.trial && !run.hands_off {
-            a.after(Tick::Updates, 60_000);
+            a.after(Tick::Updates, 15_000);
         }
         a.arrived();
         if !run.trial && !run.hands_off {
@@ -896,6 +900,7 @@ impl App {
             Tick::Downloads => self.refresh_downloads(),
             Tick::InputLanguage => self.input_language(),
             Tick::Bin => self.refresh_bin(),
+            Tick::Batteries => self.refresh_batteries(),
             Tick::BinDrag => self.bin_pointer(),
             Tick::Rescan => {
                 let cmd = match self.panel() {
@@ -907,11 +912,11 @@ impl App {
                 self.after(Tick::Rescan, 10_000);
             }
             Tick::Updates => {
-                if !self.run.trial && !self.run.hands_off && self.st.cfg.general.auto_update && self.st.updates.ready().is_none() {
+                if !self.run.trial && !self.run.hands_off && self.st.cfg.general.auto_update && self.st.updates.ready().is_none() && !self.st.updates.installing() {
                     self.check_updates();
-                    self.after(Tick::Updates, 24 * 60 * 60_000);
                 }
             }
+            Tick::ApplyUpdate => self.apply_update(),
             Tick::Limits if !self.st.cfg.ai.enabled() => (),
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
@@ -1286,6 +1291,7 @@ impl App {
             Msg::Windows(wins::Change::Snipping(h)) => self.snipping(h),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
+                self.sync_native_start();
                 self.tray_foreground(false);
                 // A mode transition may not cause a task list change.
                 self.after(Tick::Look, 0);
@@ -1424,11 +1430,15 @@ impl App {
             }
             Msg::Downloads(id, listing) => self.downloads_ready(id, listing),
             Msg::Bin(reading) => self.bin_ready(reading),
+            Msg::Batteries(reading) => self.batteries_ready(reading),
             Msg::BinChanged(success) => self.bin_changed(success),
             Msg::Update(id, result) => {
-                st.updates.finish(id, result, st.cfg.general.auto_update);
-                st.updates.mark_ready();
+                let announce = st.updates.finish(id, result, st.cfg.general.auto_update);
                 self.dirty |= topic::VIEW;
+                self.schedule_update_check();
+                if announce {
+                    self.update_notice();
+                }
             }
             Msg::Installation(id, info) => {
                 if st.install_query == id {
@@ -1559,6 +1569,7 @@ impl App {
         self.st.main = self.st.monitor;
         self.st.displays = self.screens.iter().map(|s| (s.m.id, s.m.name.clone())).collect();
         self.sync_screen_activity();
+        self.sync_batteries();
         self.sync_banners();
         for s in &self.screens {
             if self.st.cfg.feeds.clipboard || self.st.order_on(s.m.id).contains(&Island::Bin) {
@@ -1654,6 +1665,7 @@ impl App {
                 self.screens.clear();
                 self.st.displays.clear();
                 self.sync_screen_activity();
+                self.sync_batteries();
                 self.sync_banners();
                 self.game = false;
                 self.explorer = None;
@@ -1677,15 +1689,81 @@ impl App {
     }
     pub fn check_updates(&mut self) {
         self.st.updates.begin(|id| crate::update::check(&self.link, id));
+        self.schedule_update_check();
         self.dirty |= topic::VIEW;
+    }
+
+    fn schedule_update_check(&mut self) {
+        self.cancel(Tick::Updates);
+        if !self.run.trial && !self.run.hands_off && self.st.cfg.general.auto_update {
+            if let Some(delay) = self.st.updates.next_check_ms() {
+                self.after(Tick::Updates, delay);
+            }
+        }
+    }
+
+    fn update_notice(&mut self) {
+        let st = &self.st;
+        if self.game
+            || !self.covered.is_empty()
+            || self.shown.panel.is_some()
+            || !st.cfg.alerts.in_pill
+            || st.cfg.alerts.do_not_disturb
+            || st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+            || matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume)
+        {
+            return;
+        }
+        let Some(p) = st.updates.ready() else { return };
+        self.say(&format!("{} · {}", tr("Update available"), p.version()), tr("Open About to update"));
+        if let Some(t) = self.st.toast.as_mut() {
+            t.to = To::Update;
+        }
+    }
+
+    pub fn request_update(&mut self) {
+        if !self.quit && !self.run.trial && !self.run.hands_off && self.st.updates.approve() {
+            self.dirty |= topic::VIEW;
+            // Paint the busy state before the local swap.
+            self.after(Tick::ApplyUpdate, 50);
+        }
+    }
+
+    fn apply_update(&mut self) {
+        if self.quit || self.run.trial || self.run.hands_off || !self.st.updates.installing() {
+            return;
+        }
+        self.save();
+        let u = &self.unsaved;
+        if u.config || u.todos || u.own || u.stash || u.screen || self.st.updates.restart().is_err() {
+            self.st.updates.failed_install();
+            self.dirty |= topic::VIEW;
+            return;
+        }
+        self.quit();
+    }
+
+    /// Give an independently opened Windows Start menu its own closing
+    /// keystroke. Do not refocus or resize the game during that handoff.
+    pub fn sync_native_start(&mut self) -> bool {
+        let native = !self.run.trial && wins::native_start(wins::foreground());
+        if native && self.panel() == Some(&What::Start) {
+            self.close(false);
+        }
+        if self.native_start != native {
+            self.native_start = native;
+            self.route_keys();
+        }
+        native
     }
 
     fn route_keys(&self) {
         let free = self.screens.iter().map(|s| s.m.id).filter(|m| !self.covered.contains(m));
-        keys::take_win(!self.run.trial && self.st.cfg.general.win_key, self.game, free);
+        keys::take_win(!self.run.trial && !self.native_start && self.st.cfg.general.win_key, self.game, free);
     }
 
-    fn take_keys(&self) {
+    fn take_keys(&mut self) {
+        self.sync_native_start();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         let alt_tab = !self.run.trial && g.alt_tab;
@@ -2058,6 +2136,11 @@ impl App {
             return;
         }
         let foreground = wins::foreground();
+        if self.native_start || self.panel() == Some(&What::Start) {
+            // A foreground change notification can be coalesced while a
+            // game switches display modes. Confirm the final owner too.
+            self.sync_native_start();
+        }
         if os::snipping::overlay(foreground) {
             self.snipping(foreground);
         }
@@ -2162,7 +2245,6 @@ impl App {
                 game_display = Some(id);
             }
         }
-        keys::foreground_fullscreen(foreground_display.is_some() || game);
         self.game_display = game_display;
         if game != self.game {
             self.game = game;
@@ -2677,6 +2759,7 @@ impl App {
                     _ => {}
                 }
             }
+            What::Widget(Island::Batteries) => self.refresh_batteries(),
             What::Widget(Island::Bin) => {
                 self.st.bin.clear();
                 self.refresh_bin();
@@ -3162,11 +3245,16 @@ impl App {
             }
         }
         self.sync_screen_activity();
+        self.sync_batteries();
         if was.general.auto_update != now.general.auto_update {
-            self.st.updates.cancel();
+            self.st.updates.reset();
             self.cancel(Tick::Updates);
-            if now.general.auto_update {
-                self.after(Tick::Updates, 60_000);
+            self.cancel(Tick::ApplyUpdate);
+            if self.st.toast.as_ref().is_some_and(|t| t.to == To::Update) {
+                self.st.toast = None;
+            }
+            if now.general.auto_update && !self.run.trial && !self.run.hands_off {
+                self.after(Tick::Updates, 0);
             }
         }
         if was.feeds.clipboard != now.feeds.clipboard {
@@ -3319,9 +3407,6 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
-            if !self.run.hands_off && self.st.updates.install_on_exit().is_err() {
-                eprintln!("Desktop Bar update could not be installed. The previous version was retained.");
-            }
         }
     }
 
@@ -3397,14 +3482,20 @@ fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: 
 }
 
 /// Start the interface and stay in it until the end.
-pub fn start(run: Run) -> Result<()> {
+pub fn start(run: Run, previous: Option<crate::restart::Previous>) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     // Animations need it for as long as the thread runs.
     let _queue =
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
+    let mut app = App::new(run)?;
+    if let Some(previous) = previous {
+        previous.retire();
+        crate::install::repair_startup();
+        app.say(desktop_bar_core::APP, &format!("{} · {}", tr("Up to date"), env!("CARGO_PKG_VERSION")));
+    }
+    app.main_loop();
     Ok(())
 }
 

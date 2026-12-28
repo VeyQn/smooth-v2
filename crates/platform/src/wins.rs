@@ -1157,12 +1157,27 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         q.left < r && q.right > l && q.top < b && q.bottom > t
     }
 }
+fn is_native_start(exe: &str) -> bool {
+    file_stem(exe).eq_ignore_ascii_case("StartMenuExperienceHost")
+}
+
+/// Explorer can open Start by itself, e.g. from a shell button. Check
+/// ownership only on the UI thread, never from the keyboard hook.
+pub fn native_start(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    let w = hwnd(h);
+    let p = owner_pid(w, &class(w));
+    p != 0 && p != unsafe { GetCurrentProcessId() } && process_path(p).is_some_and(|exe| is_native_start(&exe))
+}
+
 fn is_shell_overlay(class: &str, exe: &str) -> bool {
     if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
         return true;
     }
     let name = file_stem(exe);
-    name.eq_ignore_ascii_case("StartMenuExperienceHost")
+    is_native_start(exe)
         || name.eq_ignore_ascii_case("SearchHost")
         || name.eq_ignore_ascii_case("SearchApp")
         || name.eq_ignore_ascii_case("SearchUI")
@@ -1928,6 +1943,10 @@ mod tests {
     }
     #[test]
     fn shell_overlay_identifies_windows_start_and_excludes_desktop_and_apps() {
+        assert!(is_native_start(r"C:\Windows\SystemApps\StartMenuExperienceHost.EXE"));
+        for name in ["ShellExperienceHost.exe", "SearchHost.exe", "StartMenuExperienceHostHelper.exe", "explorer.exe", ""] {
+            assert!(!is_native_start(name));
+        }
         assert!(is_shell_overlay("Windows.UI.Core.CoreWindow", r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"));
         assert!(is_shell_overlay("Windows.UI.Core.CoreWindow", r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"));
         assert!(is_shell_overlay("Windows.UI.Core.CoreWindow", r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe"));

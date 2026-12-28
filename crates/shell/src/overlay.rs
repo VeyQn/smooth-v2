@@ -603,16 +603,22 @@ impl Overlay {
         let drag = shown.held_on(self.m.id);
         let stable = drag.is_none() && panel.as_ref().is_some_and(|p| !in_the_middle(&p.what) && !matches!(p.what, What::Windows(_)));
         let owner = request.map(|r| r.0);
-        let closing_shared = panel.is_none() && self.open_row.as_ref().is_some_and(|held| held.row.adjacent.is_some());
+        let closing_shared = panel.is_none() && self.open_row.as_ref().is_some_and(|held| held.row.adjacent.is_some() || held.panel.what == What::Start);
         let current = self.open_row.as_mut().zip(panel.as_mut()).filter(|(held, next)| stable && held.matches(st, self.ctx, next, owner));
         let resuming = current.is_some();
         let layout::Row { mut places, expanded, adjacent } = if let Some((held, next)) = current {
             next.from = held.panel.from;
-            held.row.update(st, &mut self.ctx, request);
+            // Typing must not move the search box or the app strip on bottom bars.
+            let resize = request.filter(|_| next.what != What::Start);
+            held.row.update(st, &mut self.ctx, resize);
             held.row.clone()
         } else {
             self.open_row = None;
-            layout::islands(st, &sh, &mut self.ctx, request)
+            if let Some((Island::Apps, size)) = request.filter(|_| panel.as_ref().is_some_and(|p| p.what == What::Start)) {
+                layout::start_row(st, &sh, &mut self.ctx, size)
+            } else {
+                layout::islands(st, &sh, &mut self.ctx, request)
+            }
         };
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if expanded == Some(Island::Status) && matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
@@ -640,7 +646,15 @@ impl Overlay {
 
         // Capture the button before the dock or group moves. Its final
         // position is resolved again below for hit testing and dismissal.
-        let origin = panel.as_ref().filter(|_| adjacent.is_some() && !resuming).and_then(|p| self.button(p.source, &p.what, &st.dock.page));
+        let origin = panel.as_ref().filter(|_| !resuming).and_then(|p| {
+            if p.what == What::Start {
+                self.button(Some(Island::Apps), &p.what, &st.dock.page)
+            } else if adjacent.is_some() {
+                self.button(p.source, &p.what, &st.dock.page)
+            } else {
+                None
+            }
+        });
         // A detached panel must never inherit an expanded island's bounds,
         // even when a close and reopen arrive in separate refreshes.
         let detached = matches!(panel.as_ref().map(|p| &p.what), Some(What::Start | What::Clips | What::Agenda));
@@ -792,7 +806,7 @@ impl Overlay {
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
                     let time = if p.what == What::Switcher { switcher_open(motion) } else { motion.popover() };
-                    if inline.is_some() {
+                    if inline.is_some() || p.what == What::Start && origin.is_some() {
                         s.glass.grow_from(button_shape(origin.unwrap_or(p.from)), motion)?;
                     } else if matches!(p.what, What::Quick(_)) {
                         s.glass.unfold(self.scale, motion)?;
@@ -1719,6 +1733,15 @@ mod tests {
                     assert_eq!(ui.panels.Children()?.Count()?, i32::from(ui.pop.is_some()));
                 }
                 if matches!(what, Some(What::Start | What::Clips | What::Agenda)) {
+                    if win11 && !floating && what == Some(What::Start) {
+                        let grid = ui.button(Some(Island::Apps), &What::Start, &st.dock.page).unwrap();
+                        let r = ui.open_row.as_ref().unwrap().row.adjacent.expect("Start stays inline with 29 apps");
+                        assert_eq!(ui.pop.as_ref().unwrap().rect, r);
+                        assert!(r.right() <= grid.x);
+                        assert!(if edge == Edge::Top { (r.y - grid.y).abs() < 1. } else { (r.bottom() - grid.bottom()).abs() < 1. });
+                        assert_eq!(ui.hit(&st, r.cx(), r.cy()).unwrap().0, Slot::Pop);
+                        continue;
+                    }
                     if let Some(owner) = ui.open_row.as_ref().unwrap().row.expanded {
                         assert!(win11 && !floating);
                         assert_eq!(Some(owner), panel_owner(what.as_ref().unwrap()));
@@ -1945,7 +1968,10 @@ mod tests {
                         let geometry = |u: &Overlay| (u.pop.as_ref().map(|s| s.rect), u.bar.iter().map(|(i, s)| (*i, s.rect)).collect::<Vec<_>>());
                         let before = geometry(&ui);
                         let row = &ui.open_row.as_ref().unwrap().row;
-                        if floating || count >= 36 {
+                        if !floating && what == What::Start {
+                            assert_eq!(row.adjacent, before.0);
+                            assert!(row.adjacent.is_some());
+                        } else if floating || count >= 36 {
                             assert!(before.0.is_some() && row.adjacent.is_none());
                         }
                         if count == 2 {
@@ -2218,7 +2244,7 @@ mod tests {
     }
 
     #[test]
-    fn start_keeps_the_small_bar_intact_even_with_inline_panels_enabled() {
+    fn start_stays_beside_the_strip_on_crowded_win11_bars_and_win10_keeps_its_own_layout() {
         use desktop_bar_core::config::Size;
         let sh = Gfx::fonts().unwrap();
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
@@ -2241,8 +2267,17 @@ mod tests {
                     for source in [None, Some(Island::Apps)] {
                         let panel = Panel { what: What::Start, monitor: ctx.monitor, from, source };
                         let size = views::size(&st, &sh, ctx, &panel.what);
-                        let open = layout::islands(&st, &sh, &mut ctx, panel.expansion(&st).map(|i| (i, size)));
+                        let open = layout::start_row(&st, &sh, &mut ctx, size);
                         assert_eq!(open.expanded, None);
+                        if win11 {
+                            let r = open.adjacent.expect("keep Start beside its dock");
+                            let dock = open.places.iter().find(|p| p.0 == Island::Apps).unwrap().1;
+                            assert!(r.w >= 420. && r.w <= size.0);
+                            assert!(r.right() <= dock.x && r.y >= 0. && r.bottom() <= ctx.h);
+                            assert!(ctx.apps > 0 && ctx.apps <= count);
+                            assert_eq!(layout::islands(&st, &sh, &mut ctx, None).places, closed);
+                            continue;
+                        }
                         assert_eq!(open.places, closed);
                         let r = layout::popover(&st, ctx, from, size);
                         assert!(r.x <= from.cx() && r.right() >= from.cx());

@@ -168,6 +168,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "downloads-circle" => What::Island(Island::Downloads),
+        "batteries" | "batteries-empty" | "batteries-bar" => {
+            if name != "batteries-empty" {
+                st.batteries.items = crate::batteries::snapshot(
+                    br#"[
+                    {"name":"Studio Mouse","kind":"mouse","via":"2.4 GHz","percent":15},
+                    {"name":"Arc Controller","kind":"gamepad","charging":true,"via":"USB","percent":54},
+                    {"name":"Air Buds","kind":"headset","detail":"L 80%, R 75%, case 40%","percent":75},
+                    {"name":"Wireless Keyboard","kind":"keyboard","via":"Bluetooth","percent":92,"state":"last_known"}
+                ]"#,
+                    0,
+                )
+                .unwrap();
+            }
+            if name == "batteries-bar" {
+                What::Island(Island::Batteries)
+            } else {
+                What::Widget(Island::Batteries)
+            }
+        }
         "ai-circle" => What::Island(Island::Ai),
         "bin" | "bin-empty" | "bin-circle" | "bin-circle-empty" => {
             if name.ends_with("empty") {

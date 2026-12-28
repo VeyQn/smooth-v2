@@ -74,6 +74,10 @@ fn sidebar(ui: &mut Ui, a: &mut Rect, p: Page) {
         }
         ui.spot(r, name, 12.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
         let mut q = r.inset(11.0, 0.0);
+        if x == Page::About && ui.st.updates.ready().is_some() {
+            ui.p.fill(q.cut_right(12.0).center(8.0, 8.0), 4.0, c.accent);
+            ui.out.spots.last_mut().unwrap().detail = tr("Update available").to_owned();
+        }
         ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(11.0);
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
@@ -175,9 +179,11 @@ impl List<'_, '_, '_> {
         self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
-        let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
+        let primary = matches!(act, Act::InstallUpdate);
+        let w = (self.ui.p.measure(label, 13.0, 600) + 32.0).min(self.a.w - 2.0 * ROW_PAD);
         if let Some(q) = self.row(title, sub, w) {
-            self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
+            let kind = if primary { Kind::Primary } else { Kind::Normal };
+            self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, kind, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
@@ -214,6 +220,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Downloads => tr("Downloads"),
         Island::Bin => tr("Recycle Bin"),
+        Island::Batteries => tr("Device batteries"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -300,7 +307,7 @@ fn updates(l: &mut List) {
     use crate::update::Status;
     let version = env!("CARGO_PKG_VERSION");
     let title = format!("{} {version}", tr("Version"));
-    if let Some(v) = l.ui.st.updates.interrupted.filter(|_| l.ui.st.updates.ready().is_none()) {
+    if let Some(v) = l.ui.st.updates.interrupted.filter(|_| !l.ui.st.updates.installing() && l.ui.st.updates.ready().is_none()) {
         l.note(&format!("{} · {}", crate::update::label(v), tr("The last update did not finish. Check for updates in About.")));
     }
     match &l.ui.st.updates.status {
@@ -310,9 +317,17 @@ fn updates(l: &mut List) {
         Status::Checking => {
             l.row(&title, tr("Checking for updates…"), 0.0);
         }
-        Status::Available(p) => l.button(&title, &format!("{} · {}", tr("Update available"), p.version()), tr("Install on exit"), Act::InstallUpdate),
         Status::Ready(p) => {
-            l.row(&title, &format!("{} · {}", p.version(), tr("Quit and reopen Desktop Bar to finish updating")), 0.0);
+            let next = format!("{} · {}", tr("Update available"), p.version());
+            let detail = if l.ui.st.updates.retry { tr("Update failed. Your current version is still running.") } else { &title };
+            l.button(&next, detail, tr("Update & restart"), Act::InstallUpdate);
+            if l.ui.st.cfg.feeds.clipboard {
+                l.note(tr("Settings and pinned items are kept. Restarting clears unpinned clipboard history."));
+            }
+        }
+        Status::Installing(p) => {
+            l.row(&format!("{} → {}", title, p.version()), tr("Restarting Desktop Bar…"), 0.0);
+            return;
         }
         status => {
             let detail = match status {
@@ -323,7 +338,7 @@ fn updates(l: &mut List) {
             l.button(&title, detail, tr("Check for updates"), Act::CheckUpdates);
         }
     }
-    l.toggle(tr("Automatic updates"), "github.com/k1ri2o/smooth-v2", l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
+    l.toggle(tr("Download updates automatically"), tr("Only from github.com/k1ri2o/smooth-v2. You choose when to restart."), l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
 }
 
 fn installation(l: &mut List) {

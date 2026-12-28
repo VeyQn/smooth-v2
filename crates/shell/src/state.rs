@@ -243,6 +243,7 @@ pub enum Act {
     OpenDownloads,
     RefreshDownloads,
     Bin(crate::bin::Action),
+    RefreshBatteries,
     Dock(crate::dock::Action),
     Arrange(crate::editor::Edit),
     CheckUpdates,
@@ -304,6 +305,8 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    /// Opens About. Only the settings button approves the restart.
+    Update,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,6 +455,7 @@ pub struct State {
     pub style_undo: Option<desktop_bar_core::preset::BarStyle>,
     pub downloads: crate::downloads::Downloads,
     pub bin: crate::bin::Bin,
+    pub batteries: crate::batteries::Batteries,
     pub dock: crate::dock::DockState,
 }
 
@@ -568,6 +572,7 @@ impl State {
             updates: Default::default(),
             downloads: Default::default(),
             bin: Default::default(),
+            batteries: Default::default(),
             dock: Default::default(),
         }
     }

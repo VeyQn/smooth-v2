@@ -5,8 +5,12 @@ use desktop_bar_core::i18n::tr;
 use desktop_bar_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
-const COLS: usize = 6;
 const TILE: f32 = 92.0;
+/// Keep each target wide enough for its icon and caption. Drawing and
+/// scroll measurement must agree when the dock has narrowed the panel.
+fn columns(width: f32) -> usize {
+    ((width / 76.0).floor() as usize).clamp(3, 6)
+}
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
@@ -43,12 +47,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = results_height(st);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
-    let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
-    // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
-    let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
-    (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
+    // Two pin rows plus the beginning of All apps. When there are fewer
+    // pins, more apps are visible. Loading the index never resizes Start.
+    (640.0f32.min(ctx.w - 24.), 615.0f32.min(ctx.h - 24.))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -63,10 +64,11 @@ pub fn draw(ui: &mut Ui) {
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
+    let cols = columns(a.w);
     let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
+        + pinned(st).len().div_ceil(cols).max(1) as f32 * TILE
         + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
-        + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
+        + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(cols) as f32 * TILE };
     ui.out.body = Some((a, list));
 
     let name = st.cfg.general.name.trim();
@@ -113,8 +115,9 @@ pub fn body(ui: &mut Ui) {
     if pins.is_empty() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
     }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+    let cols = columns(a.w);
+    for row in pins.chunks(cols) {
+        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
             tile(ui, r, id);
         }
     }
@@ -135,8 +138,8 @@ pub fn body(ui: &mut Ui) {
     if !listed(st).is_empty() {
         ui.text(tr("All apps"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     }
-    for row in listed(st).chunks(COLS) {
-        for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+    for row in listed(st).chunks(cols) {
+        for (app, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
             tile(ui, r, &app.id);
         }
     }
@@ -147,6 +150,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let mut foot = a.cut_bottom(20.0);
     for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
+        if w + 7.0 + ui.p.measure(what, 11.5, 400) > foot.w {
+            continue;
+        }
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
         ui.center(key, k, 11.0, 600, c.dim);
@@ -165,7 +171,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
 
 fn result_cards(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let mut side = a.cut_right(a.w * 0.4);
+    let mut side = a.cut_right((a.w * 0.4).max(146.).min(a.w * 0.5));
     a.cut_right(14.0);
     if st.results.is_empty() {
         ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
@@ -192,8 +198,10 @@ fn result_cards(ui: &mut Ui, mut a: Rect) {
         }
         r.cut_left(12.0);
         let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
-        ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
-        r.cut_right(8.0);
+        if r.w >= w + 110.0 {
+            ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
+            r.cut_right(8.0);
+        }
         if h.sub.is_empty() {
             ui.text(&h.title, r, 13.5, 600, c.text);
         } else {

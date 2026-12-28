@@ -39,6 +39,7 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
     st.style_undo = Some(desktop_bar_core::preset::BarStyle::capture(&st.cfg));
     st.cfg.home.notifications = true;
     st.cfg.feeds.clipboard = true;
+    st.batteries.items = crate::batteries::snapshot(br#"[{"name":"Test mouse","percent":15},{"name":"Controller","percent":64,"charging":true}]"#, 0).unwrap();
     st.stats.disks = vec![Default::default(); 6];
     st.screens.push(desktop_bar_platform::power::Screen { monitor: 2, level: 0.4 });
     st.sound.inputs = vec![desktop_bar_platform::audio::Device::default(); 12];
@@ -81,7 +82,7 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         .map(What::Menu),
     );
     pages.extend([Quick::Main, Quick::Wifi, Quick::Bluetooth, Quick::Sound, Quick::Microphone, Quick::Power, Quick::Tray].map(What::Quick));
-    pages.extend([Island::Memory, Island::Cpu, Island::Network, Island::Disk, Island::Apps, Island::ScreenTime, Island::Downloads, Island::Bin, Island::Ai].map(What::Widget));
+    pages.extend([Island::Memory, Island::Cpu, Island::Network, Island::Disk, Island::Apps, Island::ScreenTime, Island::Downloads, Island::Bin, Island::Batteries, Island::Ai].map(What::Widget));
     pages.extend(Page::ALL.map(What::Settings));
     pages.extend([What::Shot, What::Windows("example".into()), What::Switcher]);
     let mut issues = vec![];
@@ -108,6 +109,15 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         let ctx = Ctx { apps: 5, monitor: 2, w: width / scale, h: height / scale };
         for edge in [Edge::Top, Edge::Bottom] {
             st.cfg.bar.edge = edge;
+            st.updates.reset();
+            if edge == Edge::Bottom {
+                let mut request = 0;
+                st.updates.begin(|id| {
+                    request = id;
+                    true
+                });
+                st.updates.finish(request, crate::update::tests::verified(), false);
+            }
             st.mixer = edge == Edge::Bottom;
             let from = rect(1., 1., 30., 30.);
             gfx.offscreen(950, 650, 1.0, |p| {
@@ -142,7 +152,23 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                         targets(&st, ctx, w, content, &list, &mut issues);
                     }
                     match w {
+                        What::Settings(Page::About | Page::Privacy) => {
+                            let offered = edge == Edge::Bottom;
+                            assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::InstallUpdate)).count(), usize::from(offered));
+                            assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::CheckUpdates)).count(), usize::from(!offered));
+                        }
+                        What::Widget(Island::Batteries) => {
+                            assert!(out.spots.iter().any(|s| matches!(s.act, Act::RefreshBatteries)));
+                            assert!(out.spots.iter().any(|s| matches!(&s.act, Act::Url(url) if url == "ms-settings:bluetooth")));
+                        }
                         What::Settings(Page::Bar) => {
+                            let label = desktop_bar_core::i18n::tr("Device batteries");
+                            let add = list.spots.iter().find(|s| s.label == label).expect("Bar settings must expose device batteries");
+                            assert!(matches!(add.role, crate::ui::Role::Toggle(false)));
+                            let Act::Set(enable) = &add.act else { panic!("missing battery switch") };
+                            let mut with_batteries = st.cfg.clone();
+                            enable(&mut with_batteries);
+                            assert!(with_batteries.bar.order_on(st.display_key(ctx.monitor)).contains(&Island::Batteries));
                             let label = desktop_bar_core::i18n::tr("Close panels when the pointer leaves");
                             let toggle = list.spots.iter().find(|s| s.label == label).expect("Bar settings must expose pointer dismissal");
                             assert!(matches!(toggle.role, crate::ui::Role::Toggle(false)));

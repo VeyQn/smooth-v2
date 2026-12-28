@@ -263,6 +263,7 @@ fn draw_item(ui: &mut Ui, i: Island) {
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             Island::ShowDesktop | Island::Downloads | Island::Bin => Some(s.label.clone()),
+            Island::Batteries => Some(if s.detail.is_empty() { s.label.clone() } else { s.detail.clone() }),
             _ => None,
         };
     }
@@ -289,6 +290,7 @@ fn draw_item(ui: &mut Ui, i: Island) {
         }
         Island::Downloads => return super::downloads::circle(ui, a),
         Island::Bin => return super::bin::circle(ui, a),
+        Island::Batteries => return super::batteries::badge(ui, a),
         Island::ShowDesktop => return ui.p.icon(g::SCREEN, a, 18.0, c.text),
         _ => {}
     }
@@ -315,6 +317,7 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Batteries => st.batteries.lowest().map_or_else(String::new, |(d, p)| format!("{} · {p}%", d.name)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -338,6 +341,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     match &t.to {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
+                        To::Update => Act::Open(What::Settings(Page::About)),
                     },
                 )
             }
@@ -359,6 +363,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::Downloads => w("Downloads"),
         Island::Bin => w("Recycle Bin"),
+        Island::Batteries => w("Device batteries"),
         Island::ScreenTime if !st.cfg.screen_time() => Some((tr("Screen time").into(), Act::Open(What::Settings(Page::Privacy)))),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
@@ -492,6 +497,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Tray => return tray(f, st, ctx),
         Island::Downloads => return f.add(f.h, super::downloads::circle),
         Island::Bin => return f.add(f.h, super::bin::circle),
+        Island::Batteries => return f.add(82.0, super::batteries::badge),
         Island::ShowDesktop => return f.add(f.h, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         // The merged rings occupy one square, before the padding for text widgets.
         Island::Ai if st.cfg.ai.detail == Detail::Rings && on_bar(st).next().is_some() => {

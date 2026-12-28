@@ -38,10 +38,16 @@ fn run_fallback(exe: &Path) -> Result<()> {
 fn enable_startup(exe: &Path) -> Result<()> {
     // The previous entry stays active until registration succeeds. Some
     // managed computers allow Run but disallow Task Scheduler registration.
-    if SignIn::connect().and_then(|s| s.enable(exe)).is_ok() {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP_ID);
-    } else {
-        run_fallback(exe)?;
+    match SignIn::connect() {
+        Ok(s) if s.enable(exe).is_ok() => util::reg_delete(HKEY_CURRENT_USER, RUN, APP_ID),
+        Ok(s) if s.enabled().unwrap_or(false) => {
+            // Never add a second launch beside an active, unmodifiable task.
+            if !s.target()?.is_some_and(|p| same_path(&p, exe)) {
+                return Err(Error::new(E_FAIL, tr("Could not change startup")));
+            }
+            util::reg_delete(HKEY_CURRENT_USER, RUN, APP_ID);
+        }
+        _ => run_fallback(exe)?,
     }
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP_ID);
     Ok(())
@@ -139,8 +145,8 @@ pub fn inspect() -> Info {
     Info { installed, running_installed, updates_installed, startup }
 }
 
-/// Choose the same image for sign-in and updates. Separate profiles and
-/// an explicitly declined upgrade continue using their own copy.
+/// Choose the same image for sign-in and updates. A registered installation
+/// can lag behind a downloaded bar. Never downgrade it or cross profiles.
 pub fn update_destination(running: &Path, current: Version) -> PathBuf {
     let Some(path) = installed_exe().filter(|p| !same_path(p, running) && manual_launch("", |key| std::env::var_os(key).is_some()) && local_path(&p.to_string_lossy())) else {
         return running.to_owned();
@@ -150,7 +156,19 @@ pub fn update_destination(running: &Path, current: Version) -> PathBuf {
 }
 
 fn registered_copy<'a>(installed: &'a Path, registered: Option<&Path>, current: Version, found: Option<Version>) -> Option<&'a Path> {
-    (found == Some(current) && registered.is_some_and(|p| same_path(installed, p))).then_some(installed)
+    (found.is_some_and(|v| v <= current) && registered.is_some_and(|p| same_path(installed, p))).then_some(installed)
+}
+
+/// After a user-approved restart, migrate only our own enabled sign-in
+/// registration. Disabled sign-in and independent test profiles stay untouched.
+pub fn repair_startup() {
+    if !manual_launch("", |key| std::env::var_os(key).is_some()) {
+        return;
+    }
+    let (Ok(exe), Some(installed)) = (std::env::current_exe(), installed_exe()) else { return };
+    if same_path(&exe, &installed) && matches!(inspect().startup, Startup::Other | Startup::Multiple) {
+        let _ = enable_startup(&installed);
+    }
 }
 
 pub fn updated(exe: &Path, version: Version) {
@@ -624,7 +642,8 @@ mod tests {
         assert_eq!(find(Some(Path::new(r"c:\programs\DesktopBar\DESKTOP-BAR.exe")), current), Some(exe));
         assert!(find(None, current).is_none());
         assert!(find(Some(Path::new(r"C:\Elsewhere\desktop-bar.exe")), current).is_none());
-        for other in [None, Some((0, 10, 14)), Some((0, 11, 1))] {
+        assert_eq!(find(Some(exe), Some((0, 10, 14))), Some(exe));
+        for other in [None, Some((0, 11, 1))] {
             assert!(find(Some(exe), other).is_none());
         }
     }

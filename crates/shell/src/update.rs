@@ -1,5 +1,6 @@
-//! Check public releases of this fork in the background. Installation only
-//! happens on exit and never starts the downloaded binary.
+//! Only stable releases of this fork are eligible. Checks never authorize a
+//! restart. The single user action verifies the staged image again and starts
+//! its successor before the current bar agrees to exit.
 use crate::jobs::{Link, Msg};
 use desktop_bar_platform::{
     clipboard::{local_destination, local_path},
@@ -152,8 +153,8 @@ pub enum Outcome {
     Failed,
 }
 
-/// Dropping a check or switching off automatic updates releases the held
-/// file immediately. Only Ready can be installed.
+/// Automatic and manual checks lead to the same button. An ordinary quit
+/// never installs an update. Only approve() may start a handoff.
 #[derive(Default)]
 pub enum Status {
     Disabled,
@@ -162,8 +163,8 @@ pub enum Status {
     Checking,
     Current,
     Failed,
-    Available(Package),
     Ready(Package),
+    Installing(Package),
 }
 
 #[derive(Default)]
@@ -171,6 +172,7 @@ pub struct Updates {
     pub status: Status,
     request: u64,
     pub interrupted: Option<Version>,
+    pub retry: bool,
 }
 
 impl Updates {
@@ -178,36 +180,10 @@ impl Updates {
         let path = receipt();
         if let Some(running) = version(env!("CARGO_PKG_VERSION")) {
             self.interrupted = outstanding(&path, running);
+            if self.interrupted.is_none() && outstanding(&path, (0, 0, 0)).is_some() {
+                let _ = record(&path, None);
+            }
         }
-    }
-
-    pub fn mark_ready(&self) {
-        if let Some(package) = self.ready() {
-            let _ = record(&receipt(), Some(package.release.version));
-        }
-    }
-
-    pub fn cancel(&mut self) {
-        if self.ready().is_some() {
-            let _ = record(&receipt(), None);
-            self.interrupted = None;
-        }
-        self.reset();
-    }
-
-    pub fn install_on_exit(&self) -> io::Result<()> {
-        let Some(package) = self.ready() else { return Ok(()) };
-        let current = version(env!("CARGO_PKG_VERSION")).ok_or(io::ErrorKind::InvalidData)?;
-        let exe = crate::install::update_destination(&std::env::current_exe()?, current);
-        // Leave the receipt in place if Windows denies the swap or we
-        // lose power. A later check will verify the release from scratch.
-        if let Err(error) = install_at(package, &exe, current) {
-            self.mark_ready();
-            return Err(error);
-        }
-        crate::install::updated(&exe, package.release.version);
-        let _ = record(&receipt(), None);
-        Ok(())
     }
 
     pub fn begin(&mut self, start: impl FnOnce(u64) -> bool) {
@@ -220,25 +196,52 @@ impl Updates {
     pub fn reset(&mut self) {
         if !matches!(self.status, Status::Disabled) {
             self.status = Status::Idle;
+            self.retry = false;
         }
     }
 
-    pub fn finish(&mut self, request: u64, result: Outcome, automatic: bool) {
-        // Ignore a cancelled request even if a new one is already running.
+    /// Return true only for a newly available automatic download. Stale
+    /// completions may neither replace a package nor announce one.
+    pub fn finish(&mut self, request: u64, result: Outcome, automatic: bool) -> bool {
         if request != self.request || !matches!(self.status, Status::Checking) {
-            return;
+            return false;
         }
         self.status = match result {
-            Outcome::Available(p) if automatic => Status::Ready(p),
-            Outcome::Available(p) => Status::Available(p),
+            Outcome::Available(package) => Status::Ready(package),
             Outcome::Current => Status::Current,
             Outcome::Failed => Status::Failed,
         };
+        automatic && self.ready().is_some()
     }
 
-    pub fn approve(&mut self) {
+    pub fn approve(&mut self) -> bool {
+        if !matches!(self.status, Status::Ready(_)) {
+            return false;
+        }
+        let Status::Ready(package) = std::mem::take(&mut self.status) else { unreachable!() };
+        self.status = Status::Installing(package);
+        self.retry = false;
+        true
+    }
+
+    pub fn installing(&self) -> bool {
+        matches!(self.status, Status::Installing(_))
+    }
+
+    pub fn next_check_ms(&self) -> Option<u64> {
+        match self.status {
+            Status::Current => Some(4 * 60 * 60_000),
+            Status::Failed => Some(15 * 60_000),
+            _ => None,
+        }
+    }
+
+    pub fn failed_install(&mut self) {
         self.status = match std::mem::take(&mut self.status) {
-            Status::Available(package) => Status::Ready(package),
+            Status::Installing(package) => {
+                self.retry = true;
+                Status::Ready(package)
+            }
             other => other,
         };
     }
@@ -248,6 +251,20 @@ impl Updates {
             Status::Ready(package) => Some(package),
             _ => None,
         }
+    }
+
+    pub fn restart(&self) -> io::Result<()> {
+        let Status::Installing(package) = &self.status else { return Err(io::ErrorKind::InvalidInput.into()) };
+        let current = version(env!("CARGO_PKG_VERSION")).ok_or(io::ErrorKind::InvalidData)?;
+        let running = std::env::current_exe()?;
+        let exe = crate::install::update_destination(&running, current);
+        let installed = product_version(&exe).filter(|v| *v <= current).ok_or(io::ErrorKind::InvalidData)?;
+        // A receipt is only a version number. Never use it to choose a
+        // launch path or to infer approval after a crash.
+        let _ = record(&receipt(), Some(package.release.version));
+        install_at(package, &exe, installed, crate::restart::launch)?;
+        crate::install::updated(&exe, package.release.version);
+        Ok(())
     }
 }
 
@@ -297,7 +314,10 @@ pub fn product_version(path: &Path) -> Option<Version> {
     if !info.is_file() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return None;
     }
-    let path = HSTRING::from(path.as_os_str());
+    // The version APIs may return this process's mapped resources when
+    // called with its original launch path, even after a successful swap.
+    // Ask for the resolved file, keeping the on-disk checks above.
+    let path = HSTRING::from(path.canonicalize().ok()?.as_os_str());
     unsafe {
         let mut kind = 0;
         GetBinaryTypeW(&path, &mut kind).ok()?;
@@ -348,8 +368,8 @@ fn move_file(from: &Path, to: &Path, rotate: bool) -> io::Result<()> {
     unsafe { MoveFileExW(&HSTRING::from(from.as_os_str()), &HSTRING::from(to.as_os_str()), flags) }.map_err(io::Error::other)
 }
 
-/// Windows allows renaming a running executable. Keep it as the backup even
-/// after a successful update. Never overwrite a file that appears at the app path.
+/// Windows allows renaming a running executable. Keep the backup until
+/// the successor starts. Never overwrite a file that appears at the app path.
 fn replace(exe: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
     let rotate = backup.try_exists()?;
     if rotate && !matches!((product_version(backup), product_version(exe)), (Some(old), Some(now)) if old < now) {
@@ -377,7 +397,18 @@ fn verified_file(staged: &Path, release: &Release) -> io::Result<fs::File> {
     Ok(file)
 }
 
-fn install_at(package: &Package, exe: &Path, current: Version) -> io::Result<()> {
+/// The verified staging handle stays open without write sharing. Prove
+/// that its file is still at the destination without asking the old
+/// process to re-read its own mapped version after the rename.
+fn pin_replacement(path: &Path, verified: &fs::File, share: u32) -> io::Result<fs::File> {
+    let pin = fs::File::options().read(true).share_mode(share).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
+    if !crate::restart::same_image(verified, &pin) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected replacement file"));
+    }
+    Ok(pin)
+}
+
+fn install_at(package: &Package, exe: &Path, current: Version, launch: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     if !local_path(&exe.to_string_lossy()) || package.release.version <= current || product_version(exe) != Some(current) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Unexpected application path or version"));
     }
@@ -385,11 +416,32 @@ fn install_at(package: &Package, exe: &Path, current: Version) -> io::Result<()>
     let backup = exe.with_extension("previous.exe");
     package.stage(&staged, || {
         // Keep the verified file locked against writes through the swap.
-        let _lock = verified_file(&staged, &package.release)?;
+        let verified = verified_file(&staged, &package.release)?;
         if product_version(exe) != Some(current) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        replace(exe, &staged, &backup)
+        replace(exe, &staged, &backup)?;
+        // Pin the final path against writes and renames through CreateProcess
+        // and the child's acknowledgement. A blocked launch is recoverable
+        // while the original bar still owns its windows and instance lock.
+        let start = || {
+            let _pin = pin_replacement(exe, &verified, FILE_SHARE_READ.0)?;
+            launch(exe)
+        };
+        if let Err(error) = start() {
+            // Never roll a different file back over a concurrent installation.
+            let _lock = pin_replacement(exe, &verified, (FILE_SHARE_READ | FILE_SHARE_DELETE).0)?;
+            if product_version(&backup) != Some(current) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            move_file(exe, &staged, false)?;
+            if let Err(restore) = move_file(&backup, exe, false) {
+                let _ = move_file(&staged, exe, false);
+                return Err(restore);
+            }
+            return Err(error);
+        }
+        Ok(())
     })
 }
 
@@ -448,7 +500,7 @@ pub fn install_copy(source: &Path, target: &Path, incoming: Version) -> io::Resu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -521,23 +573,35 @@ mod tests {
         assert_eq!(package.version(), "1.10.0");
     }
 
-    fn verified() -> Outcome {
+    pub(crate) fn verified() -> Outcome {
         download("1.9.0", Some(example().to_string().into_bytes()), |_, _| Some(b"abc".to_vec()))
     }
 
     #[test]
-    fn manual_checks_need_consent_when_automatic_updates_are_off() {
-        let mut u = Updates::default();
-        u.begin(|_| true);
-        u.begin(|_| panic!("duplicate request"));
-        u.finish(u.request, verified(), false);
-        assert!(matches!(u.status, Status::Available(_)));
-        assert!(u.ready().is_none());
-        u.approve();
-        assert_eq!(u.ready().unwrap().version(), "1.10.0");
-        u.begin(|_| panic!("already downloaded"));
-        u.reset();
-        assert!(u.ready().is_none());
+    fn every_download_waits_for_one_click_even_with_automatic_checks() {
+        for background in [true, false] {
+            let mut u = Updates::default();
+            u.begin(|_| true);
+            u.begin(|_| panic!("duplicate request"));
+            assert_eq!(u.finish(u.request, verified(), background), background);
+            assert!(!u.finish(u.request, Outcome::Current, true), "duplicate response");
+            assert_eq!(u.next_check_ms(), None);
+            assert_eq!(u.ready().unwrap().version(), "1.10.0");
+            assert!(!u.installing());
+            u.begin(|_| panic!("already downloaded"));
+            assert!(u.approve());
+            assert!(!u.approve());
+            assert!(u.installing());
+            assert_eq!(u.next_check_ms(), None);
+            u.failed_install();
+            assert!(u.retry);
+            assert!(!u.installing());
+            assert!(u.approve(), "failed launch must be retryable");
+            assert!(!u.retry);
+            u.reset();
+            assert!(u.ready().is_none());
+            assert!(!u.approve());
+        }
     }
 
     #[test]
@@ -561,14 +625,18 @@ mod tests {
         let mut u = Updates::default();
         u.begin(|_| false);
         assert!(matches!(u.status, Status::Failed));
+        assert_eq!(u.next_check_ms(), Some(15 * 60_000));
         u.begin(|_| true);
+        assert_eq!(u.next_check_ms(), None);
         u.finish(u.request, Outcome::Current, false);
         assert!(matches!(u.status, Status::Current));
+        assert_eq!(u.next_check_ms(), Some(4 * 60 * 60_000));
         u.status = Status::Disabled;
         u.reset();
         u.begin(|_| panic!("disabled"));
         u.finish(u.request, verified(), true);
         assert!(matches!(u.status, Status::Disabled));
+        assert_eq!(u.next_check_ms(), None);
     }
 
     #[test]
@@ -655,6 +723,31 @@ mod tests {
     }
 
     #[test]
+    fn pin_after_rename_rejects_an_identical_copy_and_a_hard_link() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("desktop-bar-pinned-image-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir)?;
+        let original = dir.join("new");
+        let current = dir.join("current");
+        let other = dir.join("other");
+        fs::write(&original, b"example")?;
+        let verified = fs::File::options().read(true).share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0).open(&original)?;
+        fs::rename(&original, &current)?;
+        let pin = pin_replacement(&current, &verified, FILE_SHARE_READ.0)?;
+        assert!(fs::rename(&current, &other).is_err());
+        drop(pin);
+        fs::hard_link(&current, &other)?;
+        assert!(pin_replacement(&current, &verified, FILE_SHARE_READ.0).is_err());
+        fs::remove_file(&other)?;
+        fs::rename(&current, &other)?;
+        fs::copy(&other, &current)?;
+        assert!(pin_replacement(&current, &verified, FILE_SHARE_READ.0).is_err());
+        drop(verified);
+        fs::remove_file(current)?;
+        fs::remove_file(other)?;
+        fs::remove_dir(dir)
+    }
+
+    #[test]
     fn upgrade_an_older_disposable_install_with_the_held_release() -> io::Result<()> {
         let Some(previous) = std::env::var_os("DESKTOP_BAR_VERIFY_PREVIOUS") else { return Ok(()) };
         let previous = std::env::current_dir()?.join(previous);
@@ -677,14 +770,28 @@ mod tests {
         // Denied replacement must leave the old image usable and the
         // held package available for a fresh verification and retry.
         let busy = fs::File::options().read(true).share_mode(FILE_SHARE_READ.0).open(&exe)?;
-        assert!(install_at(&package, &exe, current).is_err());
+        assert!(install_at(&package, &exe, current, |_| panic!("locked target")).is_err());
         assert_eq!(fs::read(&exe)?, old);
         assert!(!backup.exists());
         drop(busy);
-        install_at(&package, &exe, current)?;
+        // Even a fully verified package must roll back if the new process
+        // cannot start. No executable is launched by this unit test.
+        let blocked = install_at(&package, &exe, current, |path| {
+            assert_eq!(fs::read(path)?, bytes);
+            assert!(fs::remove_file(path).is_err());
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&exe)?, old);
+        assert!(!backup.exists());
+        install_at(&package, &exe, current, |p| {
+            assert_eq!(p, exe);
+            assert_eq!(product_version(p), Some(next));
+            Ok(())
+        })?;
         assert_eq!(fs::read(&exe)?, bytes);
         assert_eq!(fs::read(&backup)?, old);
-        assert!(install_at(&package, &exe, current).is_err());
+        assert!(install_at(&package, &exe, current, |_| panic!("target already updated")).is_err());
         assert!(install_copy(&backup, &exe, current).is_err());
         assert_eq!(product_version(&exe), Some(next));
         drop(package);
