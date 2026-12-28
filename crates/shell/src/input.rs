@@ -1004,7 +1004,8 @@ impl App {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
-        Some((n, slot.or_else(|| p.expanded(&self.st).map(Slot::Bar))?))
+        let inline = || self.screens[n].bar.iter().find(|(_, surface)| surface.what == p.what).map(|(i, _)| Slot::Bar(*i));
+        Some((n, slot.or_else(inline)?))
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {

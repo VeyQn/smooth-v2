@@ -42,7 +42,11 @@ The identity of the pressed application survives changes to the accessible label
 
 A `Glass` shares its position, size and corner radius across its backdrop, tint, rim and content. Bar items, panels
 and menus have no drop shadows. Drag feedback uses a separate visual. On Windows 10 panels always float, so opening
-them leaves each display’s row intact. Windows 11 honors the floating panel preference.
+them leaves each display’s row intact. On both systems Start is a separate popover anchored to the current
+Start button, including keyboard invocation. Switching to or from Start creates a fresh surface at the new
+anchor. Windows 11 honors the floating panel preference for other panels. Compute the closed row first and
+allow inline expansion only when the owner is visible, all apps fit and the panel fits without hiding any
+neighbours. Hit testing and keyboard navigation use the resulting surfaces.
 
 The live backdrop samples the windows behind the shell. The wallpaper option shows a blurred image instead. Solid mode also applies
 when Windows transparency is off. Menus can overlap panels within the same window, so `Glass::over` adds a second blur there.

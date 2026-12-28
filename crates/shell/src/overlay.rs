@@ -54,7 +54,8 @@ impl Panel {
     pub fn continues(&self, monitor: isize, next: &What) -> bool {
         self.monitor == monitor && matches!((&self.what, next), (What::Quick(_), What::Quick(_)))
     }
-    pub fn expanded(&self, st: &State) -> Option<Island> {
+    /// Request an inline panel. The layout can still decline if the row is full.
+    fn expansion(&self, st: &State) -> Option<Island> {
         // A clock can open Home, or a tray button can open Quick settings.
         // Expanding the default owner would move the menu away from that button.
         let owner = grows_from(st, self.monitor, &self.what)?;
@@ -64,7 +65,7 @@ impl Panel {
         }
     }
 
-    /// Closing an expanded Start or Quick panel moves the row of apps. Use the
+    /// Closing an expanded panel can move the row of apps. Use the
     /// icon's new position, unless the click is still over that app or it is
     /// in the overflow panel and has no button in the row.
     fn follow_app<'a>(&mut self, row: Rect, buttons: impl Iterator<Item = (&'a Act, Rect)>) {
@@ -99,8 +100,8 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
-    // On Windows 10 a panel always floats. Expanding the media pill for
-    // Start would anchor it to the wrong lane and displace a crowded row.
+    // Windows 10 always uses separate panels. Start has no inline owner
+    // on either system, even with a saved preference for expanding panels.
     if !st.win11 || st.cfg.bar.floating_panels {
         None
     } else {
@@ -111,7 +112,7 @@ pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot => Some(Island::Pill),
+        What::Home | What::Code | What::Clips | What::Shot => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -479,10 +480,10 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (mut panel, mut menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let grown = panel.as_ref().and_then(|p| Some((p.expanded(st)?, views::size(st, &sh, self.ctx, &p.what))));
-        let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
+        let request = panel.as_ref().and_then(|p| Some((p.expansion(st)?, views::size(st, &sh, self.ctx, &p.what))));
+        let layout::Row { mut places, expanded } = layout::islands(st, &sh, &mut self.ctx, request);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
-        if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
+        if expanded == Some(Island::Status) && matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
             if let Some(old) = old {
                 layout::anchor_tray(st, self.ctx, &mut places, old.rect.x);
@@ -508,7 +509,7 @@ impl Overlay {
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
-            let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
+            let what = panel.as_ref().filter(|_| expanded == Some(*i)).map(|p| p.what.clone()).unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
@@ -560,11 +561,17 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
-        if let Some(p) = panel.as_mut().filter(|_| grown.is_none()) {
+        if let Some(p) = panel.as_mut().filter(|_| expanded.is_none()) {
             // Use the new coordinates, after the expanded panel has returned
             // to its normal width. A grouped widget has its own button.
             // A folder opened inside More apps keeps the original grid anchor.
-            if !matches!(p.what, What::Widget(Island::Apps)) && (p.source.is_some() || matches!(p.what, What::Widget(_)) || !st.win11 && p.what == What::Start) {
+            if p.what == What::Start {
+                // Both the Windows key and a click follow the live Start button
+                // on this display, including after closing an expanded panel.
+                if let Some(button) = self.button(None, &What::Start, &st.dock.page) {
+                    p.from = button;
+                }
+            } else if !matches!(p.what, What::Widget(Island::Apps)) && (p.source.is_some() || matches!(p.what, What::Widget(_))) {
                 if let Some(button) = self.button(p.source, &p.what, &st.dock.page) {
                     p.from = button;
                 }
@@ -576,7 +583,7 @@ impl Overlay {
                 menu.follow_app(row.rect, row.page.out.spots.iter().map(|s| (&s.act, s.r)));
             }
         }
-        let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
+        let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| expanded.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
@@ -587,12 +594,21 @@ impl Overlay {
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 // The owner may be hidden on this display. Its panel floats
                 // on the configured edge even with Floating panels off.
+                What::Start => layout::popover(st, cx.ctx, p.from, s),
                 w if panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
+            // Start and an unrelated popover have different origins. Reusing
+            // the glass would animate the new page across the entire bar.
+            if let (Some(old), Some(next)) = (slot.as_ref(), want.as_ref()) {
+                if (old.what == What::Start) != (next.what == What::Start) {
+                    self.panels.Children()?.Remove(&old.glass.root)?;
+                    *slot = None;
+                }
+            }
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
@@ -1520,22 +1536,23 @@ mod tests {
             let next = What::Quick(page);
             assert!(p.continues(2, &next));
             assert!(!p.continues(1, &next));
-            assert_eq!(p.expanded(&st), None);
+            assert_eq!(p.expansion(&st), None);
             p.what = next;
         }
         assert!(!p.continues(2, &What::Home));
         p.source = Some(Island::Status);
-        assert_eq!(p.expanded(&st), Some(Island::Status));
+        assert_eq!(p.expansion(&st), Some(Island::Status));
         p.what = What::Home;
-        assert_eq!(p.expanded(&st), None, "clock should not open Home on a distant media pill");
+        assert_eq!(p.expansion(&st), None, "clock should not open Home on a distant media pill");
         p.what = What::Start;
         p.source = Some(Island::Apps);
-        let clicked = p.expanded(&st);
+        let clicked = p.expansion(&st);
         p.source = None;
-        assert_eq!(clicked, p.expanded(&st), "keep the same Start behavior on mouse and keyboard");
+        assert_eq!(clicked, None);
+        assert_eq!(clicked, p.expansion(&st), "keep the same Start behavior on mouse and keyboard");
         st.cfg.bar.floating_panels = true;
         p.what = What::Quick(Quick::Main);
-        assert_eq!(p.expanded(&st), None);
+        assert_eq!(p.expansion(&st), None);
     }
 
     #[test]
@@ -1591,6 +1608,42 @@ mod tests {
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
     }
     #[test]
+    fn start_keeps_the_small_bar_intact_even_with_inline_panels_enabled() {
+        use desktop_bar_core::config::Size;
+        let sh = Gfx::fonts().unwrap();
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.general.size = Size::Small;
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.floating_panels = false;
+        st.cfg.bar.magnify = false;
+        let k = st.cfg.general.size.factor();
+        let mut ctx = Ctx { monitor: 1, w: 1920. / k, h: 1080. / k, apps: 0 };
+        for count in [29, 30, 70] {
+            st.tasks = (0..count).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                let closed = layout::islands(&st, &sh, &mut ctx, None).places;
+                let row = closed.iter().find(|p| p.0 == Island::Apps).unwrap().1;
+                let from = rect(row.x + 5., row.y, views::bar::dock_slot(&st, ctx.monitor), row.h);
+                for win11 in [false, true] {
+                    st.win11 = win11;
+                    for source in [None, Some(Island::Apps)] {
+                        let panel = Panel { what: What::Start, monitor: ctx.monitor, from, source };
+                        let size = views::size(&st, &sh, ctx, &panel.what);
+                        let open = layout::islands(&st, &sh, &mut ctx, panel.expansion(&st).map(|i| (i, size)));
+                        assert_eq!(open.expanded, None);
+                        assert_eq!(open.places, closed);
+                        let r = layout::popover(&st, ctx, from, size);
+                        assert!(r.x <= from.cx() && r.right() >= from.cx());
+                        assert_eq!((if edge == Edge::Top { r.y } else { ctx.h - r.bottom() } * k).round(), 56.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn win10_panels_never_displace_the_row_and_start_tracks_its_own_button() {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
@@ -1625,7 +1678,8 @@ mod tests {
         st.win11 = true;
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot] {
+            assert_eq!(grows_from(&st, 1, &What::Start), None);
+            for what in [What::Home, What::Clips, What::Code, What::Shot] {
                 assert_eq!(grows_from(&st, 1, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, 1, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));

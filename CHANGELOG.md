@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.11
+
+Modified on 2026-12-28 from version 0.10.10.
+
+- Start now opens separately at its own button on Windows 10 and 11, even with floating panels disabled. Clicking Start and pressing the Windows key use the same anchor.
+- Switching between Start and another menu opens the new panel in place without sliding it across the bar.
+- Keep app icons and widgets visible when a panel would crowd them out. Windows 11 can still expand other panels in the row when there is room.
+
 ## 0.10.10
 
 Modified on 2026-12-28 from version 0.10.9.

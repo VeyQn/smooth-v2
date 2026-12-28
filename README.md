@@ -49,7 +49,7 @@ Click the bin for recent items, restore an item or open the full Windows Recycle
 
 ### Quick settings and notifications
 
-On Windows 10, Start and other panels open separately at their buttons, so a full bar stays in place. On Windows 11, enable **Floating panels** for the same layout. Floating Quick settings unfolds from the top or bottom edge. Sound, Wi-Fi and other subpages keep the original button as their anchor. Turning off animation effects in Windows makes panels appear immediately.
+Start always opens at its button, below a top bar or above a bottom bar. This works with a click or the Windows key. On Windows 10 all panels open separately. On Windows 11, **Floating panels** keeps the row still for other panels too. With that option off, a panel can expand in the row when there is room. When apps overflow or the panel would hide a button, it opens separately. Floating Quick settings unfolds from the top or bottom edge. Sound, Wi-Fi and other subpages stay anchored to the original button. Turning off animation effects in Windows makes panels appear immediately.
 
 Click the network or volume icons. The microphone tile toggles mute. Its arrow opens input device and volume controls. Power settings are available from the gauge in the footer. The keyboard indicator shows the active input language. Use **Win + Space** to change it.
 

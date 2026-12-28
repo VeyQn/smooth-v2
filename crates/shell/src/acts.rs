@@ -48,7 +48,7 @@ impl App {
             Act::NotesClear | Act::NotesOpen if !self.st.cfg.home.notifications => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| p.monitor != at.monitor || p.expanded(&self.st) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(_)) && self.shown.panel.as_ref().is_some_and(|p| p.monitor != at.monitor || bar_button()) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.slot, at.x, at.y)
