@@ -348,6 +348,12 @@ impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
         Strip { hwnd, message, placement: None, applied: Arc::default() }
     }
+    /// Only an acknowledged, still intact edge can safely remain registered
+    /// when a fullscreen window appears. Do not queue a new request here.
+    pub fn settled(&self) -> bool {
+        self.applied.get() == Some(&true) && self.placement.is_some_and(|p| work_area(p.monitor).is_some_and(|w| if p.top { w.1 == p.rc.bottom } else { w.3 == p.rc.top }))
+    }
+
     /// Re-announcing the same position makes Explorer lay out other apps again.
     /// Only do that if a work-area check explicitly requests a repair.
     pub fn set(&mut self, m: &crate::util::Monitor, top: bool, height: i32) -> bool {

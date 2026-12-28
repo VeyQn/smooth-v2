@@ -397,6 +397,10 @@ impl Overlay {
         self.strip.is_some()
     }
 
+    pub fn strip_settled(&self) -> bool {
+        self.strip.as_ref().is_some_and(Strip::settled)
+    }
+
     /// Keep the geometry of this specific overlay until its replacement
     /// takes over, even if the configured size has already changed.
     pub fn strip_height(&self) -> i32 {

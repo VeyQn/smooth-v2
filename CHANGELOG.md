@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.8
+
+Modified on 2026-12-28 from version 0.10.7.
+
+- Preserve a confirmed Windows 11 work area when a fullscreen app already spans the monitor. This keeps normal apps maximized at the right height across Alt+Tab. Release the edge for shifted or undersized games.
+- Recognize maximized windows with unequal resize borders when Windows confirms their visible bounds. Retry a rejected adjustment without letting the app rewrite the proposed rectangle again.
+- Remove the gray resize border above or below maximized Slack-style windows. Restore their Windows frame effects when they leave that layout, on exit and during crash recovery.
+
 ## 0.10.7
 
 Modified on 2026-12-28 from version 0.10.6.

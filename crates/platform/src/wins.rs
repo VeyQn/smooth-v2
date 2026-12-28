@@ -548,8 +548,10 @@ pub fn elevated(pid: u32) -> bool {
     }
 }
 
+mod frame_edges;
+pub use frame_edges::FrameEdges;
 mod presentation;
-pub use presentation::Presentation;
+pub use presentation::{spans_display, Presentation};
 
 fn excluded_surface(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame")
@@ -614,6 +616,20 @@ fn over_game_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, 
     inset_maximized(style, raw, screen, strip)
 }
 
+// Some frameworks inset each side differently. Accept those only when
+// DWM independently confirms the entire visible frame equals this display.
+fn measured_maximize(style: WINDOW_STYLE, raw: RECT, screen: RECT, work: RECT, strip: i32, visible: impl FnOnce() -> Option<RECT>) -> Option<RECT> {
+    let expected = inset_maximized(style, screen, screen, strip)?;
+    if work != screen && work != expected {
+        return None;
+    }
+    let insets = [screen.left.checked_sub(raw.left)?, screen.top.checked_sub(raw.top)?, raw.right.checked_sub(screen.right)?, raw.bottom.checked_sub(screen.bottom)?];
+    if !insets.iter().all(|p| (0..=48).contains(p)) || visible()? != screen {
+        return None;
+    }
+    Some(RECT { top: raw.top.checked_add(strip.max(0))?, bottom: raw.bottom.checked_add(strip.min(0))?, ..raw })
+}
+
 fn client_bounds(w: HWND) -> Option<RECT> {
     let mut client = RECT::default();
     let mut origin = POINT::default();
@@ -634,7 +650,9 @@ fn desktop_placement(style: WINDOW_STYLE, raw: RECT, screen: RECT, client: RECT,
     let padded = pad > 0;
     let inside = RECT { top: raw.top.checked_add(pad)?, bottom: raw.bottom.checked_sub(pad)?, ..screen };
     let chromium = padded && style.contains(WS_MINIMIZEBOX) && class.starts_with("Chrome_WidgetWin_");
-    if client.bottom - client.top >= screen.bottom - screen.top && !(client == inside && padded && (style.contains(WS_SYSMENU) || chromium)) {
+    if client.bottom - client.top >= screen.bottom - screen.top
+        && !((client == inside || (client == screen && raw.top <= screen.top && raw.bottom >= screen.bottom)) && padded && (style.contains(WS_SYSMENU) || chromium))
+    {
         return None;
     }
     let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
@@ -676,6 +694,13 @@ impl DesktopFit {
         if allowed {
             self.place();
         }
+    }
+
+    /// A confirmed desktop frame can reject the first position request.
+    /// Do not repeatedly send the same proposal to its sizing handler.
+    pub fn retry(mut self) {
+        self.flags |= SWP_NOSENDCHANGING;
+        self.apply();
     }
 
     fn place(self) {
@@ -720,8 +745,17 @@ pub fn desktop_fit(h: isize, games: &[String], strip: impl FnOnce(isize) -> Opti
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let layout = if background { over_game_maximize } else { stale_maximize };
-        let fit = layout(style, raw, m.rcMonitor, m.rcWork, height)?;
+        let layout = if background && m.rcWork == m.rcMonitor { over_game_maximize } else { stale_maximize };
+        let fit = layout(style, raw, m.rcMonitor, m.rcWork, height).or_else(|| {
+            if !background && m.rcWork == m.rcMonitor {
+                return None;
+            }
+            measured_maximize(style, raw, m.rcMonitor, m.rcWork, height, || {
+                let mut frame = RECT::default();
+                DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32).ok()?;
+                Some(frame)
+            })
+        })?;
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
         if (ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0
             || GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
@@ -1223,6 +1257,22 @@ mod tests {
             assert_eq!(inset_maximized(style, client, screen, strip), None);
             assert_eq!(inset_maximized(WS_POPUP, raw, screen, strip), None);
         }
+    }
+
+    #[test]
+    fn asymmetric_borders_require_exact_visible_bounds_and_the_right_work_area() {
+        let screen = RECT { left: -1920, top: -20, right: 0, bottom: 1060 };
+        let raw = RECT { left: -1928, top: -20, right: 8, bottom: 1068 };
+        let work = RECT { top: 38, ..screen };
+        let style = WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
+        assert_eq!(inset_maximized(style, raw, screen, 58), None);
+        assert_eq!(measured_maximize(style, raw, screen, work, 58, || Some(screen)), Some(RECT { top: 38, ..raw }));
+        assert_eq!(measured_maximize(style, raw, screen, screen, -30, || Some(screen)), Some(RECT { bottom: 1038, ..raw }));
+        assert_eq!(measured_maximize(style, raw, screen, work, 58, || Some(work)), None);
+        assert_eq!(measured_maximize(style, raw, screen, work, -30, || panic!()), None);
+        assert_eq!(measured_maximize(style, work, screen, work, 58, || panic!()), None);
+        assert_eq!(measured_maximize(style | WS_POPUP, raw, screen, work, 58, || panic!()), None);
+        assert_eq!(measured_maximize(style & !WS_MAXIMIZE, raw, screen, work, 58, || panic!()), None);
     }
 
     #[test]

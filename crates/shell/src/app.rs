@@ -291,6 +291,7 @@ pub struct App {
     strip_grace: HashMap<isize, Instant>,
     alignment: crate::alignment::Alignment,
     desktop_alignment: HashMap<isize, crate::alignment::Alignment>,
+    frame_edges: wins::FrameEdges,
     // A mode or settings change may leave a game offset by the previous strip.
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
@@ -440,6 +441,7 @@ impl App {
             strip_grace: HashMap::new(),
             alignment: Default::default(),
             desktop_alignment: Default::default(),
+            frame_edges: Default::default(),
             previous_strips: Default::default(),
             game_display: None,
             desktop_check: None,
@@ -483,6 +485,7 @@ impl App {
         // in build would queue a strip helper per screen ahead of that request.
         a.sync_readers();
         if !run.trial && !run.hands_off {
+            wins::FrameEdges::recover();
             os::banners::restore();
         }
         if a.st.cfg.reads_notifications() {
@@ -1716,22 +1719,35 @@ impl App {
         c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial
     }
     fn check_strips(&mut self) {
+        // A lost reservation must not be registered again underneath a game.
+        for s in &mut self.screens {
+            if self.presentations.contains_key(&s.m.id) && s.reserved() && !s.strip_settled() {
+                s.forget_strip();
+            }
+        }
         if let Some(due) = self.screens.iter_mut().filter_map(|s| s.check_strip(&self.st)).min() {
             self.at(Tick::Strip, due);
         }
+    }
+
+    fn keep_strip(s: &Overlay, presentations: &HashMap<isize, isize>) -> bool {
+        // Only Windows 11 tracks these presentations. Keep the existing
+        // registration if the client is already at the exact monitor bounds.
+        // Opening the bar mid-game must never initiate a new registration.
+        can_retain_edge(presentations.get(&s.m.id).copied(), || s.strip_settled(), |h| wins::spans_display(h, s.m.id))
     }
 
     fn reserve(&mut self) {
         let on = self.reserves_space();
         self.strip_grace.clear();
         for s in &mut self.screens {
-            s.reserve(&self.st, on && !yield_edge(s.m.id, &self.covered, &self.presentations));
+            s.reserve(&self.st, on && (!yield_edge(s.m.id, &self.covered, &self.presentations) || Self::keep_strip(s, &self.presentations)));
         }
         self.check_strips();
     }
 
     fn sync_coverage(&mut self, covered: Vec<isize>, presentations: HashMap<isize, isize>, immediate: &[isize]) {
-        if self.covered == covered && self.presentations == presentations && self.strip_grace.is_empty() {
+        if self.covered == covered && self.presentations == presentations && self.strip_grace.is_empty() && presentations.is_empty() {
             return;
         }
         let on = self.reserves_space();
@@ -1740,7 +1756,7 @@ impl App {
         let mut changed = false;
         for s in &mut self.screens {
             let id = s.m.id;
-            let full = yield_edge(id, &covered, &presentations);
+            let full = yield_edge(id, &covered, &presentations) && !Self::keep_strip(s, &presentations);
             let immediate = immediate.contains(&id) || !covered.contains(&id);
             let hold = strip_deadline(now, self.strip_grace.remove(&id), full && on && s.reserved(), immediate);
             if let Some(t) = hold {
@@ -1948,9 +1964,14 @@ impl App {
         self.desktop_alignment.retain(|h, state| fits.iter().any(|fit| fit.h == *h) || state.keep_after_clear(now));
         for fit in fits {
             let target = (fit.h, fit.monitor, fit.strip);
-            let (move_now, retry) = self.desktop_alignment.entry(fit.h).or_default().poll(now, Some(target), false);
+            let state = self.desktop_alignment.entry(fit.h).or_default();
+            let (move_now, retry) = state.poll(now, Some(target), false);
             if move_now {
-                fit.apply();
+                if state.is_retry() {
+                    fit.retry();
+                } else {
+                    fit.apply();
+                }
             }
             if let Some(due) = retry {
                 self.at(Tick::Look, due);
@@ -2082,6 +2103,18 @@ impl App {
             self.fit_desktop_windows(front);
         } else {
             self.desktop_alignment.clear();
+        }
+        // The compositor clips native AppBar reservations itself. Only
+        // the virtual edge over a presentation can expose the Mica band.
+        if !self.presentations.is_empty() && self.reserves_space() && !self.run.hands_off {
+            let screens = &self.screens;
+            let edge = self.st.cfg.bar.edge;
+            self.frame_edges.refresh(self.st.wins.iter().filter(|w| !w.minimized).filter_map(|w| {
+                let s = screens.iter().find(|s| s.m.id == w.monitor)?;
+                (!s.reserved() && self.presentations.contains_key(&w.monitor)).then(|| (w.hwnd, w.monitor, edge_offset(edge, s.strip_height())))
+            }));
+        } else {
+            self.frame_edges.refresh([]);
         }
         // A passive preview or settings sheet can otherwise keep the entire
         // row (and its input window) alive over a newly fullscreen game.
@@ -3030,6 +3063,7 @@ impl App {
     }
     fn leave(&mut self) {
         win::retiring();
+        self.frame_edges.refresh([]);
         self.banners.update(false);
         self.screen_time();
         self.keep_timer();
@@ -3081,8 +3115,14 @@ fn keep_presentation(win11: bool, reserve: bool, visible: Option<isize>, backgro
     }
 }
 
-/// The visual bar follows coverage. The work area stays at monitor size
-/// until the last full-size borderless client leaves this display.
+/// Only a confirmed presentation that already fits with a settled strip
+/// may keep it. A missing or displaced edge still follows the release path.
+fn can_retain_edge(presentation: Option<isize>, settled: impl FnOnce() -> bool, spans: impl FnOnce(isize) -> bool) -> bool {
+    presentation.is_some_and(|h| settled() && spans(h))
+}
+
+/// On a display without a safe, existing reservation, keep the work area
+/// at monitor size until the last full-size borderless client leaves.
 fn yield_edge(id: isize, covered: &[isize], presentations: &HashMap<isize, isize>) -> bool {
     covered.contains(&id) || presentations.contains_key(&id)
 }
@@ -3230,6 +3270,20 @@ mod tests {
         assert_eq!(current, [1, 2]);
         replace_screens(&mut current, [Ok(4)].into_iter()).unwrap();
         assert_eq!(current, [4]);
+    }
+
+    #[test]
+    fn only_preserve_a_work_area_that_already_coexists_with_a_fullscreen_client() {
+        // No Win11 presentation record on Win10. Don't look at another monitor.
+        assert!(!can_retain_edge(None, || panic!(), |_| panic!()));
+        // Starting the bar mid-game, Explorer resets and pending placements.
+        assert!(!can_retain_edge(Some(101), || false, |_| panic!()));
+        // A game using just the work area, or offset by it, must get the edge back.
+        assert!(!can_retain_edge(Some(101), || true, |_| false));
+        for visible in [true, false, true, false] {
+            let p = keep_presentation(true, true, visible.then_some(101), || Some(101));
+            assert!(can_retain_edge(p, || true, |h| h == 101));
+        }
     }
 
     #[test]

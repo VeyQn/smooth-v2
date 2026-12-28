@@ -15,6 +15,10 @@ impl Alignment {
         now.duration_since(*self.clear_since.get_or_insert(now)) < Duration::from_millis(400)
     }
 
+    pub fn is_retry(&self) -> bool {
+        self.attempts > 1
+    }
+
     /// Return whether to move now and when to sample the real position again.
     /// A single correct frame can be followed by another work-area update.
     pub fn poll(&mut self, now: Instant, shifted: Option<(isize, isize, i32)>, edge_still_reserved: bool) -> (bool, Option<Instant>) {
@@ -101,6 +105,7 @@ mod tests {
         let mut a = Alignment::default();
         let now = Instant::now();
         assert!(a.poll(now, GAME, false).0);
+        assert!(!a.is_retry());
         assert!(a.keep_after_clear(now));
         assert!(a.keep_after_clear(now + Duration::from_millis(399)));
         assert!(!a.keep_after_clear(now + Duration::from_millis(400)));

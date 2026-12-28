@@ -107,6 +107,13 @@ pub(super) fn classify(h: isize, monitor: isize, strip: i32) -> Option<Coverage>
     Frame::read(w, screen)?.coverage(&class(w), screen, [strip, 0], || false).map(|p| p.0)
 }
 
+/// A borderless client that already spans the entire screen despite an
+/// existing work area doesn't need a work-area change when it takes focus.
+pub fn spans_display(h: isize, monitor: isize) -> bool {
+    let Some(screen) = bounds(monitor) else { return false };
+    Frame::read_if(hwnd(h), screen, |raw| raw == screen).is_some_and(|f| f.client == screen)
+}
+
 impl Lister {
     /// Check the last presentation first: a switch can arrive before the
     /// next z-order snapshot. Revalidate the live window even on a cache hit.
