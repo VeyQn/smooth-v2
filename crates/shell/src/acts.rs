@@ -444,6 +444,8 @@ impl App {
             Act::RefreshDownloads => self.refresh_downloads(),
             Act::Bin(action) => self.bin_action(action),
             Act::RefreshBatteries => self.refresh_batteries(),
+            Act::ChooseBattery(key) => self.choose_battery(key),
+            Act::AdminKey(on) => self.set_admin_key(on),
             Act::OpenDownloads => self.open_downloads_folder(),
             Act::Download(path) => self.open_download(path, false),
             Act::RevealDownload(path) => self.open_download(path, true),

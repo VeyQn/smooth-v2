@@ -11,6 +11,12 @@ license.workspace = true
 name = "desktop-bar"
 path = "src/main.rs"
 
+# Exercise the embedded helper's own state and Win32 layouts in CI. The
+# shipped helper is still built independently by build.rs.
+[[test]]
+name = "win_key_helper"
+path = "win_key.rs"
+
 [dependencies]
 desktop-bar-core.workspace = true
 desktop-bar-motion.workspace = true

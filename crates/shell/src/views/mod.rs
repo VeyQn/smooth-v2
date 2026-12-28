@@ -184,6 +184,11 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
+        What::Tip(t) if t.contains('\n') => {
+            let lines = t.lines().take(5);
+            let w = lines.clone().map(|s| sh.measure(s, 12.5, 400, None).0).fold(0.0f32, f32::max);
+            ((w.ceil() + 24.0).min(442.0).min(ctx.w - 24.0), lines.count() as f32 * 21.0 + 14.0)
+        }
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
@@ -239,6 +244,12 @@ fn paint(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
+        What::Tip(t) if t.contains('\n') => {
+            let mut a = ui.p.area().inset(11.0, 7.0);
+            for line in t.lines().take(5) {
+                ui.text(line, a.cut_top(21.0), 12.5, 400, ui.c.text);
+            }
+        }
         What::Tip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {

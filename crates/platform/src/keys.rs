@@ -2,6 +2,7 @@
 //! rest of the program does, typing stays immediate.
 use crate::Post;
 use std::cell::RefCell;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -45,6 +46,18 @@ const WIN_ONLY: u8 = 2;
 const NATIVE_GAME: u8 = 3;
 static WIN_MODE: AtomicU8 = AtomicU8::new(NATIVE);
 static GAME_DESKTOPS: std::sync::RwLock<Vec<isize>> = std::sync::RwLock::new(Vec::new());
+// The optional elevated handler is installed after this hook. If both
+// hooks see a press it marks ownership before calling the next hook.
+// The event carries no key or window data.
+static WIN_CLAIM: std::sync::RwLock<Option<OwnedHandle>> = std::sync::RwLock::new(None);
+
+pub fn set_win_claim(event: Option<OwnedHandle>) {
+    *WIN_CLAIM.write().unwrap_or_else(|e| e.into_inner()) = event;
+}
+
+fn claimed_elsewhere() -> bool {
+    WIN_CLAIM.try_read().is_ok_and(|event| event.as_ref().is_some_and(|e| unsafe { WaitForSingleObject(HANDLE(e.as_raw_handle()), 0) == WAIT_OBJECT_0 }))
+}
 
 /// The rest of the bar uses the display under the pointer for shortcuts.
 /// Publish only uncovered bar displays while the game owns the keyboard.
@@ -455,6 +468,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
                 let vk = VIRTUAL_KEY(k.vkCode as u16);
+                if !injected && matches!(vk, VK_LWIN | VK_RWIN) && claimed_elsewhere() {
+                    return CallNextHookEx(None, code, w, l);
+                }
                 let held_win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
                 let mut mode = WIN_MODE.load(std::sync::atomic::Ordering::Acquire);
                 if mode >= WIN_ONLY && (matches!(vk, VK_VOLUME_DOWN | VK_VOLUME_UP | VK_VOLUME_MUTE | VK_LWIN | VK_RWIN | VK_ESCAPE) || STATE.with_borrow(|(m, _)| m.win) || held_win) {
@@ -544,6 +560,7 @@ pub fn start(post: Post<Key>) {
 }
 /// Remove the hook entirely.
 pub fn stop() {
+    set_win_claim(None);
     let t = THREAD.load(Relaxed);
     if t != 0 {
         unsafe {

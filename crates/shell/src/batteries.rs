@@ -1,9 +1,12 @@
 //! Opt-in wireless battery readings. Never poll a receiver directly, start
-//! other software, or persist names, identifiers or levels.
+//! other software, or persist device names, hardware IDs or levels.
 use crate::app::{App, Tick};
 use crate::jobs::Msg;
 use crate::views::topic;
-use desktop_bar_core::{config::Island, date::Date};
+use desktop_bar_core::{
+    config::{BatteryDisplay, Island},
+    date::Date,
+};
 use desktop_bar_platform::{clipboard, net, util};
 use serde_json::Value;
 use std::fs::OpenOptions;
@@ -19,34 +22,7 @@ const MAX_BYTES: u64 = 256 * 1024;
 const MAX_DEVICES: usize = 64;
 const FRESH_SECONDS: u64 = 180;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kind {
-    Headset,
-    Keyboard,
-    Mouse,
-    Gamepad,
-    Phone,
-    Other,
-}
-
-impl Kind {
-    fn infer(name: &str) -> Self {
-        let s = name.to_lowercase();
-        if s.contains("mouse") {
-            Self::Mouse
-        } else if s.contains("keyboard") {
-            Self::Keyboard
-        } else if ["headset", "headphone", "earbud", "airpods", "buds"].iter().any(|k| s.contains(k)) {
-            Self::Headset
-        } else if s.contains("controller") || s.contains("gamepad") {
-            Self::Gamepad
-        } else if s.contains("phone") {
-            Self::Phone
-        } else {
-            Self::Other
-        }
-    }
-}
+pub use desktop_bar_platform::net::Accessory as Kind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -72,6 +48,16 @@ impl Device {
     pub fn live(&self) -> bool {
         matches!(self.status, Status::Current | Status::Charging)
     }
+
+    pub fn current(&self) -> Option<u8> {
+        self.percent.filter(|p| self.live() && *p <= 100)
+    }
+
+    /// Use the same case-insensitive name as the merger. This is a stable
+    /// local lookup key, independent of battery level and reporting source.
+    pub fn key(&self) -> i64 {
+        self.name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x100_0000_01b3)) as i64
+    }
 }
 
 #[derive(Default)]
@@ -90,8 +76,37 @@ pub struct Reading {
 }
 
 impl Batteries {
-    pub fn lowest(&self) -> Option<(&Device, u8)> {
-        self.items.iter().filter(|d| d.live()).filter_map(|d| d.percent.map(|p| (d, p))).min_by_key(|(d, p)| (*p, d.status == Status::Charging))
+    /// Resolve the row in pin order, retaining slots for disconnected devices.
+    /// In automatic mode the source is already sorted by current battery level.
+    pub fn row<'a>(&'a self, display: &BatteryDisplay) -> impl Iterator<Item = (i64, Option<&'a Device>)> + 'a {
+        let mut slots = [None; BatteryDisplay::MAX];
+        if let Some(pins) = &display.pins {
+            for (slot, &key) in slots.iter_mut().zip(pins) {
+                *slot = Some((key, self.items.iter().find(|d| d.key() == key)));
+            }
+        } else {
+            let limit = (display.count as usize).clamp(1, BatteryDisplay::MAX);
+            for (slot, device) in slots[..limit].iter_mut().zip(self.items.iter().filter(|d| d.current().is_some())) {
+                *slot = Some((device.key(), Some(device)));
+            }
+        }
+        slots.into_iter().flatten()
+    }
+
+    pub fn count(&self, display: &BatteryDisplay) -> usize {
+        display.pins.as_ref().map_or_else(|| self.items.iter().filter(|d| d.current().is_some()).take(display.count as usize).count(), Vec::len).min(BatteryDisplay::MAX)
+    }
+
+    pub fn selection(&self, display: &BatteryDisplay, key: i64) -> Option<Vec<i64>> {
+        let mut order: Vec<_> = self.row(display).map(|(k, _)| k).collect();
+        if order.contains(&key) {
+            order.retain(|k| *k != key);
+        } else if order.len() < BatteryDisplay::MAX && self.items.iter().any(|d| d.key() == key) {
+            order.push(key);
+        } else {
+            return None;
+        }
+        Some(order)
     }
 
     pub fn busy(&self) -> bool {
@@ -162,6 +177,12 @@ impl App {
         });
     }
 
+    pub fn choose_battery(&mut self, key: i64) {
+        if let Some(pins) = self.st.batteries.selection(&self.st.cfg.batteries, key) {
+            self.set(|c| c.batteries.pins = Some(pins));
+        }
+    }
+
     pub fn batteries_ready(&mut self, reading: Reading) {
         let current = self.st.batteries.finish(reading);
         if self.st.batteries.enabled {
@@ -228,8 +249,9 @@ fn parse_snapshot(bytes: &[u8], now: i64, modified: i64) -> Option<(Vec<Device>,
                 let kind = match field("kind") {
                     "mouse" => Kind::Mouse,
                     "keyboard" => Kind::Keyboard,
-                    "headset" => Kind::Headset,
-                    "gamepad" => Kind::Gamepad,
+                    "headset" | "headphones" | "earbuds" => Kind::Headset,
+                    "speaker" => Kind::Speaker,
+                    "gamepad" | "controller" => Kind::Gamepad,
                     "phone" => Kind::Phone,
                     _ => Kind::infer(&name),
                 };
@@ -305,9 +327,11 @@ fn controllers() -> Vec<Device> {
 
 fn merge(items: &mut Vec<Device>, next: Device) {
     if let Some(found) = items.iter_mut().find(|d| d.name.eq_ignore_ascii_case(&next.name)) {
+        let kind = if found.kind == Kind::Other { next.kind } else { found.kind };
         if next.live() && (!found.live() || found.percent.is_none() && next.percent.is_some()) {
             *found = next;
         }
+        found.kind = kind;
     } else if items.len() < MAX_DEVICES {
         items.push(next);
     }
@@ -316,13 +340,14 @@ fn merge(items: &mut Vec<Device>, next: Device) {
 fn read(generation: u64) -> Reading {
     let pads = controllers();
     let paired = net::paired();
-    let (mut items, expires_at) = std::env::var_os("LOCALAPPDATA")
+    let (snapshot, expires_at) = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .and_then(|base| read_snapshot(&base.join(r"WirelessBattery\status.json")))
         .map(|(items, at)| (items, Some(at)))
         .unwrap_or_default();
-    for pad in pads {
+    let mut items = Vec::with_capacity(snapshot.len());
+    for pad in snapshot.into_iter().chain(pads) {
         merge(&mut items, pad);
     }
     for d in paired.into_iter().filter(|d| d.connected) {
@@ -331,9 +356,10 @@ fn read(generation: u64) -> Reading {
             continue;
         }
         let status = if d.battery.is_some() { Status::Current } else { Status::Unknown };
-        merge(&mut items, Device { kind: Kind::infer(&name), name, percent: d.battery, status, via: "Bluetooth".into(), level: String::new(), detail: String::new() });
+        let kind = if d.kind == Kind::Other { Kind::infer(&name) } else { d.kind };
+        merge(&mut items, Device { kind, name, percent: d.battery, status, via: "Bluetooth".into(), level: String::new(), detail: String::new() });
     }
-    items.sort_by_key(|d| (!d.live(), d.percent.unwrap_or(101)));
+    items.sort_by_key(|d| (!d.live(), d.percent.unwrap_or(101), d.status == Status::Charging));
     Reading { generation, items, expires_at }
 }
 
@@ -365,11 +391,52 @@ mod tests {
         assert_eq!((b.items[3].kind, b.items[3].percent), (Kind::Mouse, Some(0)));
         assert_eq!(b.items[4].status, Status::Charging);
         assert_eq!(b.items[4].detail, "L 90%, R 74%, case 17%");
-        assert_eq!(b.lowest().unwrap().1, 0);
+        let levels = |b: &Batteries| b.row(&BatteryDisplay::default()).filter_map(|(_, d)| d?.current()).collect::<Vec<_>>();
+        assert_eq!(levels(&b), vec![0, 74]);
         b.items.remove(3);
-        assert_eq!(b.lowest().unwrap().1, 74);
+        assert_eq!(levels(&b), vec![74]);
         b.items.pop();
-        assert!(b.lowest().is_none());
+        assert!(levels(&b).is_empty());
+    }
+
+    #[test]
+    fn one_to_five_automatic_or_named_choices_survive_refreshes() {
+        let mut b = Batteries {
+            items: snapshot(br#"[{"name":"A","percent":0},{"name":"B","percent":10},{"name":"C","percent":25},{"name":"D","percent":35},{"name":"E","percent":50},{"name":"F","percent":100}]"#, 0)
+                .unwrap(),
+            ..Default::default()
+        };
+        let mut display = BatteryDisplay::default();
+        let levels = |b: &Batteries, display: &BatteryDisplay| b.row(display).map(|(_, d)| d.and_then(Device::current)).collect::<Vec<_>>();
+        for count in 1..=5 {
+            display.count = count;
+            assert_eq!(b.count(&display), count as usize);
+            assert_eq!(levels(&b, &display), [Some(0), Some(10), Some(25), Some(35), Some(50)][..count as usize]);
+        }
+        let ids: Vec<_> = b.items.iter().map(Device::key).collect();
+        assert_eq!(b.selection(&display, ids[5]), None);
+        assert_eq!(b.selection(&display, -1), None);
+        for &id in &ids[..5] {
+            display.pins = b.selection(&display, id);
+        }
+        assert_eq!(display.pins, Some(vec![]));
+        assert_eq!(b.count(&display), 0);
+        for &id in &[ids[5], ids[1], ids[3]] {
+            display.pins = b.selection(&display, id);
+        }
+        assert_eq!(levels(&b, &display), [Some(100), Some(10), Some(35)]);
+        b.items[1].status = Status::LastKnown;
+        b.items[5].percent = Some(1);
+        b.items[5].name = "f".into();
+        let missing = b.items.remove(3);
+        b.items.reverse();
+        assert_eq!(levels(&b, &display), [Some(1), None, None]);
+        b.items.push(missing);
+        assert_eq!(levels(&b, &display), [Some(1), None, Some(35)]);
+        b.items.clear();
+        assert_eq!(b.count(&display), 3);
+        assert_eq!(b.selection(&display, ids[1]), Some(vec![ids[5], ids[3]]));
+        assert_eq!(b.selection(&display, ids[2]), None);
     }
 
     #[test]
@@ -418,6 +485,13 @@ mod tests {
         merge(&mut rows, native);
         assert_eq!(rows.len(), 5);
         assert!(rows[0].live());
+        assert_eq!(rows[0].kind, Kind::Keyboard);
+        let mut rows = snapshot(br#"[{"name":"Model 7","percent":84}]"#, 0).unwrap();
+        let mut native = sample().remove(3);
+        native.name = "model 7".into();
+        merge(&mut rows, native);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].kind, rows[0].current()), (Kind::Mouse, Some(84)));
     }
 
     #[test]
@@ -456,11 +530,11 @@ mod tests {
         let (items, expires) = parse_snapshot(data, now, now).unwrap();
         assert_eq!(expires, now + 5);
         assert!(b.finish(Reading { generation, items, expires_at: Some(expires) }));
-        assert_eq!(b.lowest().unwrap().1, 5);
+        assert_eq!(b.row(&BatteryDisplay::default()).next().unwrap().1.unwrap().current(), Some(5));
         assert_eq!(b.next_ms(now), 5000);
         assert_eq!(b.next_ms(now + 5), 0);
         assert!(b.begin(now + 5).is_some());
-        assert!(b.lowest().is_none());
+        assert_eq!(b.count(&BatteryDisplay::default()), 0);
         assert_eq!(parse_snapshot(data, now, now - 179).unwrap().1, now + 1);
         assert!(parse_snapshot(data, now, now - 180).is_none());
     }

@@ -43,6 +43,12 @@ Installing this version migrates an enabled startup entry. If you updated the ex
 
 Each settings folder runs one bar. Opening the shortcut again brings up settings. In a normal session, Task Manager also shows **Desktop Bar Recovery** (`desktop-bar-recovery.exe`). This small local helper waits for the bar to exit so Windows can get its taskbar back after a crash. The main executable includes the helper and verifies its contents before starting it.
 
+### Windows key in administrator games and apps
+
+Leave Desktop Bar running with normal permissions. If pressing the Windows key in an elevated game opens Windows Start, turn on **Settings → Shortcuts → Windows key**, then choose **Administrator games and apps → Enable**. Approve **Desktop Bar Windows Key** (`desktop-bar-win-key.exe`) in the Windows prompt with the same Windows account. A tap of either Windows key can then open Desktop Bar's Start menu over elevated apps. The helper leaves key combinations to Windows.
+
+Use **Turn off** to stop the helper. Turning off **Windows key**, quitting or restarting Desktop Bar also stops it. Approval lasts for this session only. The helper has no sign-in task, cannot launch apps, and sends only a Start request. It does not save keystrokes. Secure desktops, other accounts and games that block shortcuts may still use Windows Start or ignore the key.
+
 ### Layout and apps
 
 Choose **Settings → General → Size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
@@ -63,9 +69,13 @@ Click the bin for recent items, restore an item or open the full Windows Recycle
 
 ### Device batteries
 
-Turn on **Settings → Bar → Islands → Device batteries**, or drag it from **Hidden** in **Edit layout**. It starts off. The button shows the lowest live percentage. Select it for individual levels and charging status, or use the refresh button for a fresh reading. Devices that report no percentage show a dash or a coarse level.
+Turn on **Settings → Bar → Islands → Device batteries**, or drag it from **Hidden** in **Edit layout**. It starts off. Each number on the bar is a battery percentage. The icon identifies the device type. Hover to see names, or open the panel for charging status and a refresh button.
 
-Windows supplies levels for supported Bluetooth accessories and game controllers. For compatible USB receivers, earbuds and other devices, run [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) separately. Desktop Bar reads its [local status file](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/main/docs/yasb.md) when fresh. It never installs or launches BatteryHub. Device names and readings stay in memory. Removing the widget from all active bars stops its background checks.
+- Choose **1–5** under **Show lowest**. The bar starts with the two lowest live levels.
+- Click **+** to add a specific device or **✓** to remove one. Your first change keeps the remaining devices in order. New choices go last. At five, remove one to make room. Use **Automatic** to go back to the lowest levels.
+- Your selections stay on this PC. A missing device keeps its slot and shows a dash until it reconnects. A real 0% still shows as zero. The row resizes after you close the panel.
+
+Windows supplies levels for supported Bluetooth accessories and game controllers. For compatible USB receivers, earbuds and other devices, run [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) separately. Desktop Bar reads its [local status file](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/main/docs/yasb.md) when fresh. It never installs or launches BatteryHub. Device names and readings stay in memory. Manual selections use local lookup values derived from the device names. Devices reporting the same name share one slot. Removing the widget from all active bars stops its background checks.
 
 ### Panel behavior
 

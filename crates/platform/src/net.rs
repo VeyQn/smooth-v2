@@ -27,6 +27,58 @@ pub struct Bluetooth {
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
+    pub kind: Accessory,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Accessory {
+    Headset,
+    Speaker,
+    Keyboard,
+    Mouse,
+    Gamepad,
+    Phone,
+    #[default]
+    Other,
+}
+
+impl Accessory {
+    // Classic Bluetooth Class of Device and Bluetooth LE Appearance are
+    // different numbering systems. Both are available on the existing
+    // association endpoint, even for names consisting only of model numbers.
+    fn class(le: bool, major: u16, minor: u16) -> Self {
+        match (le, major, minor) {
+            (true, 0x01, _) | (false, 2, _) => Self::Phone,
+            (true, 0x25, _) | (false, 4, 1 | 2 | 6) => Self::Headset,
+            (false, 4, 5 | 7) => Self::Speaker,
+            (true, 0x0f, 1) => Self::Keyboard,
+            (true, 0x0f, 2) => Self::Mouse,
+            (true, 0x0f, 3 | 4) | (false, 5, 1 | 2) => Self::Gamepad,
+            // COD_PERIPHERAL_MINOR_KEYBOARD_MASK and ..._POINTER_MASK.
+            (false, 5, v) if v & 0x10 != 0 => Self::Keyboard,
+            (false, 5, v) if v & 0x20 != 0 => Self::Mouse,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn infer(name: &str) -> Self {
+        let s = name.to_lowercase();
+        if s.contains("mouse") {
+            Self::Mouse
+        } else if s.contains("keyboard") {
+            Self::Keyboard
+        } else if ["headset", "headphone", "earbud", "earphone", "airpods", "buds"].iter().any(|k| s.contains(k)) {
+            Self::Headset
+        } else if s.contains("speaker") {
+            Self::Speaker
+        } else if s.contains("controller") || s.contains("gamepad") {
+            Self::Gamepad
+        } else if s.contains("phone") {
+            Self::Phone
+        } else {
+            Self::Other
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -291,21 +343,34 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
 pub fn paired() -> Vec<Bluetooth> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
-    let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
+    let ask = |selector: Result<HSTRING>, le: bool| -> Result<Vec<Bluetooth>> {
+        let (major, minor) = if le {
+            (h!("System.Devices.Aep.Bluetooth.Le.Appearance.Category"), h!("System.Devices.Aep.Bluetooth.Le.Appearance.Subcategory"))
+        } else {
+            (h!("System.Devices.Aep.Bluetooth.Cod.Major"), h!("System.Devices.Aep.Bluetooth.Cod.Minor"))
+        };
+        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), major.clone(), minor.clone()].into();
         let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
         Ok(all
             .into_iter()
             .filter_map(|d| {
-                let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
+                let values = d.Properties().ok()?;
+                let on = values.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
+                let read = |key: &HSTRING| values.Lookup(key).ok()?.cast::<windows::Foundation::IReference<u16>>().ok()?.Value().ok();
+                let kind = Accessory::class(le, read(major).unwrap_or(0), read(minor).unwrap_or(0));
+                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None, kind })
             })
             .collect())
     };
-    let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
-    for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
+    let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true), false).unwrap_or_default();
+    for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true), true).unwrap_or_default() {
         match out.iter_mut().find(|o| o.name == d.name) {
-            Some(o) => o.connected |= d.connected,
+            Some(o) => {
+                o.connected |= d.connected;
+                if o.kind == Accessory::Other {
+                    o.kind = d.kind;
+                }
+            }
             None => out.push(d),
         }
     }
@@ -457,8 +522,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wireless_icons_follow_the_correct_bluetooth_class_or_appearance() {
+        use Accessory::*;
+        for (classic, ble, kind) in
+            [((4, 6), (0x25, 2), Headset), ((2, 3), (1, 0), Phone), ((5, 0x20), (0x0f, 2), Mouse), ((5, 0x10), (0x0f, 1), Keyboard), ((5, 2), (0x0f, 4), Gamepad), ((0, 0), (0, 0), Other)]
+        {
+            assert_eq!(Accessory::class(false, classic.0, classic.1), kind);
+            assert_eq!(Accessory::class(true, ble.0, ble.1), kind);
+        }
+        assert_eq!(Accessory::class(false, 4, 5), Speaker);
+        assert_eq!(Accessory::infer("EARPHONES"), Headset);
+        assert_eq!(Accessory::infer("Office Speaker"), Speaker);
+        assert_eq!(Accessory::infer("Unknown"), Other);
+    }
+
+    #[test]
     fn battery_levels_match_the_longest_device_name_and_unknown_is_not_full() {
-        let mut devices = ["Mouse", "Mouse Pro", ""].map(|name| Bluetooth { name: name.into(), connected: true, battery: None });
+        let mut devices = ["Mouse", "Mouse Pro", ""].map(|name| Bluetooth { name: name.into(), connected: true, ..Default::default() });
         attach_battery(&mut devices, "Mouse Pro Battery", 79);
         attach_battery(&mut devices, "Speaker", 43);
         attach_battery(&mut devices, "Mouse", 255);

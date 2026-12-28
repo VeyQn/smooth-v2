@@ -33,13 +33,15 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
     let gfx = Gfx::new()?;
     let mut st = State::new(Default::default(), desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
     st.win11 = true;
+    st.batteries.items = crate::batteries::snapshot(
+        br#"[{"name":"Headphones","percent":66},{"name":"Test mouse","percent":96},{"name":"Controller","percent":100,"charging":true},{"name":"Keyboard","percent":0},{"name":"Phone","state":"unknown"}]"#,0
+    ).unwrap();
     st.installation = Some(crate::install::Info { installed: Some((0, 10, 14)), running_installed: false, updates_installed: false, startup: crate::install::Startup::Multiple });
     st.display_info =
         vec![DisplayInfo { width: 1920, height: 1080, scale: 100, reserved: 58, state: "Space reserved" }, DisplayInfo { width: 2560, height: 1440, scale: 150, reserved: 0, state: "Fullscreen" }];
     st.style_undo = Some(desktop_bar_core::preset::BarStyle::capture(&st.cfg));
     st.cfg.home.notifications = true;
     st.cfg.feeds.clipboard = true;
-    st.batteries.items = crate::batteries::snapshot(br#"[{"name":"Test mouse","percent":15},{"name":"Controller","percent":64,"charging":true}]"#, 0).unwrap();
     st.stats.disks = vec![Default::default(); 6];
     st.screens.push(desktop_bar_platform::power::Screen { monitor: 2, level: 0.4 });
     st.sound.inputs = vec![desktop_bar_platform::audio::Device::default(); 12];
@@ -109,6 +111,8 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         let ctx = Ctx { apps: 5, monitor: 2, w: width / scale, h: height / scale };
         for edge in [Edge::Top, Edge::Bottom] {
             st.cfg.bar.edge = edge;
+            st.admin_key = if edge == Edge::Top { crate::admin_key::Status::Off } else { crate::admin_key::Status::Active };
+            st.cfg.batteries.pins = (edge == Edge::Bottom).then(|| vec![st.batteries.items[2].key(), 123]);
             st.updates.reset();
             if edge == Edge::Bottom {
                 let mut request = 0;
@@ -152,6 +156,9 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                         targets(&st, ctx, w, content, &list, &mut issues);
                     }
                     match w {
+                        What::Settings(Page::Keys) => {
+                            assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::AdminKey(on) if on == (edge == Edge::Top))).count(), 1);
+                        }
                         What::Settings(Page::About | Page::Privacy) => {
                             let offered = edge == Edge::Bottom;
                             assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::InstallUpdate)).count(), usize::from(offered));
@@ -160,6 +167,10 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                         What::Widget(Island::Batteries) => {
                             assert!(out.spots.iter().any(|s| matches!(s.act, Act::RefreshBatteries)));
                             assert!(out.spots.iter().any(|s| matches!(&s.act, Act::Url(url) if url == "ms-settings:bluetooth")));
+                            let picks: Vec<_> = list.spots.iter().filter(|s| matches!(s.act, Act::ChooseBattery(_))).collect();
+                            assert_eq!(picks.len(), if edge == Edge::Top { 5 } else { 6 });
+                            assert_eq!(picks.iter().filter(|s| s.role == crate::ui::Role::Toggle(true)).count(), 2);
+                            assert_eq!(out.spots.iter().filter(|s| matches!(s.act, Act::Set(_))).count(), if edge == Edge::Top { 5 } else { 1 });
                         }
                         What::Settings(Page::Bar) => {
                             let label = desktop_bar_core::i18n::tr("Device batteries");
@@ -207,6 +218,38 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
                     }
                 }
             })?;
+        }
+    }
+    // A tap on the device picker can change the number of badges before
+    // the containing group is allowed to grow or shrink. Test the actual
+    // hit rectangles in every position, including a five-to-one change.
+    let ctx = Ctx { apps: 5, monitor: 2, w: 1920., h: 1080. };
+    st.cfg.batteries.pins = None;
+    use Island::{Batteries, Bin, Downloads};
+    for order in [[Batteries, Downloads, Bin], [Downloads, Batteries, Bin], [Downloads, Bin, Batteries]] {
+        st.cfg.bar.order = order.to_vec();
+        let mut plan = st.cfg.bar.plan("");
+        for i in &order[1..] {
+            plan.set_joined(*i, true);
+        }
+        assert_eq!(plan.group(order[0]), order);
+        st.cfg.bar.save_plan("", plan.clone());
+        for initial in 1..=5 {
+            st.cfg.batteries.count = initial;
+            let (wide, tight) = bar::widths(&st, &gfx.shared, ctx, order[0], &plan);
+            for w in [wide, tight] {
+                for next in 1..=5 {
+                    st.cfg.batteries.count = next;
+                    gfx.offscreen(w.ceil() as u32, 40, 1.0, |p| {
+                        let mut ui = Ui::new(p, &st, ctx);
+                        draw(&mut ui, &What::Island(order[0]));
+                        let buttons = &ui.out.spots;
+                        assert_eq!(buttons.len(), 3);
+                        assert!(buttons.iter().all(|b| b.r.w >= 32.0 && b.r.right() <= w.ceil() + 0.01));
+                        assert!(buttons.windows(2).all(|b| b[0].r.right() <= b[1].r.x + 0.01));
+                    })?;
+                }
+            }
         }
     }
     issues.sort();

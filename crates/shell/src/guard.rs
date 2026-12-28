@@ -17,8 +17,14 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::*;
 
 pub const PANIC: u32 = 101;
-const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-bar-recovery.exe"));
-const NAME: &str = "desktop-bar-recovery.exe";
+#[derive(Clone, Copy)]
+struct Image {
+    folder: &'static str,
+    name: &'static str,
+    bytes: &'static [u8],
+}
+const RECOVERY: Image = Image { folder: "Recovery", name: "desktop-bar-recovery.exe", bytes: include_bytes!(concat!(env!("OUT_DIR"), "/desktop-bar-recovery.exe")) };
+const WIN_KEY: Image = Image { folder: "WindowsKey", name: "desktop-bar-win-key.exe", bytes: include_bytes!(concat!(env!("OUT_DIR"), "/desktop-bar-win-key.exe")) };
 
 fn digest(bytes: &[u8]) -> io::Result<String> {
     use std::fmt::Write;
@@ -65,19 +71,19 @@ fn open_image(path: &Path) -> io::Result<(File, Vec<u8>)> {
 
 // Each helper version has its own path. A previous version can finish restoring
 // Explorer while a new installation starts. Never overwrite an unexpected file.
-fn prepare(base: &Path) -> io::Result<(PathBuf, File)> {
+fn prepare(base: &Path, image: Image) -> io::Result<(PathBuf, File)> {
     local(base)?;
-    let root = base.join("Recovery");
-    let folder = root.join(digest(HELPER)?);
+    let root = base.join(image.folder);
+    let folder = root.join(digest(image.bytes)?);
     local(&root)?;
     local(&folder)?;
     fs::create_dir_all(&folder)?;
-    let path = folder.join(NAME);
+    let path = folder.join(image.name);
     local(&path)?;
     if !path.try_exists()? {
         let temp = folder.join(format!("new-{}.tmp", std::process::id()));
         let mut file = File::options().write(true).create_new(true).share_mode(0).open(&temp)?;
-        let result = file.write_all(HELPER).and_then(|_| file.sync_all());
+        let result = file.write_all(image.bytes).and_then(|_| file.sync_all());
         drop(file);
         let published = result.and_then(|()| unsafe { MoveFileExW(&HSTRING::from(temp.as_os_str()), &HSTRING::from(path.as_os_str()), MOVEFILE_WRITE_THROUGH) }.map_err(io::Error::other));
         if let Err(error) = published {
@@ -90,14 +96,14 @@ fn prepare(base: &Path) -> io::Result<(PathBuf, File)> {
     // Keep the file locked against replacement until the waiter confirms that
     // it owns a process handle. A stale image is never a launch candidate.
     let (lock, bytes) = open_image(&path)?;
-    if bytes != HELPER {
+    if bytes != image.bytes {
         return Err(denied());
     }
     Ok((path, lock))
 }
 
 /// Return true only when a verified helper could not yet be removed.
-fn prune(root: &Path, keep: Option<&Path>) -> bool {
+fn prune(root: &Path, image: Image, keep: Option<&Path>) -> bool {
     if local(root).is_err() {
         return false;
     }
@@ -110,7 +116,7 @@ fn prune(root: &Path, keep: Option<&Path>) -> bool {
         }
         let name = entry.file_name();
         let Some(key) = name.to_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) else { continue };
-        let path = dir.join(NAME);
+        let path = dir.join(image.name);
         let Ok((lock, bytes)) = open_image(&path) else { continue };
         if digest(&bytes).ok().as_deref() != Some(key) {
             continue;
@@ -134,9 +140,10 @@ pub fn cleanup() {
     let base = util::data_dir();
     if local(&base).is_ok() {
         // Uninstall only. The waiter can still be finishing native auto-hide.
-        let root = base.join("Recovery");
         for attempt in 0..=25 {
-            if !prune(&root, None) || attempt == 25 {
+            let recovering = prune(&base.join(RECOVERY.folder), RECOVERY, None);
+            let assisting = prune(&base.join(WIN_KEY.folder), WIN_KEY, None);
+            if !(recovering || assisting) || attempt == 25 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -144,9 +151,18 @@ pub fn cleanup() {
     }
 }
 
+/// Extract only on request. Keep the verified file locked through the
+/// Windows approval prompt and until the new process reports ready.
+pub fn windows_key() -> io::Result<(PathBuf, File)> {
+    let base = util::data_dir();
+    let (path, lock) = prepare(&base, WIN_KEY)?;
+    prune(&base.join(WIN_KEY.folder), WIN_KEY, path.parent());
+    Ok((path, lock))
+}
+
 pub fn start() -> windows::core::Result<()> {
     let base = util::data_dir();
-    let (path, lock) = prepare(&base)?;
+    let (path, lock) = prepare(&base, RECOVERY)?;
     // Private inherited handles cannot be guessed or reused by a different PID.
     // The event makes startup fail closed if the waiter cannot attach.
     let parent = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id())? };
@@ -167,7 +183,7 @@ pub fn start() -> windows::core::Result<()> {
     if result != WAIT_OBJECT_0 {
         return Err(E_FAIL.into());
     }
-    prune(&base.join("Recovery"), path.parent());
+    prune(&base.join(RECOVERY.folder), RECOVERY, path.parent());
     Ok(())
 }
 
@@ -263,30 +279,32 @@ mod tests {
         let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("desktop-bar-test-{}-{id}", std::process::id()));
         fs::create_dir(&base).unwrap();
-        let root = base.join("Recovery");
-        let (path, lock) = prepare(&base).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), HELPER);
-        assert!(fs::write(&path, b"replace").is_err());
-        assert!(prune(&root, None));
-        assert!(path.exists());
-        drop(lock);
-        let alias = base.join("alias");
-        fs::hard_link(&path, &alias).unwrap();
-        assert!(prepare(&base).is_err());
-        prune(&root, None);
-        assert!(path.exists());
-        fs::remove_file(alias).unwrap();
-        drop(prepare(&base).unwrap());
-        prune(&root, path.parent());
-        assert!(path.exists());
-        fs::write(&path, b"unexpected data").unwrap();
-        assert!(prepare(&base).is_err());
-        prune(&root, None);
-        assert_eq!(fs::read(&path).unwrap(), b"unexpected data");
-        fs::remove_file(&path).unwrap();
-        drop(prepare(&base).unwrap());
-        assert!(!prune(&root, None));
-        assert!(!root.exists());
+        for image in [RECOVERY, WIN_KEY] {
+            let root = base.join(image.folder);
+            let (path, lock) = prepare(&base, image).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), image.bytes);
+            assert!(fs::write(&path, b"replace").is_err());
+            assert!(prune(&root, image, None));
+            assert!(path.exists());
+            drop(lock);
+            let alias = base.join("alias");
+            fs::hard_link(&path, &alias).unwrap();
+            assert!(prepare(&base, image).is_err());
+            prune(&root, image, None);
+            assert!(path.exists());
+            fs::remove_file(alias).unwrap();
+            drop(prepare(&base, image).unwrap());
+            prune(&root, image, path.parent());
+            assert!(path.exists());
+            fs::write(&path, b"unexpected data").unwrap();
+            assert!(prepare(&base, image).is_err());
+            prune(&root, image, None);
+            assert_eq!(fs::read(&path).unwrap(), b"unexpected data");
+            fs::remove_file(&path).unwrap();
+            drop(prepare(&base, image).unwrap());
+            assert!(!prune(&root, image, None));
+            assert!(!root.exists());
+        }
         fs::remove_dir(base).unwrap();
     }
 

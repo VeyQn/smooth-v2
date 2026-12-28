@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+mod admin_key;
 mod alignment;
 mod app;
 mod badges;
@@ -38,6 +39,8 @@ mod unread;
 mod update;
 mod views;
 mod win;
+#[path = "../win_events.rs"]
+mod win_events;
 mod window_groups;
 
 use desktop_bar_platform::{taskbar, util};

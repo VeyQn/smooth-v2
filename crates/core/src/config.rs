@@ -122,6 +122,7 @@ pub struct Config {
     pub look: Look,
     pub bar: Bar,
     pub dock: crate::dock::Dock,
+    pub batteries: BatteryDisplay,
     pub home: Home,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
@@ -130,6 +131,35 @@ pub struct Config {
     pub feeds: Feeds,
     pub history: crate::stash::HistoryLimits,
     pub ai: Ai,
+}
+
+/// Local choices only. Shared layouts do not include this section. No
+/// readings, hardware IDs or raw device names are saved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BatteryDisplay {
+    /// In automatic mode, take this many live devices with the lowest levels.
+    pub count: u8,
+    /// Explicit selection order. An empty selection stays empty.
+    pub pins: Option<Vec<i64>>,
+}
+
+impl Default for BatteryDisplay {
+    fn default() -> Self {
+        Self { count: 2, pins: None }
+    }
+}
+
+impl BatteryDisplay {
+    pub const MAX: usize = 5;
+
+    fn repair(&mut self) {
+        self.count = self.count.clamp(1, Self::MAX as u8);
+        if let Some(pins) = &mut self.pins {
+            let mut seen = std::collections::HashSet::new();
+            pins.retain(|id| seen.len() < Self::MAX && seen.insert(*id));
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -459,6 +489,7 @@ impl Config {
             look: section(&t, "look"),
             bar: section(&t, "bar"),
             dock: section(&t, "dock"),
+            batteries: section(&t, "batteries"),
             home: section(&t, "home"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
@@ -483,6 +514,7 @@ impl Config {
         self.feeds.github.clear();
         self.feeds.calendars.clear();
         self.history.repair();
+        self.batteries.repair();
         self.ai.sources.retain(|s| s.as_bytes().get(1) == Some(&b':') && matches!(s.as_bytes().get(2), Some(b'/' | b'\\')));
         self.bar.order.retain(|i| *i != Island::Github);
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -535,6 +567,24 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn battery_choices_round_trip_and_respect_the_five_slot_limit() {
+        let parse = |s: &str| Config::parse(&format!("[batteries]\n{s}")).batteries;
+        assert_eq!(Config::parse("").batteries, BatteryDisplay { count: 2, pins: None });
+        for count in 1..=5 {
+            assert_eq!(parse(&format!("count = {count}")).count, count);
+        }
+        assert_eq!(parse("count = 0").count, 1);
+        assert_eq!(parse("count = 99").count, 5);
+        assert_eq!(parse("count = 4\npins = [\"wrong\"]"), BatteryDisplay { count: 4, pins: None });
+        assert_eq!(parse("pins = [4, 4, 2, 8, 3, -1, 90]").pins, Some(vec![4, 2, 8, 3, -1]));
+        for pins in [None, Some(vec![]), Some(vec![20, 72, -945, i64::MAX, i64::MIN])] {
+            let mut cfg = Config::default();
+            cfg.batteries.pins = pins;
+            let saved = toml::to_string(&cfg).unwrap();
+            assert_eq!(Config::parse(&saved).batteries, cfg.batteries);
+        }
+    }
     #[test]
     fn history_limits_keep_legacy_defaults_and_validate_each_field() {
         use crate::stash::HistoryLimits;

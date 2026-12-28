@@ -94,6 +94,18 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
+        if matches!(name, "batteries" | "batteries-bar") {
+            st.cfg.batteries.count = val("count").and_then(|n| n.parse::<u8>().ok()).unwrap_or(2).clamp(1, 5);
+            if has("compact") {
+                st.cfg.bar.set_island(Island::Batteries, true);
+                let mut plan = st.cfg.bar.plan("");
+                plan.set_width(Island::Batteries, desktop_bar_core::arrange::Width::Small);
+                st.cfg.bar.save_plan("", plan);
+            }
+            if has("pinned") {
+                st.cfg.batteries.pins = Some(st.batteries.items.iter().take(st.cfg.batteries.count as usize).map(|d| d.key()).collect());
+            }
+        }
         if has("badges") {
             st.cfg.home.notifications = true;
             st.notes_ready = true;
@@ -182,10 +194,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name != "batteries-empty" {
                 st.batteries.items = crate::batteries::snapshot(
                     br#"[
-                    {"name":"Studio Mouse","kind":"mouse","via":"2.4 GHz","percent":15},
-                    {"name":"Arc Controller","kind":"gamepad","charging":true,"via":"USB","percent":54},
-                    {"name":"Air Buds","kind":"headset","detail":"L 80%, R 75%, case 40%","percent":75},
-                    {"name":"Wireless Keyboard","kind":"keyboard","via":"Bluetooth","percent":92,"state":"last_known"}
+                    {"name":"Studio Headphones","kind":"headset","via":"Bluetooth","percent":66},
+                    {"name":"Arc Mouse","kind":"mouse","via":"2.4 GHz","percent":96},
+                    {"name":"Wireless Keyboard","kind":"keyboard","via":"Bluetooth","percent":97},
+                    {"name":"Arc Controller","kind":"gamepad","charging":true,"via":"USB","percent":98},
+                    {"name":"Work Phone","kind":"phone","via":"Bluetooth","percent":100},
+                    {"name":"Air Buds","kind":"headset","detail":"L 22%, R 19%, case 40%","percent":19,"state":"last_known"},
+                    {"name":"Travel Keyboard","kind":"keyboard","via":"Bluetooth","percent":92,"state":"last_known"}
                 ]"#,
                     0,
                 )
@@ -878,7 +893,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery, kind: os::net::Accessory::infer(n) };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),

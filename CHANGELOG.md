@@ -1,5 +1,14 @@
 # Changes
 
+## 0.11.5
+
+Modified on 2026-12-28 from version 0.11.4.
+
+- **Device batteries** now pairs each live percentage with a device icon and a small charge meter. Hover to see the device names.
+- Pick **1–5** to show the lowest live levels automatically, or use **+** and **✓** to choose devices in your own order. The default is two. Disconnected pins keep their place with a dash.
+- For a game or app running as administrator, open **Settings → Shortcuts → Administrator games and apps → Enable**. Approve **Desktop Bar Windows Key** with the same Windows account. The helper handles a single Windows key tap while Desktop Bar keeps its normal permissions.
+- The helper is optional and stops when you turn it off or exit Desktop Bar. It has no sign-in entry. Other Windows key combinations stay with Windows in administrator apps.
+
 ## 0.11.4
 
 Modified on 2026-12-28 from version 0.11.3.

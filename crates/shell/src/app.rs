@@ -304,6 +304,7 @@ pub struct App {
     previous_strips: HashMap<String, (i32, Instant)>,
     game_display: Option<isize>,
     native_start: bool,
+    pub admin_key: crate::admin_key::Control,
     launcher: Option<wins::Launcher>,
     desktop_check: Option<DesktopCheck>,
     /// Preserve a covered output across a brief mode switch or display rebuild.
@@ -455,6 +456,7 @@ impl App {
             previous_strips: Default::default(),
             game_display: None,
             native_start: false,
+            admin_key: Default::default(),
             launcher: None,
             desktop_check: None,
             changing_displays: Default::default(),
@@ -1228,6 +1230,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::AdminKey(id, notice) => self.admin_key_notice(id, notice),
             Msg::Players(_) | Msg::Track(_) if !st.cfg.home.media => (),
             Msg::Players(players) => {
                 st.players = players;
@@ -1679,6 +1682,7 @@ impl App {
                 self.game = false;
                 self.explorer = None;
                 self.cancel(Tick::Cover);
+                self.set_admin_key(false);
                 keys::stop();
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
@@ -1780,6 +1784,9 @@ impl App {
 
     fn take_keys(&mut self) {
         self.sync_native_start();
+        if !self.st.cfg.general.win_key || self.run.trial || self.run.hands_off {
+            self.set_admin_key(false);
+        }
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         let alt_tab = !self.run.trial && g.alt_tab;
@@ -3394,10 +3401,12 @@ impl App {
     }
 
     pub fn quit(&mut self) {
+        self.set_admin_key(false);
         win::retiring();
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.set_admin_key(false);
         win::retiring();
         self.frame_edges.refresh([]);
         self.banners.update(false);

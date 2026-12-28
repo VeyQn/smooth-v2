@@ -152,6 +152,16 @@ and check the foreground Start host independently. Re-read visibility after a no
 may have switched again. When Windows opens Start, remove the active or fading Start page immediately
 without refocusing the game. Leave the closing keystroke to Windows. Chords keep their physical releases.
 
+Only the Shortcuts settings button can request a [Windows elevation prompt](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow) for the embedded Windows key helper.
+The bar verifies and locks the helper image through approval. The helper checks the host window class,
+process, user and elevation. It waits on the parent process and a stop event, with a message loop for
+physical key taps. The normal hook yields claimed Windows presses. A bare tap must start and finish on
+the same elevated foreground window under the same account. Any other press cancels it. The helper
+receives no executable paths or launch requests. Four local session events carry ready, stop, claim
+and tap signals. The bar rejects stale generations and late taps, then uses its normal Start routing.
+This keeps [input privileges](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+separate from the launcher, clipboard, game detection and updater.
+
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
 somebody else's business: a program that sets the volume by itself, or the brightness, which has the same window.
@@ -362,8 +372,17 @@ Bluetooth devices and controller battery reports. It also accepts a bounded loca
 from `%LOCALAPPDATA%\WirelessBattery\status.json`. Both file and snapshot must be less than three minutes old.
 Use a single in-flight request, poll once a minute and refresh early on expiration. Dropping the last
 active widget clears readings, cancels the timer and rejects stale worker completions. Only current numeric
-readings contribute to the badge. No receiver commands, network calls, external processes or history files
-are needed by this integration.
+readings contribute numbers to the bar. The device icon uses the source type, the Windows Bluetooth
+[device class](https://learn.microsoft.com/en-us/windows/win32/properties/props-system-devices-aep-bluetooth-cod-major)
+or [LE appearance](https://learn.microsoft.com/en-us/windows/win32/properties/props-system-devices-aep-bluetooth-le-appearance-category)
+when available, then the name. The [Bluetooth assigned numbers](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Assigned_Numbers/out/en/index-en.html)
+use distinct codes for Classic and LE accessories.
+
+Automatic mode selects up to five current readings, lowest first. Manual mode stores up to five
+name-derived keys in selection order, outside shared presets. An empty selection stays empty.
+When a pinned device is missing, the user can remove its placeholder. Recomputing the preferred
+width on dismissal protects neighbouring buttons and the current pointer target while the picker is open.
+No receiver commands, network calls, external processes or history files are needed by this integration.
 
 ## Local data and testing
 

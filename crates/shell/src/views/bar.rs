@@ -88,6 +88,7 @@ pub(crate) fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, width: Width)
         Island::Pill if matches!(st.pill(), Pill::Idle | Pill::Media) => row.pill,
         Island::Pill => return (raw, raw),
         Island::Downloads | Island::Bin | Island::ShowDesktop => 34.0,
+        Island::Batteries => super::batteries::width(st, true),
         _ => row.button,
     };
     let small = raw.min(compact);
@@ -124,21 +125,34 @@ pub fn draw(ui: &mut Ui, i: Island) {
     let a = ui.p.area();
     let sh = ui.p.shared();
     let (preferred, minimum) = widths(st, sh, ctx, i, &plan);
+    let tight = a.w + 1.5 < preferred;
+    // A held group keeps its original width while the user adds devices or
+    // a wireless reading arrives. Reserve the other buttons before drawing
+    // the battery preview, even if it is the first member of the group.
+    let battery_room = group.contains(&Island::Batteries).then(|| {
+        let (normal, small) = member(st, sh, ctx, Island::Batteries, plan.width(Island::Batteries));
+        a.w - if tight { minimum - small } else { preferred - normal }
+    });
     // An oversized panel can leave room for only the Show Desktop member.
-    if i == Island::ShowDesktop && a.w + 1.5 < minimum {
+    if i == Island::ShowDesktop && a.w + 1.5 < minimum && battery_room.is_none_or(|room| room < 32.0) {
         return draw_item(ui, i);
     }
-    let tight = a.w + 1.5 < preferred;
     let mut left = 0.0;
     for (index, &widget) in group.iter().enumerate() {
         let (w, small) = member(st, sh, ctx, widget, plan.width(widget));
         let w = if index + 1 == group.len() {
             a.w - left
+        } else if widget == Island::Batteries {
+            battery_room.unwrap_or(small)
         } else if tight {
             small
         } else {
             w
-        };
+        }
+        .clamp(0.0, (a.w - left).max(0.0));
+        if w == 0.0 {
+            continue;
+        }
         if index > 0 {
             ui.p.fill(rect(left - 0.5, 11.0, 1.0, a.h - 22.0), 0.5, ui.c.line);
         }
@@ -317,7 +331,7 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
-        Island::Batteries => st.batteries.lowest().map_or_else(String::new, |(d, p)| format!("{} · {p}%", d.name)),
+        Island::Batteries => super::batteries::detail(st),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -497,7 +511,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Tray => return tray(f, st, ctx),
         Island::Downloads => return f.add(f.h, super::downloads::circle),
         Island::Bin => return f.add(f.h, super::bin::circle),
-        Island::Batteries => return f.add(82.0, super::batteries::badge),
+        Island::Batteries => return f.add(super::batteries::width(st, false), super::batteries::badge),
         Island::ShowDesktop => return f.add(f.h, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         // The merged rings occupy one square, before the padding for text widgets.
         Island::Ai if st.cfg.ai.detail == Detail::Rings && on_bar(st).next().is_some() => {

@@ -584,6 +584,17 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.win_key,
                 |c| c.general.win_key ^= true,
             );
+            if cfg.general.win_key {
+                use crate::admin_key::Status;
+                let title = tr("Administrator games and apps");
+                let (sub, label, enable) = match st.admin_key {
+                    Status::Off => (tr("Approve a Windows key helper for this session. Desktop Bar keeps normal permissions."), tr("Enable"), true),
+                    Status::Waiting => (tr("Waiting for Windows approval…"), tr("Cancel"), false),
+                    Status::Active => (tr("Windows key helper active until Desktop Bar exits."), tr("Turn off"), false),
+                    Status::Failed => (tr("Helper unavailable. Approve with the same Windows account."), tr("Try again"), true),
+                };
+                l.button(title, sub, label, Act::AdminKey(enable));
+            }
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             if cfg.feeds.clipboard {
@@ -615,7 +626,7 @@ fn rows(l: &mut List, p: Page) {
                     l.ui.center(k, r, 12.5, 600, l.ui.c.dim);
                 }
             }
-            l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+            l.note(tr("Windows may handle other shortcuts in administrator apps."));
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));
