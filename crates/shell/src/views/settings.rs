@@ -392,9 +392,14 @@ fn rows(l: &mut List, p: Page) {
             l.select(tr("Language"), "", label, widest, Menu::Language);
             l.field(tr("What to call you"), "", Field::Name, "");
             l.pick(
-                tr("Size"),
+                tr("Bar size"),
                 "",
                 picks!(cfg.general.size, general.size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            );
+            l.pick(
+                tr("Menus and Alt+Tab size"),
+                "",
+                picks!(cfg.general.panel_size, general.panel_size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
             );
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);

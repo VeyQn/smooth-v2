@@ -192,7 +192,7 @@ impl App {
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
                 if (x - px).hypot(y - py) > TAKE_DRAG {
-                    let (id, slot, place, scale) = (*id, *slot, *place, self.screens[n].scale);
+                    let (id, slot, place, scale) = (*id, *slot, *place, self.screens[n].panel_scale());
                     self.grab = Grab::None;
                     self.squeeze(n, slot, false);
                     self.feel(n, slot, place, None);
@@ -220,7 +220,7 @@ impl App {
                         self.point(n, None);
                         win::capture(None);
                         if self.panel() == Some(&What::Widget(Island::Downloads)) {
-                            self.take_download(path, self.screens[n].scale);
+                            self.take_download(path, self.screens[n].panel_scale());
                         }
                     }
                     (Slot::Bar(Island::Apps), PressTarget::App(key)) if far > APP_DRAG => {
@@ -502,7 +502,7 @@ impl App {
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
-            s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
+            s.page.press(cx, place, at.map(|(x, y)| s.inside(x, y)))?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                 Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                 None => Ok(()),
@@ -818,11 +818,11 @@ impl App {
         if self.composing() {
             self.cancel_ime();
         }
-        let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
+        let Some((along, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (s.inside(x, 0.0).0 - r.x, q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
         let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
-        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        t.place(sh.char_at(&shown, size, 400, along), select);
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
@@ -1154,7 +1154,7 @@ impl App {
         if self.st.field.is_some() {
             if let Some((n, slot)) = self.front() {
                 let s = &self.screens[n];
-                if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
+                if let Some(r) = s.surface(slot).and_then(|f| Some(f.outer(f.page.caret()?))) {
                     let r = crate::surface::px(r, s.scale);
                     win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                 }

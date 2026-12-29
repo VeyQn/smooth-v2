@@ -56,7 +56,9 @@ Quitting the bar or turning off **Windows key** stops the helper. Only the helpe
 
 ### Layout and apps
 
-Choose **Settings → General → Size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
+**Bar size** changes only the bar. **Menus and Alt+Tab size** changes everything that opens beside it.
+
+Choose **Settings → General → Bar size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
 
 New profiles use a top bar, floating panels, Normal size, dark live glass and relaxed spring motion. Existing settings carry over. To match another PC, open **Settings → Bar → Bar preset**.
 

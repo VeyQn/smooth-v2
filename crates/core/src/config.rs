@@ -170,7 +170,10 @@ pub struct General {
     /// `auto`, or the code of one of the languages in `i18n`.
     pub language: String,
     pub name: String,
+    /// How large the bar is. Everything that opens from it has a size of its own.
     pub size: Size,
+    /// Alt+Tab, menus, panels and Settings.
+    pub panel_size: Size,
     pub replace_taskbar: bool,
     pub win_key: bool,
     pub alt_tab: bool,
@@ -369,6 +372,7 @@ impl Default for General {
             language: crate::i18n::AUTO.into(),
             name: String::new(),
             size: Size::Normal,
+            panel_size: Size::Normal,
             replace_taskbar: true,
             win_key: true,
             alt_tab: true,
@@ -686,10 +690,12 @@ order = ["github", "apps"]
         assert_eq!(Config::default().general.size, Size::Normal);
         let mut c = Config::parse("[general]\nsize = 'veyqn'\n[bar]\nicon_size = 28.0");
         assert_eq!(c.general.size, Size::Veyqn);
+        assert_eq!(c.general.panel_size, Size::Normal, "a small bar must not shrink Alt+Tab");
         assert!(c.general.size.factor() < Size::Small.factor());
         assert_eq!(c.bar.icon_size, 28.0);
         for &size in Size::ALL {
             c.general.size = size;
+            c.general.panel_size = size;
             let saved = toml::to_string_pretty(&c).unwrap();
             assert_eq!(Config::parse(&saved), c);
         }

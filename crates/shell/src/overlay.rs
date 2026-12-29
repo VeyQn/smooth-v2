@@ -247,7 +247,10 @@ pub enum Slot {
 
 pub struct Overlay {
     pub m: Monitor,
+    /// Pixels in a unit of the bar. All places on the overlay are in these units.
     pub scale: f32,
+    /// How much larger than the bar everything is that floats beside it.
+    zoom: f32,
     band: layout::Band,
     pub ctx: Ctx,
     open_row: Option<OpenRow>,
@@ -263,6 +266,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
+    panel_style: GlassStyle,
     wall: Option<Layer>,
     edge_wall: Layer,
     edge_visible: bool,
@@ -332,6 +336,7 @@ impl Overlay {
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.cfg.general.size.factor();
+        let zoom = st.cfg.general.panel_size.factor() / st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(desktop_bar_platform::util::hwnd(show), false)? };
@@ -351,6 +356,7 @@ impl Overlay {
             open_row: None,
             m: m.clone(),
             scale,
+            zoom,
             band: layout::band(st),
             show,
             input,
@@ -362,6 +368,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(Backdrop::Solid, scale),
+            panel_style: GlassStyle::new(Backdrop::Solid, scale * zoom),
             wall: None,
             edge_wall,
             edge_visible: false,
@@ -404,11 +411,15 @@ impl Overlay {
         };
         Ok(o)
     }
-    /// Pixels of the window as units of the interface.
+    /// Pixels in a unit of what floats beside the bar.
+    pub fn panel_scale(&self) -> f32 {
+        self.scale * self.zoom
+    }
+    /// Pixels of the window as units of the bar.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
         (x as f32 / self.scale, y as f32 / self.scale)
     }
-    /// Pixels of the desktop as units of the interface on this screen.
+    /// Pixels of the desktop as units of the bar on this screen.
     pub fn desktop_point(&self, sx: i32, sy: i32) -> (f32, f32) {
         self.point(sx - self.m.x, sy - self.m.y)
     }
@@ -440,13 +451,14 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
+        self.panel_style = GlassStyle::new(backdrop.clone(), self.panel_scale());
         self.style = GlassStyle::new(backdrop, self.scale);
         if self.edge_visible {
             self.paint_edge(st)?;
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, zoom: 1.0, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            s.redo(&cx, &self.style)?;
+            s.redo(&cx.zoomed(s.zoom), if s.zoom == 1.0 { &self.style } else { &self.panel_style })?;
         }
         self.remove_target();
         Ok(())
@@ -673,7 +685,7 @@ impl Overlay {
         }
         let bottom = st.cfg.bar.edge == Edge::Bottom;
         let edge = if bottom { (0.5, 1.0) } else { (0.5, 0.0) };
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, zoom: 1.0, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
@@ -755,7 +767,7 @@ impl Overlay {
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, zoom: 1.0, lens: &self.lens };
 
         if let Some(p) = panel.as_mut().filter(|_| !resuming && expanded.is_none()) {
             // Use the new coordinates, after the expanded panel has returned
@@ -792,6 +804,8 @@ impl Overlay {
                 menu.follow_app(row.rect, row.page.out.spots.iter().map(|s| (&s.act, s.r)));
             }
         }
+        // Beside the bar everything has its own size, but is placed in units of the bar.
+        let beside = cx.zoomed(self.zoom);
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| expanded.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let pill = places.iter().find(|i| i.0 == Island::Pill).map_or(self.band.pill, |i| i.1.h);
@@ -799,7 +813,8 @@ impl Overlay {
             if let Some(r) = inline {
                 return r;
             }
-            let s = views::size(st, &sh, cx.ctx, &p.what);
+            let s = views::size(st, &sh, beside.ctx, &p.what);
+            let s = (s.0 * beside.zoom, s.1 * beside.zoom);
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
@@ -852,6 +867,8 @@ impl Overlay {
             (&mut self.tip, tip, edge, None),
         ];
         for (slot, want, anchor, inline) in slots {
+            // Start as a part of the app strip has the size of the strip.
+            let (cx, style) = if inline.is_some() { (&cx, &self.style) } else { (&beside, &self.panel_style) };
             if let (Some(old), Some(next)) = (slot.as_ref(), want.as_ref()) {
                 if !shares_glass(&old.what, &next.what) {
                     self.panels.Children()?.Remove(&old.glass.root)?;
@@ -869,11 +886,11 @@ impl Overlay {
                     }
                     // DWM switcher thumbnails cannot follow a spring.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    s.update(&cx, &p.what, r, dirty, if p.what == What::Switcher { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    s.update(cx, &p.what, r, dirty, if p.what == What::Switcher { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p, inline);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let s = Surface::new(cx, style, size, &p.what, r, anchor)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
@@ -887,7 +904,7 @@ impl Overlay {
                     } else if inline.is_some() || p.what == What::Start && origin.is_some() {
                         s.glass.grow_from(button_shape(origin.unwrap_or(p.from)), motion)?;
                     } else if panel_owner(&p.what).is_some() {
-                        s.glass.unfold(self.scale, motion)?;
+                        s.glass.unfold(cx.scale, motion)?;
                     } else {
                         s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
                     }
@@ -919,6 +936,7 @@ impl Overlay {
     fn card(&self, c: &Cargo) -> Option<Rect> {
         let (x, y) = self.point(c.at.0 - self.m.x, c.at.1 - self.m.y);
         let (w, h) = views::widgets::PREVIEW;
+        let (w, h) = (w * self.zoom, h * self.zoom);
         let r = rect(x - c.grip.0, y - c.grip.1, w, h);
         (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
     }
@@ -931,14 +949,14 @@ impl Overlay {
         if cargo.is_none() && self.cargo.is_none() && self.target.is_none() {
             return Ok(());
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, zoom: 1.0, lens: &self.lens }.zoomed(self.zoom);
         let size = (self.m.w as f32, self.m.h as f32);
         let card = cargo.and_then(|c| Some((What::Carried(c.win), self.card(c)?)));
         match (self.cargo.as_mut(), &card) {
             (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
             (None, Some((what, r))) => {
                 // At once: it takes the place of what the pointer was on.
-                let s = Surface::new(&cx, &self.style, size, what, *r, (0.0, 0.0))?;
+                let s = Surface::new(&cx, &self.panel_style, size, what, *r, (0.0, 0.0))?;
                 self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                 s.glass.show()?;
                 self.cargo = Some(s);
@@ -956,7 +974,7 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            self.thumbs.show(&list, 9.0 * self.panel_scale());
             self.sync_thumbs(st)?;
         }
 
@@ -1073,7 +1091,7 @@ impl Overlay {
     fn present_pictures(&mut self, st: &State, list: Vec<(isize, Rect)>, retry: bool) -> Result<()> {
         self.thumbs_at = None;
         self.thumbs_for.clear();
-        let radius = 9.0 * self.scale;
+        let radius = 9.0 * self.panel_scale();
         if retry {
             self.thumbs.retry_missing(radius);
         } else {
@@ -1088,7 +1106,7 @@ impl Overlay {
     }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
         let k = self.scale;
-        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(s.outer(*r), k)))).collect()
     }
 
     /// Visible physical rectangles only. Do not route files to a hidden
@@ -1197,7 +1215,7 @@ impl Overlay {
         if !self.input_hidden || self.side != Side::Gone || !self.kept_off {
             return Ok(());
         }
-        let bubble = crate::game_note::Bubble::new(&self.gfx, st, self.ctx, self.scale, window, n, motion)?;
+        let bubble = crate::game_note::Bubble::new(&self.gfx, st, self.ctx.zoomed(self.zoom), self.panel_scale(), window, n, motion)?;
         self.panels.Children()?.InsertAtTop(&bubble.layer.visual)?;
         if let Some(old) = self.bubble.replace(bubble) {
             let _ = self.panels.Children().and_then(|v| v.Remove(&old.layer.visual));
@@ -1306,7 +1324,7 @@ impl Overlay {
         }
         for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
-            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (s.radius() * k) as i32));
         }
         if v != self.region {
             let mut bounds = desktop_bar_core::layout::input_bounds(&v, self.m.w, self.m.h);
@@ -1316,7 +1334,10 @@ impl Overlay {
                 self.side == Side::Here && !self.kept_off && self.menu.is_none() && self.open_row.as_ref().is_some_and(|row| row.edge == Edge::Bottom && panel_owner(&row.panel.what).is_some());
             if bottom_menu && bounds.1 > 0 && bounds.1 + bounds.3 == self.m.h {
                 let top = self.panel_top.unwrap_or_else(|| {
-                    let grid = layout::row_popover(st, self.ctx, Rect::default(), views::start::grid_size(self.ctx), self.band.pill);
+                    let grid = {
+                        let (w, h) = views::start::grid_size(self.ctx.zoomed(self.zoom));
+                        layout::row_popover(st, self.ctx, Rect::default(), (w * self.zoom, h * self.zoom), self.band.pill)
+                    };
                     // Don't turn a small panel on a short display into a
                     // nearly fullscreen input window.
                     (px(grid, k).y as i32).max(self.strip_height())
@@ -1377,14 +1398,14 @@ impl Overlay {
     }
     /// Do something to a surface that may paint.
     pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, zoom: 1.0, lens: &self.lens };
         let surface = match s {
             Slot::Menu => self.menu.as_mut(),
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
         }?;
-        Some(f(&cx, surface))
+        Some(f(&cx.zoomed(surface.zoom), surface))
     }
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
@@ -1407,7 +1428,7 @@ impl Overlay {
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
         let f = self.surface(s)?;
-        Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
+        Some((f.page.spot(p)?, f.outer(f.page.place(p)?)))
     }
     pub fn button(&self, source: Option<Island>, what: &What, dock: &crate::dock::Page) -> Option<Rect> {
         self.bar.iter().find_map(|(i, s)| {
@@ -1448,7 +1469,7 @@ impl Overlay {
             }
         }
         let from = self.open_row.as_ref().filter(|held| held.row.expanded.is_none() && (held.panel.what == *what || held.panel.continues(self.m.id, what))).map(|held| held.panel.from);
-        Some(crate::panel_leave::zone(surface.rect, views::radius(what, surface.rect.h), from.filter(|r| r.w > 0. && r.h > 0.), x, y))
+        Some(crate::panel_leave::zone(surface.rect, surface.radius(), from.filter(|r| r.w > 0. && r.h > 0.), x, y))
     }
 
     /// The pointer is over the apps, at `x` in units of the interface, or no longer there.
@@ -1567,12 +1588,12 @@ impl Overlay {
     /// Would something of this size show here, with the pointer there on the desktop?
     pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {
         // As it leans, it takes a little more.
-        let (x, y, r) = (at.0 - self.m.x, at.1 - self.m.y, (w.max(h) * self.scale) as i32 + 40);
+        let (x, y, r) = (at.0 - self.m.x, at.1 - self.m.y, (w.max(h) * self.panel_scale()) as i32 + 40);
         x > -r && x < self.m.w + r && y > -r && y < self.m.h + r
     }
     /// Something of the stash hangs on the pointer. Screens next to each other show their part of it.
     pub fn hold(&mut self, motion: Motion, b: &Bitmap, size: (f32, f32), at: (i32, i32), lean: f32) -> Result<()> {
-        let k = self.scale;
+        let k = self.panel_scale();
         if self.held.is_none() {
             if !self.touches(size, at) {
                 return Ok(());
@@ -1618,7 +1639,7 @@ impl Overlay {
         let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
         let to = px(views::bar::shot_place(st)?.offset(pill.x, pill.y), k);
         // As large as the pointer can hold, and all of it on the screen.
-        let w = (f.width * k).min(self.m.w as f32 / 3.0);
+        let w = (f.width * self.panel_scale()).min(self.m.w as f32 / 3.0);
         let h = w * to.h / to.w;
         let on = |at: i32, size: f32, all: i32| (at as f32 - size / 2.0).clamp(12.0 * k, (all as f32 - size - 12.0 * k).max(12.0 * k));
         let from = rect(on(at.0 - self.m.x, w, self.m.w), on(at.1 - self.m.y, h, self.m.h), w, h);
@@ -1799,6 +1820,7 @@ mod tests {
         popup_switch_animation(&gfx, &mut st)?;
         live_panel_geometry(&gfx, &mut st)?;
         st.cfg.general.size = Size::Small;
+        st.cfg.general.panel_size = Size::Small;
         st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
         st.cfg.feeds.clipboard = true;
         st.tasks = (0..29).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
@@ -2216,9 +2238,77 @@ mod tests {
         Ok(())
     }
 
+    // The size of the bar must reach neither the pixels of Alt+Tab nor those of a menu, and what
+    // is painted, what takes clicks and where live pictures go must still agree.
+    fn panels_keep_their_size(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
+        use desktop_bar_core::config::Size;
+        let was = (st.cfg.general.size, st.cfg.general.panel_size, st.cfg.bar.floating_panels, st.cfg.bar.edge, st.wins.clone(), st.switch.clone());
+        st.cfg.bar.floating_panels = true;
+        st.wins = (1..=5).map(|hwnd| desktop_bar_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1 }).collect();
+        st.switch = (1..=5).collect();
+        let m = Monitor { id: 1, name: "Main".into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1., primary: true };
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            for panels in [Size::Normal, Size::Larger] {
+                st.cfg.general.panel_size = panels;
+                for what in [What::Switcher, What::Quick(Quick::Main), What::Menu(Menu::Bar), What::Settings(Page::General)] {
+                    let mut sizes = vec![];
+                    let mut bars = vec![];
+                    for &bar in Size::ALL {
+                        st.cfg.general.size = bar;
+                        let mut ui = Overlay::new(gfx, st, &m)?;
+                        let mut shown = Shown::default();
+                        ui.refresh(st, Motion::default(), &shown, views::topic::ALL)?;
+                        let from = ui.island(Island::Pill).unwrap();
+                        let panel = Some(Panel { what: what.clone(), monitor: 1, from, source: None });
+                        if matches!(what, What::Menu(_)) {
+                            shown.menu = panel;
+                        } else {
+                            shown.panel = panel;
+                        }
+                        ui.refresh(st, Motion::default(), &shown, views::topic::VIEW)?;
+                        let slot = match what {
+                            What::Menu(_) => Slot::Menu,
+                            What::Quick(_) => Slot::Pop,
+                            _ => Slot::Sheet,
+                        };
+                        let s = ui.surface(slot).unwrap();
+                        let r = px(s.rect, ui.scale);
+                        assert!(r.x >= 0. && r.y >= 0. && r.right() <= 1920. && r.bottom() <= 1080., "{what:?} {bar:?} {r:?}");
+                        if slot != Slot::Sheet {
+                            for (_, b) in &ui.bar {
+                                assert!(if edge == Edge::Bottom { s.rect.bottom() <= b.rect.y } else { s.rect.y >= b.rect.bottom() }, "{what:?} covers the {bar:?} bar");
+                            }
+                        }
+                        // A click in the middle of a button finds that button.
+                        for p in s.page.order().into_iter().filter(|p| matches!(p, crate::surface::Place::Chrome(_))) {
+                            let (_, r) = ui.spot(slot, p).unwrap();
+                            let hit = ui.hit(st, r.cx(), r.cy()).unwrap();
+                            assert_eq!(hit.0, slot);
+                            assert!(hit.1.is_some(), "{what:?} {bar:?} {p:?}");
+                            let (x, y) = ((r.cx() * ui.scale) as i32, (r.cy() * ui.scale) as i32);
+                            assert!(ui.region.iter().any(|&(l, t, r, b, _)| l <= x && x < r && t <= y && y < b));
+                        }
+                        let pictures = ui.wanted_pictures();
+                        assert_eq!(pictures.len(), if what == What::Switcher { 5 } else { 0 });
+                        assert!(pictures.iter().all(|(_, p)| p.x >= r.x && p.right() <= r.right() && p.y >= r.y && p.bottom() <= r.bottom()));
+                        sizes.push((r.w, r.h));
+                        bars.push(ui.strip_height());
+                    }
+                    let first = sizes[0];
+                    assert!(sizes.iter().all(|s| (s.0 - first.0).abs() <= 1. && (s.1 - first.1).abs() <= 1.), "{what:?} {panels:?} changed with the bar: {sizes:?}");
+                    assert!(bars.iter().any(|b| *b != bars[0]));
+                }
+            }
+        }
+        (st.cfg.general.size, st.cfg.general.panel_size, st.cfg.bar.floating_panels, st.cfg.bar.edge, st.wins, st.switch) = was;
+        Ok(())
+    }
+
     // The previous monitor can still have a fading panel when a second
     // shortcut arrives. Check the composition trees and hit regions together.
     fn mixed_display_handoff(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
+        panels_keep_their_size(gfx, st)?;
         use desktop_bar_core::arrange::Zone;
         st.win11 = true;
         st.cfg.bar.all_screens = true;

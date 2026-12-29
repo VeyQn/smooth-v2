@@ -1,5 +1,13 @@
 # Changes
 
+## 0.12.1
+
+Modified on 2026-12-29 from version 0.12.0.
+
+- **Settings → General → Bar size** now changes only the bar. Alt+Tab, menus, panels and Settings no longer shrink with it.
+- **Menus and Alt+Tab size** is a new setting for everything else. It starts at Normal, also if you already use a smaller bar.
+- Panels that grow out of the bar on Windows 11, with **Floating panels** off, keep the size of the bar.
+
 ## 0.12.0
 
 Modified on 2026-12-29 from version 0.11.8 of [k1ri2o/smooth-v2](https://github.com/k1ri2o/smooth-v2).

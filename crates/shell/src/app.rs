@@ -1593,7 +1593,7 @@ impl App {
         if self.st.uses(Island::Bin) {
             self.after(Tick::Bin, 1000);
         }
-        let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
+        let px = if self.screens.iter().any(|s| s.scale.max(s.panel_scale()) > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
@@ -3234,7 +3234,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        let rebuild = was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens;
+        let rebuild = was.general.size != now.general.size || was.general.panel_size != now.general.panel_size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens;
         let placement = was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide || was.general.replace_taskbar != now.general.replace_taskbar;
         if placement && !rebuild {
             self.hold_displays();

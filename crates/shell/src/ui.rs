@@ -203,6 +203,12 @@ pub struct Ctx {
     pub w: f32,
     pub h: f32,
 }
+impl Ctx {
+    /// The same screen in units that are `zoom` times as large.
+    pub fn zoomed(self, zoom: f32) -> Ctx {
+        Ctx { w: self.w / zoom, h: self.h / zoom, ..self }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {

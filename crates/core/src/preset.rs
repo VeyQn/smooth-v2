@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 pub struct BarStyle {
     format: u8,
     size: Size,
+    /// Left out when normal, so that versions without it can read the file.
+    #[serde(default, skip_serializing_if = "is_normal")]
+    panel_size: Size,
     edge: Edge,
     floating_panels: bool,
     #[serde(default)]
@@ -25,6 +28,10 @@ pub struct BarStyle {
     speed: MotionSpeed,
     marquee: bool,
     album_colour: bool,
+}
+
+fn is_normal(s: &Size) -> bool {
+    *s == Size::Normal
 }
 
 impl BarStyle {
@@ -45,6 +52,7 @@ impl BarStyle {
         Self {
             format: 1,
             size: c.general.size,
+            panel_size: c.general.panel_size,
             edge: b.edge,
             floating_panels: b.floating_panels,
             auto_close_panels: b.auto_close_panels,
@@ -72,6 +80,7 @@ impl BarStyle {
 
     pub fn apply(self, c: &mut Config) {
         c.general.size = self.size;
+        c.general.panel_size = self.panel_size;
         let b = &mut c.bar;
         b.edge = self.edge;
         b.floating_panels = self.floating_panels;
@@ -110,6 +119,7 @@ mod tests {
         source.bar.edge = Edge::Bottom;
         source.bar.auto_close_panels = true;
         source.general.size = Size::Veyqn;
+        source.general.panel_size = Size::Large;
         source.look.glass = Glass::Solid;
         source.look.accent = "#ff12ab".into();
         let p = BarStyle::capture(&source);

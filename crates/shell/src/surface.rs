@@ -25,7 +25,19 @@ pub struct Cx<'a> {
     pub motion: Motion,
     pub ctx: Ctx,
     pub scale: f32,
+    /// How much larger this surface is than the bar. Its place is told in units of the bar.
+    pub zoom: f32,
     pub lens: &'a Lens,
+}
+impl<'a> Cx<'a> {
+    /// The same for a surface with a size of its own.
+    pub fn zoomed(&self, zoom: f32) -> Cx<'a> {
+        Cx { gfx: self.gfx, st: self.st, motion: self.motion, ctx: self.ctx.zoomed(zoom), scale: self.scale * zoom, zoom, lens: self.lens }
+    }
+    /// A place in units of the bar as units of the page.
+    fn inner(&self, r: Rect) -> Rect {
+        r.scale(1.0 / self.zoom)
+    }
 }
 
 const TILE: f32 = 480.0;
@@ -786,8 +798,10 @@ pub struct Surface {
     /// Present only while Start extends this app strip, including its retreat.
     joined: Option<Box<DockFrame>>,
     old: Vec<(Page, Instant)>,
-    /// Where it is or is heading, in units of the interface.
+    /// Where it is or is heading, in units of the bar.
     pub rect: Rect,
+    /// Units of the page in units of the bar.
+    pub zoom: f32,
 }
 
 impl Surface {
@@ -799,14 +813,27 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx)?, glass, old: vec![], joined: None, rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx)?, glass, old: vec![], joined: None, rect: r, zoom: cx.zoom };
         s.glass.move_to(s.shape(cx, r), None)?;
-        s.page.paint(cx, &s.glass, what, r, false)?;
+        s.page.paint(cx, &s.glass, what, cx.inner(r), false)?;
         s.page.attach(&s.glass)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
+        let r = cx.inner(r);
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
+    }
+    /// A place on the page as a place on the overlay, in units of the bar.
+    pub fn outer(&self, r: Rect) -> Rect {
+        r.scale(self.zoom).offset(self.rect.x, self.rect.y)
+    }
+    /// A point of the overlay as a point of the page, even beside it.
+    pub fn inside(&self, x: f32, y: f32) -> (f32, f32) {
+        ((x - self.rect.x) / self.zoom, (y - self.rect.y) / self.zoom)
+    }
+    /// How round its corners are, in units of the bar.
+    pub fn radius(&self) -> f32 {
+        views::radius(&self.what, self.rect.h / self.zoom) * self.zoom
     }
     /// Never resize the icon page. The shared frame is attached under it
     /// so it follows the bar through fullscreen, auto-hide and display changes.
@@ -870,7 +897,7 @@ impl Surface {
         let missing: Vec<_> = self.page.out.thumbs.iter().filter_map(|&(h, _)| thumbs.missing(h).then_some(h)).collect();
         if self.page.missing_thumbs != missing {
             self.page.missing_thumbs = missing;
-            self.page.paint_chrome(st, ctx, k, &self.what, self.rect)?;
+            self.page.paint_chrome(st, ctx.zoomed(self.zoom), k * self.zoom, &self.what, self.rect.scale(1.0 / self.zoom))?;
         }
         Ok(())
     }
@@ -883,28 +910,29 @@ impl Surface {
             change = views::Change::Page;
         }
         self.what = what.clone();
-        let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
+        let at = cx.inner(r);
+        let sized = std::mem::replace(&mut self.zoom, cx.zoom) != cx.zoom || (px(at, cx.scale).w, px(at, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // Keep the current header while replacing its list.
             self.key = key;
             self.swapped = true;
-            self.page.paint(cx, &self.glass, what, r, true)?;
+            self.page.paint(cx, &self.glass, what, at, true)?;
         } else if change == views::Change::Page {
             self.key = key;
             let island_update = !other && matches!(what, What::Island(_));
             let ring = self.page.ring.as_ref().filter(|_| island_update).and_then(|f| f.at());
             let mut next = Page::new(cx)?;
             // Selection can carry over within the same island, never between panels.
-            if let Some(at) = ring {
-                let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
-                f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
+            if let Some(ring) = ring {
+                let f = Frame::new(cx.gfx, (px(at, cx.scale).w, px(at, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
+                f.go(ring, 12.0 * cx.scale, None, Duration::ZERO)?;
                 next.root.Children()?.InsertAtTop(&f.visual)?;
-                next.size = px(r, cx.scale);
+                next.size = px(at, cx.scale);
                 self.glass.pin(&next.root, next.size.w, next.size.h)?;
                 self.glass.pin(&next.above, next.size.w, next.size.h)?;
                 next.ring = Some(f);
             }
-            next.paint(cx, &self.glass, what, r, false)?;
+            next.paint(cx, &self.glass, what, at, false)?;
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
@@ -930,7 +958,7 @@ impl Surface {
             || dirty & views::topics(what) != 0
             || matches!(what, What::Island(i) if cx.st.cfg.bar.group_changed(cx.st.display_key(cx.ctx.monitor), *i, |j| dirty & views::topics(&What::Island(j)) != 0))
         {
-            self.page.paint(cx, &self.glass, what, r, false)?;
+            self.page.paint(cx, &self.glass, what, at, false)?;
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
@@ -948,7 +976,7 @@ impl Surface {
         }
         self.clear_old();
         let mut next = Page::new(cx)?;
-        next.paint(cx, &self.glass, &self.what, self.rect, false)?;
+        next.paint(cx, &self.glass, &self.what, cx.inner(self.rect), false)?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll)?;
         }
@@ -958,7 +986,7 @@ impl Surface {
     }
     /// A point of the overlay as a point of the page, if it is on this glass.
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
-        self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
+        self.rect.contains(x, y).then(|| self.inside(x, y))
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         let mut due = self.joined.as_ref().and_then(|f| f.remove_at);
@@ -1000,7 +1028,7 @@ mod tests {
         let ctx = Ctx { monitor: 1, w: 1920., h: 1080., apps: 30 };
         for reduced in [false, true] {
             let motion = Motion { reduced, ..Default::default() };
-            let cx = Cx { gfx: &gfx, st: &st, motion, ctx, scale: 1., lens: &lens };
+            let cx = Cx { gfx: &gfx, st: &st, motion, ctx, scale: 1., zoom: 1., lens: &lens };
             let style = GlassStyle::new(Backdrop::Solid, 1.);
             let bounds = |what: &What| {
                 let (w, h) = views::size(&st, &gfx.shared, ctx, what);
