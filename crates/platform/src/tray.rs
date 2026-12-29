@@ -2,7 +2,7 @@
 //! this one stands in front of Explorer's, keeps a copy, and passes every message on.
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
-use crate::Post;
+use crate::{thumbbar, Post};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
@@ -66,7 +66,13 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
-    Balloon { hwnd: isize, title: String, body: String },
+    Balloon {
+        hwnd: isize,
+        title: String,
+        body: String,
+    },
+    /// The buttons a program has under the preview of a window.
+    Buttons(isize, Vec<thumbbar::Button>),
 }
 
 static BALLOONS: AtomicBool = AtomicBool::new(false);
@@ -400,15 +406,11 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
 }
 
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
-/// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again.
-unsafe fn lend_tasks(h: HWND) -> isize {
-    const NAME: PCWSTR = w!("TaskbandHWND");
+/// work at all, which some programs do not survive. Ours passes on to Explorer's, which is a new one whenever it starts again.
+unsafe fn lend_tasks() -> isize {
     unsafe {
         let bar = explorer();
-        let real = bar.map(|e| GetPropW(e, NAME)).unwrap_or_default();
-        if real != GetPropW(h, NAME) {
-            let _ = if real.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(real)) };
-        }
+        thumbbar::lead(bar.map_or(0, |e| GetPropW(e, thumbbar::NAME).0 as isize));
         bar.map_or(0, id)
     }
 }
@@ -455,7 +457,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ok
             }
             WM_TIMER => {
-                let bar = lend_tasks(h);
+                let bar = lend_tasks();
+                thumbbar::tidy();
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
                 if first.is_some_and(|f| f != h) {
@@ -483,7 +486,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
-                let _ = RemovePropW(h, w!("TaskbandHWND"));
+                let _ = RemovePropW(h, thumbbar::NAME);
+                thumbbar::finish();
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -503,13 +507,15 @@ pub fn start(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default() }));
+        HOST.set(Some(Host { icons: vec![], post: post.clone(), restart: Restart::default() }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
-        let bar = lend_tasks(h);
+        let buttons = post.clone();
+        thumbbar::window(h, std::sync::Arc::new(move |(window, b)| buttons(Event::Buttons(window, b))));
+        let bar = lend_tasks();
         HOST.with_borrow_mut(|host| {
             if let Some(host) = host {
                 host.restart.bar = bar;
@@ -519,6 +525,7 @@ pub fn start(post: Post<Event>) {
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
         let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        thumbbar::ask();
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);

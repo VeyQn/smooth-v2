@@ -20,6 +20,9 @@ pub fn id(h: HWND) -> isize {
     h.0 as isize
 }
 /// Text of a fixed-size, zero-terminated buffer.
+pub fn exists(h: isize) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd(h))).as_bool() }
+}
 pub fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())])
 }

@@ -91,8 +91,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Batteries) | What::Widget(I::Batteries) => BATTERIES | VIEW,
         What::Island(I::Apps) => APPS | ICONS,
         What::Widget(I::Apps) => APPS | ICONS | EDIT | VIEW,
-        What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Island(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS,
+        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
@@ -220,7 +220,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
     // Fixed-height pages need a scroll surface when the available space
     // is smaller than the entire page. Use the same draw code and actions.
     use desktop_bar_core::config::Island::*;
-    if matches!(w, What::Widget(Memory | Cpu | Network | Disk | ScreenTime | Github) | What::Weather | What::Menu(_) | What::Welcome(_) | What::Code | What::Shot) {
+    if matches!(w, What::Widget(Memory | Cpu | Gpu | Network | Disk | ScreenTime | Github) | What::Weather | What::Menu(_) | What::Welcome(_) | What::Code | What::Shot) {
         let natural = size(ui.st, ui.p.shared(), ui.ctx, w).1;
         if ui.p.area().h + 0.01 < natural {
             ui.out.body = Some((ui.p.area(), natural));

@@ -223,6 +223,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Batteries => tr("Device batteries"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => "GPU",
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
@@ -397,9 +398,14 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.general.size, general.size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
             );
             l.pick(
-                tr("Menus and Alt+Tab size"),
+                tr("Menu size"),
                 "",
                 picks!(cfg.general.panel_size, general.panel_size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            );
+            l.pick(
+                tr("Alt+Tab size"),
+                "",
+                picks!(cfg.general.alt_tab_size, general.alt_tab_size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
             );
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
@@ -750,6 +756,17 @@ fn rows(l: &mut List, p: Page) {
             l.section(desktop_bar_core::APP);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+            l.section(tr("Reset"));
+            let title = tr("Reset all settings");
+            let detail = tr("Everything goes back to how it was at first, and clipboard history is cleared. To-dos and pinned clipboard items stay.");
+            if st.reset_confirm {
+                l.choose(title, detail, &[(tr("Cancel").into(), false, Act::ResetAll(Reset::Cancel)), (tr("Confirm reset").into(), true, Act::ResetAll(Reset::Confirm))]);
+            } else {
+                l.button(title, detail, tr("Reset"), Act::ResetAll(Reset::Ask));
+            }
+            if st.reset_undo.is_some() {
+                l.button(tr("Previous settings"), "", tr("Undo"), Act::ResetAll(Reset::Undo));
+            }
             l.section("GitHub");
             l.button(tr("Releases"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2/releases".into()));
             l.button(tr("Source code"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2".into()));

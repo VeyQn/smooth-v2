@@ -11,6 +11,8 @@ pub struct BarStyle {
     /// Left out when normal, so that versions without it can read the file.
     #[serde(default, skip_serializing_if = "is_normal")]
     panel_size: Size,
+    #[serde(default, skip_serializing_if = "is_normal")]
+    alt_tab_size: Size,
     edge: Edge,
     floating_panels: bool,
     #[serde(default)]
@@ -53,6 +55,7 @@ impl BarStyle {
             format: 1,
             size: c.general.size,
             panel_size: c.general.panel_size,
+            alt_tab_size: c.general.alt_tab_size,
             edge: b.edge,
             floating_panels: b.floating_panels,
             auto_close_panels: b.auto_close_panels,
@@ -81,6 +84,7 @@ impl BarStyle {
     pub fn apply(self, c: &mut Config) {
         c.general.size = self.size;
         c.general.panel_size = self.panel_size;
+        c.general.alt_tab_size = self.alt_tab_size;
         let b = &mut c.bar;
         b.edge = self.edge;
         b.floating_panels = self.floating_panels;
@@ -120,6 +124,7 @@ mod tests {
         source.bar.auto_close_panels = true;
         source.general.size = Size::Veyqn;
         source.general.panel_size = Size::Large;
+        source.general.alt_tab_size = Size::Larger;
         source.look.glass = Glass::Solid;
         source.look.accent = "#ff12ab".into();
         let p = BarStyle::capture(&source);

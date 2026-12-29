@@ -509,7 +509,9 @@ mod tests {
         let sh = shared();
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {
             for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0)))] {
-                let (mut ctx, st) = screen(w, h);
+                let (mut ctx, mut st) = screen(w, h);
+                // Its corner is outside the centred row.
+                st.cfg.bar.set_island(Island::ShowDesktop, false);
                 let Row { places: v, expanded, .. } = islands(&st, &sh, &mut ctx, grown);
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
                 let (left, right) = (v[0].1.x, w - v.last().unwrap().1.right());
@@ -712,6 +714,7 @@ mod tests {
     fn the_button_for_the_desktop_goes_to_the_corner() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1536.4, 864.0);
+        st.cfg.bar.set_island(Island::ShowDesktop, false);
         let before = islands(&st, &sh, &mut ctx, None).places;
         st.cfg.bar.order.push(Island::ShowDesktop);
         let mut after = islands(&st, &sh, &mut ctx, None).places;
@@ -751,6 +754,8 @@ mod tests {
         let (mut ctx, mut st) = screen(540.0, 900.0);
         st.displays = vec![(0, "primary".into()), (1, "game".into())];
         st.tasks = (0..80).map(|i| desktop_bar_core::tasks::Task { id: format!("App {i}"), windows: vec![i], pinned: true }).collect();
+        assert!(islands(&st, &sh, &mut ctx, None).places.iter().any(|p| p.0 == ShowDesktop));
+        st.cfg.bar.set_island(ShowDesktop, false);
         assert!(!islands(&st, &sh, &mut ctx, None).places.iter().any(|p| p.0 == ShowDesktop));
         ctx.monitor = 1;
         for zone in [Zone::Left, Zone::Center, Zone::Right] {

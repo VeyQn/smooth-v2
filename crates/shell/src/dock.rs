@@ -62,6 +62,11 @@ impl DockState {
         self.views.borrow_mut().entry(screen).or_default().view(items, slots, active)
     }
 
+    /// Every screen scrolls to an app that was just pinned.
+    pub fn reveal(&mut self, id: &str) {
+        self.views.get_mut().values_mut().for_each(|v| v.reveal(id));
+    }
+
     pub fn wheel(&mut self, screen: isize, count: usize, slots: usize, delta: i32) -> bool {
         self.views.get_mut().entry(screen).or_default().wheel(count, slots, delta)
     }
@@ -253,7 +258,11 @@ impl App {
                                 pins.push(id.clone());
                             }
                         }
-                        self.set(|c| c.bar.pins = Some(pins));
+                        let shown = chosen.clone();
+                        self.set(|c| {
+                            c.bar.hidden_apps.retain(|id| !shown.contains(id));
+                            c.bar.pins = Some(pins);
+                        });
                         self.show_dock(Page::All, at);
                     }
                     _ => {}

@@ -157,6 +157,15 @@ pub enum Claude {
     Code,
 }
 
+/// Steps of putting every setting back.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Reset {
+    Ask,
+    Cancel,
+    Confirm,
+    Undo,
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
@@ -183,6 +192,8 @@ pub enum Act {
     PreviewPage(usize),
     ShowDesktop,
     CloseWindow(isize),
+    /// A button of a window's preview, and whether the preview goes away with it.
+    WindowButton(isize, u32, bool),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -252,6 +263,7 @@ pub enum Act {
     CheckUpdates,
     StandardStyle,
     UndoStyle,
+    ResetAll(Reset),
     ShareStyle(bool),
     InstallUpdate,
     Autostart(bool),
@@ -384,6 +396,8 @@ pub struct State {
 
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
+    /// What programs put under the previews of their windows.
+    pub buttons: std::collections::HashMap<isize, Vec<os::thumbbar::Button>>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub keyboard_language: (String, String),
@@ -398,6 +412,7 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
@@ -458,6 +473,9 @@ pub struct State {
     pub install_query: u64,
     pub display_info: Vec<DisplayInfo>,
     pub style_undo: Option<desktop_bar_core::preset::BarStyle>,
+    /// The settings before a reset, until one of them is changed again.
+    pub reset_undo: Option<Box<desktop_bar_core::config::Config>>,
+    pub reset_confirm: bool,
     pub downloads: crate::downloads::Downloads,
     pub bin: crate::bin::Bin,
     pub batteries: crate::batteries::Batteries,
@@ -513,6 +531,7 @@ impl State {
             wanted: Default::default(),
             track: None,
             players: vec![],
+            buttons: Default::default(),
             cover: None,
             levels: Default::default(),
             keyboard_language: Default::default(),
@@ -526,6 +545,7 @@ impl State {
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
+            gpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
             notes: vec![],
@@ -576,6 +596,8 @@ impl State {
             install_query: 0,
             display_info: Vec::new(),
             style_undo: None,
+            reset_undo: None,
+            reset_confirm: false,
             updates: Default::default(),
             downloads: Default::default(),
             bin: Default::default(),

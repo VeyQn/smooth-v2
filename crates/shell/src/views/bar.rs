@@ -254,6 +254,7 @@ fn compact(ui: &mut Ui, i: Island) {
         Island::Disk => g::DISK,
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
+        Island::Gpu => g::GPU,
         Island::Network => g::NETWORK,
         Island::Ai => g::BOLT,
         Island::ScreenTime => g::CLOCK,
@@ -326,6 +327,7 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Gpu => s.gpu.as_ref().map_or("–".into(), |g| percent(g.load)),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
@@ -371,6 +373,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         }),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
+        Island::Gpu => Some(("GPU".into(), Act::Toggle(What::Widget(i)))),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
@@ -586,14 +589,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
         }
-        Island::Cpu => {
-            let v = st.stats.cpu;
-            f.icon(g::CPU, 15.0, c.dim);
-            f.gap(7.0);
-            f.sized(&percent(v), "100%", 13.0, 600, c.text);
+        Island::Cpu | Island::Gpu => {
+            let (v, history) = if i == Island::Cpu { (Some(st.stats.cpu), &st.cpu) } else { (st.stats.gpu.as_ref().map(|g| g.load), &st.gpu) };
+            if i == Island::Cpu {
+                f.icon(g::CPU, 15.0, c.dim);
+                f.gap(7.0);
+            } else {
+                // There is no symbol for it that everyone knows.
+                f.text("GPU", 11.5, 600, c.dim);
+                f.gap(6.0);
+            }
+            f.sized(&v.map_or("–".into(), percent), "100%", 13.0, 600, c.text);
+            let v = v.unwrap_or(0.0);
             f.gap(8.0);
             f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+                let mut h: Vec<f32> = history.iter().copied().collect();
                 while h.len() < 30 {
                     h.insert(0, 0.0);
                 }
@@ -755,7 +765,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
     f.add(slot, |ui, r| {
         let mark = if st.cfg.general.size == Size::Veyqn { icon / 0.78 } else { icon };
-        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark).offset(0.0, -1.0), draw: Drawn::Mark, badge: Badge::None, magnify: true });
+        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark), draw: Drawn::Mark, badge: Badge::None, magnify: true });
         let s = ui.spot(r, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
@@ -804,6 +814,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     (key, super::dock::folder_icon(st, members.iter().copied(), opacity), members.iter().map(|t| t.windows.len()).sum())
                 }
             };
+            if on {
+                // As high as the bar, and round enough for its ends.
+                ui.p.fill(r.inset(2.0, 1.0), 10.0, c.text.alpha(0.13));
+            }
             // Fade towards the next slot, leaving both the start mark and the
             // overflow button completely opaque and independently clickable.
             for (edge, x, start) in [(left, r.x, true), (right, r.right() - 9.0, false)] {
@@ -814,23 +828,19 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     ui.p.fill_gradient(rect(x, r.y + 5.0, 9.0, r.h - 10.0), 2.0, &stops, true);
                 }
             }
-            ui.out.sprites.push(Sprite { key: key.clone(), r: r.center(icon, icon).offset(0.0, -1.0).inset(-ICON_PAD, -ICON_PAD), draw, badge, magnify: true });
+            ui.out.sprites.push(Sprite { key: key.clone(), r: r.center(icon, icon).inset(-ICON_PAD, -ICON_PAD), draw, badge, magnify: true });
             if windows > 0 {
-                let w = if on {
-                    16.0
-                } else if windows > 1 {
-                    9.0
-                } else {
-                    4.0
-                };
-                let col = if alert {
-                    c.warn
-                } else if on {
-                    c.accent
-                } else {
-                    c.faint
-                };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), badge: Badge::None, magnify: false });
+                // As on the Windows taskbar: a line for every running app, a longer
+                // one for the app in use, and a second piece for more windows.
+                let w = slot - if on { 10.0 } else { 16.0 };
+                let col = if alert { c.warn } else { c.accent };
+                let line = rect(r.cx() - w / 2.0, r.bottom() - 4.1, w, 2.6);
+                let tail = if windows > 1 { 6.0 } else { 0.0 };
+                let mut mark = |key: String, x: f32, w: f32, col: Color| ui.out.sprites.push(Sprite { key, r: rect(x, line.y, w, line.h), draw: Drawn::Dot(col), badge: Badge::None, magnify: false });
+                mark(format!("dot:{key}"), line.x, if tail > 0.0 { w - tail - 2.0 } else { w }, col);
+                if tail > 0.0 {
+                    mark(format!("more:{key}"), line.right() - tail, tail, col.alpha(0.6));
+                }
             }
         });
     }

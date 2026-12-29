@@ -56,7 +56,7 @@ Quitting the bar or turning off **Windows key** stops the helper. Only the helpe
 
 ### Layout and apps
 
-**Bar size** changes only the bar. **Menus and Alt+Tab size** changes everything that opens beside it.
+**Bar size** changes only the bar. **Menu size** changes menus, panels and Settings, and **Alt+Tab size** only Alt+Tab.
 
 Choose **Settings → General → Bar size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
 
@@ -124,7 +124,7 @@ The button needs a visible pointer and a game that lets Windows show overlays. G
 
 With **Show in the pill** enabled, an incoming notification in a recognized fullscreen game appears by itself at the top center, including when the bar uses the bottom edge. It fades after your usual notification duration and never intercepts a click. Desktop Bar respects its Do Not Disturb mode, active focus timers and muted senders. It skips recognized verification codes. Other notifications can contain personal text, so turn on Do Not Disturb when streaming or sharing a screen.
 
-When enabled in **Edit layout**, **Show desktop** keeps its place even with long app lists. On Windows 10, if the same fullscreen game still covers the desktop after a click, Desktop Bar asks that game to minimize once. Use its app icon or Alt+Tab to return.
+**Show desktop** is on the bar by default and can be hidden in **Edit layout**. It keeps its place even with long app lists. On Windows 10, if the same fullscreen game still covers the desktop after a click, Desktop Bar asks that game to minimize once. Use its app icon or Alt+Tab to return.
 
 Desktop Bar hides for fullscreen games and videos. On Windows 11, it keeps the existing work area when a game already fills the display. If the game opens displaced or needs more room, the bar releases that edge. The bar returns when you switch back to a normal window. On Windows 11, switching away from a borderless fullscreen game leaves the game at the monitor origin behind the new window. Other displays keep their own bars. You can open Settings on the free display while a game is running. A game dialog or a change of focus on another screen leaves the fullscreen display clear. Regular maximized windows still respect **Keep space for the bar**.
 

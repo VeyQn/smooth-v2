@@ -251,6 +251,8 @@ pub struct Overlay {
     pub scale: f32,
     /// How much larger than the bar everything is that floats beside it.
     zoom: f32,
+    /// The same for Alt+Tab.
+    switch_zoom: f32,
     band: layout::Band,
     pub ctx: Ctx,
     open_row: Option<OpenRow>,
@@ -267,6 +269,7 @@ pub struct Overlay {
     touch: Touch,
     style: GlassStyle,
     panel_style: GlassStyle,
+    switch_style: GlassStyle,
     wall: Option<Layer>,
     edge_wall: Layer,
     edge_visible: bool,
@@ -337,6 +340,7 @@ impl Overlay {
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.cfg.general.size.factor();
         let zoom = st.cfg.general.panel_size.factor() / st.cfg.general.size.factor();
+        let switch_zoom = st.cfg.general.alt_tab_size.factor() / st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(desktop_bar_platform::util::hwnd(show), false)? };
@@ -357,6 +361,7 @@ impl Overlay {
             m: m.clone(),
             scale,
             zoom,
+            switch_zoom,
             band: layout::band(st),
             show,
             input,
@@ -369,6 +374,7 @@ impl Overlay {
             touch,
             style: GlassStyle::new(Backdrop::Solid, scale),
             panel_style: GlassStyle::new(Backdrop::Solid, scale * zoom),
+            switch_style: GlassStyle::new(Backdrop::Solid, scale * switch_zoom),
             wall: None,
             edge_wall,
             edge_visible: false,
@@ -415,6 +421,10 @@ impl Overlay {
     pub fn panel_scale(&self) -> f32 {
         self.scale * self.zoom
     }
+    /// Pixels in a unit of Alt+Tab.
+    pub fn switch_scale(&self) -> f32 {
+        self.scale * self.switch_zoom
+    }
     /// Pixels of the window as units of the bar.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
         (x as f32 / self.scale, y as f32 / self.scale)
@@ -452,13 +462,19 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.panel_style = GlassStyle::new(backdrop.clone(), self.panel_scale());
+        self.switch_style = GlassStyle::new(backdrop.clone(), self.switch_scale());
         self.style = GlassStyle::new(backdrop, self.scale);
         if self.edge_visible {
             self.paint_edge(st)?;
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, zoom: 1.0, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            s.redo(&cx.zoomed(s.zoom), if s.zoom == 1.0 { &self.style } else { &self.panel_style })?;
+            let style = match s.what {
+                What::Switcher => &self.switch_style,
+                _ if s.zoom == 1.0 => &self.style,
+                _ => &self.panel_style,
+            };
+            s.redo(&cx.zoomed(s.zoom), style)?;
         }
         self.remove_target();
         Ok(())
@@ -806,6 +822,7 @@ impl Overlay {
         }
         // Beside the bar everything has its own size, but is placed in units of the bar.
         let beside = cx.zoomed(self.zoom);
+        let switcher = cx.zoomed(self.switch_zoom);
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| expanded.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let pill = places.iter().find(|i| i.0 == Island::Pill).map_or(self.band.pill, |i| i.1.h);
@@ -813,8 +830,9 @@ impl Overlay {
             if let Some(r) = inline {
                 return r;
             }
-            let s = views::size(st, &sh, beside.ctx, &p.what);
-            let s = (s.0 * beside.zoom, s.1 * beside.zoom);
+            let own = if p.what == What::Switcher { &switcher } else { &beside };
+            let s = views::size(st, &sh, own.ctx, &p.what);
+            let s = (s.0 * own.zoom, s.1 * own.zoom);
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
@@ -868,7 +886,11 @@ impl Overlay {
         ];
         for (slot, want, anchor, inline) in slots {
             // Start as a part of the app strip has the size of the strip.
-            let (cx, style) = if inline.is_some() { (&cx, &self.style) } else { (&beside, &self.panel_style) };
+            let (cx, style) = match &want {
+                _ if inline.is_some() => (&cx, &self.style),
+                Some(p) if p.what == What::Switcher => (&switcher, &self.switch_style),
+                _ => (&beside, &self.panel_style),
+            };
             if let (Some(old), Some(next)) = (slot.as_ref(), want.as_ref()) {
                 if !shares_glass(&old.what, &next.what) {
                     self.panels.Children()?.Remove(&old.glass.root)?;
@@ -1091,7 +1113,7 @@ impl Overlay {
     fn present_pictures(&mut self, st: &State, list: Vec<(isize, Rect)>, retry: bool) -> Result<()> {
         self.thumbs_at = None;
         self.thumbs_for.clear();
-        let radius = 9.0 * self.panel_scale();
+        let radius = 9.0 * if self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher) { self.switch_scale() } else { self.panel_scale() };
         if retry {
             self.thumbs.retry_missing(radius);
         } else {
@@ -1821,6 +1843,7 @@ mod tests {
         live_panel_geometry(&gfx, &mut st)?;
         st.cfg.general.size = Size::Small;
         st.cfg.general.panel_size = Size::Small;
+        st.cfg.general.alt_tab_size = Size::Small;
         st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
         st.cfg.feeds.clipboard = true;
         st.tasks = (0..29).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
@@ -2161,7 +2184,7 @@ mod tests {
         st.cfg.feeds.clipboard = true;
         st.cfg.feeds.screen_time = true;
         st.stats.disks = vec![Default::default(); 2];
-        st.cfg.bar.order = vec![Disk, Memory, Cpu, Network, Status, Pill, Apps, Downloads, Bin, Ai, ScreenTime, Wallpaper, ShowDesktop];
+        st.cfg.bar.order = vec![Disk, Memory, Cpu, Gpu, Network, Status, Pill, Apps, Downloads, Bin, Ai, ScreenTime, Wallpaper, ShowDesktop];
         let m = Monitor { id: 7, name: "Left".into(), x: -3840, y: -600, w: 3840, h: 2160, scale: 1.25, primary: false };
         for edge in [Edge::Top, Edge::Bottom] {
             st.cfg.bar.edge = edge;
@@ -2171,7 +2194,7 @@ mod tests {
             ui.refresh(&st, motion, &shown, views::topic::ALL)?;
             let strip = ui.strip_height();
             let to_screen = |r: Rect| (m.x + (r.cx() * m.scale).round() as i32, m.y + (r.cy() * m.scale).round() as i32);
-            let widgets = [Disk, Memory, Cpu, Network, Downloads, Bin, Ai, ScreenTime, Wallpaper].map(What::Widget);
+            let widgets = [Disk, Memory, Cpu, Gpu, Network, Downloads, Bin, Ai, ScreenTime, Wallpaper].map(What::Widget);
             for what in widgets.into_iter().chain([What::Clips, What::Agenda, What::Start, What::Home, What::Quick(Quick::Main)]) {
                 let owner = panel_owner(&what).unwrap();
                 let button = if what == What::Clips { ui.island(Pill) } else { ui.button(Some(owner), &what, &st.dock.page) }.unwrap();
@@ -2242,7 +2265,7 @@ mod tests {
     // is painted, what takes clicks and where live pictures go must still agree.
     fn panels_keep_their_size(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
         use desktop_bar_core::config::Size;
-        let was = (st.cfg.general.size, st.cfg.general.panel_size, st.cfg.bar.floating_panels, st.cfg.bar.edge, st.wins.clone(), st.switch.clone());
+        let was = (st.cfg.general.size, st.cfg.general.panel_size, st.cfg.general.alt_tab_size, st.cfg.bar.floating_panels, st.cfg.bar.edge, st.wins.clone(), st.switch.clone());
         st.cfg.bar.floating_panels = true;
         st.wins = (1..=5).map(|hwnd| desktop_bar_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1 }).collect();
         st.switch = (1..=5).collect();
@@ -2250,8 +2273,10 @@ mod tests {
         for edge in [Edge::Top, Edge::Bottom] {
             st.cfg.bar.edge = edge;
             for panels in [Size::Normal, Size::Larger] {
-                st.cfg.general.panel_size = panels;
                 for what in [What::Switcher, What::Quick(Quick::Main), What::Menu(Menu::Bar), What::Settings(Page::General)] {
+                    let other = if panels == Size::Normal { Size::Larger } else { Size::Small };
+                    let (menus, alt_tab) = if what == What::Switcher { (other, panels) } else { (panels, other) };
+                    (st.cfg.general.panel_size, st.cfg.general.alt_tab_size) = (menus, alt_tab);
                     let mut sizes = vec![];
                     let mut bars = vec![];
                     for &bar in Size::ALL {
@@ -2296,12 +2321,16 @@ mod tests {
                         bars.push(ui.strip_height());
                     }
                     let first = sizes[0];
+                    // The same screen with everything at this one size.
+                    let whole = Ctx { apps: 0, monitor: 1, w: m.w as f32 / panels.factor(), h: m.h as f32 / panels.factor() };
+                    let own = views::size(st, &gfx.shared, whole, &what);
+                    assert!((first.0 - own.0 * panels.factor()).abs() <= 2. && (first.1 - own.1 * panels.factor()).abs() <= 2., "{what:?} {panels:?}: {first:?} {own:?}");
                     assert!(sizes.iter().all(|s| (s.0 - first.0).abs() <= 1. && (s.1 - first.1).abs() <= 1.), "{what:?} {panels:?} changed with the bar: {sizes:?}");
                     assert!(bars.iter().any(|b| *b != bars[0]));
                 }
             }
         }
-        (st.cfg.general.size, st.cfg.general.panel_size, st.cfg.bar.floating_panels, st.cfg.bar.edge, st.wins, st.switch) = was;
+        (st.cfg.general.size, st.cfg.general.panel_size, st.cfg.general.alt_tab_size, st.cfg.bar.floating_panels, st.cfg.bar.edge, st.wins, st.switch) = was;
         Ok(())
     }
 
@@ -2368,6 +2397,8 @@ mod tests {
     // original failure changed mode at 13 apps on 1080p or 4 at 125%.
     fn live_panel_geometry(gfx: &Rc<Gfx>, st: &mut State) -> Result<()> {
         st.win11 = true;
+        // With every widget there would be no room to expand on the bar.
+        st.cfg.bar.order.retain(|i| *i != Island::Gpu);
         st.cfg.home.spectrum = true;
         st.stats.disks = vec![Default::default()];
         let motion = Motion::default();

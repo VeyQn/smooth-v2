@@ -344,6 +344,7 @@ mod tests {
     #[test]
     fn grouping_is_explicit_and_moving_a_member_does_not_retarget_it() {
         let mut p = Bar::default().plan("");
+        p.show(ShowDesktop, false);
         assert!(!p.joined(Bin));
         p.set_joined(Bin, true);
         p.set_joined(Apps, true);

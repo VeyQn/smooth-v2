@@ -80,6 +80,7 @@ pub enum Island {
     Batteries,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Ai,
@@ -100,6 +101,7 @@ impl Island {
         Island::Batteries,
         Island::Memory,
         Island::Cpu,
+        Island::Gpu,
         Island::Disk,
         Island::Network,
         Island::Ai,
@@ -172,8 +174,9 @@ pub struct General {
     pub name: String,
     /// How large the bar is. Everything that opens from it has a size of its own.
     pub size: Size,
-    /// Alt+Tab, menus, panels and Settings.
+    /// Menus, panels and Settings.
     pub panel_size: Size,
+    pub alt_tab_size: Size,
     pub replace_taskbar: bool,
     pub win_key: bool,
     pub alt_tab: bool,
@@ -236,6 +239,14 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// Whoever pins an app wants to see it, also after hiding it once.
+    pub fn pin(&mut self, mut pins: Vec<String>, id: String) {
+        self.hidden_apps.retain(|h| *h != id);
+        if !pins.contains(&id) {
+            pins.push(id);
+        }
+        self.pins = Some(pins);
+    }
     pub fn set_island(&mut self, island: Island, show: bool) {
         self.mark_custom();
         if !show {
@@ -373,6 +384,7 @@ impl Default for General {
             name: String::new(),
             size: Size::Normal,
             panel_size: Size::Normal,
+            alt_tab_size: Size::Normal,
             replace_taskbar: true,
             win_key: true,
             alt_tab: true,
@@ -406,7 +418,7 @@ impl Default for Bar {
             edge: Edge::Top,
             layout_version: 2,
             layouts: Default::default(),
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Downloads, Bin, Ai],
+            order: vec![Disk, Memory, Cpu, Gpu, Status, Pill, Apps, Downloads, Bin, Ai, ShowDesktop],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: true,
@@ -414,7 +426,7 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
-            magnify: true,
+            magnify: false,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
@@ -513,6 +525,13 @@ impl Config {
     pub fn screen_time(&self) -> bool {
         self.feeds.screen_time
     }
+    /// Every setting as in a new installation. The welcome does not come back.
+    pub fn reset(&mut self) {
+        let welcomed = self.general.welcomed;
+        *self = Config::default();
+        self.general.welcomed = welcomed;
+        self.repair();
+    }
     pub fn repair(&mut self) {
         // Old preferences must never turn online providers back on.
         self.feeds.github.clear();
@@ -571,6 +590,45 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinning_shows_an_app_that_was_hidden() {
+        let mut b = Bar { hidden_apps: vec!["editor".into(), "other".into()], ..Default::default() };
+        let pins = vec!["files".to_string(), "editor".into()];
+        b.pin(pins.clone(), "editor".into());
+        assert_eq!((b.pins.as_ref(), b.hidden_apps.as_slice()), (Some(&pins), &["other".to_string()][..]));
+        b.pin(pins, "new".into());
+        assert_eq!(b.pins.unwrap(), ["files", "editor", "new"]);
+    }
+    #[test]
+    fn both_resets_keep_the_way_to_the_desktop() {
+        let mut c = Config::default();
+        c.bar.set_island(Island::ShowDesktop, false);
+        assert!(!c.bar.order.contains(&Island::ShowDesktop));
+        let mut layout = c.clone();
+        layout.bar.reset_plan("");
+        assert_eq!(layout.bar.order.last(), Some(&Island::ShowDesktop));
+        // Hiding it is still a choice that lasts.
+        assert!(!Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.order.contains(&Island::ShowDesktop));
+        c.reset();
+        assert_eq!(c.bar.order.last(), Some(&Island::ShowDesktop));
+    }
+    #[test]
+    fn a_reset_is_a_new_installation_without_the_welcome() {
+        let mut c = Config::default();
+        c.general.welcomed = true;
+        c.general.name = "Sample".into();
+        c.general.size = Size::Small;
+        c.general.alt_tab_size = Size::Larger;
+        c.feeds.clipboard = true;
+        c.bar.pins = Some(vec!["example".into()]);
+        c.bar.set_island(Island::Network, true);
+        c.reset();
+        let mut fresh = Config::default();
+        fresh.repair();
+        fresh.general.welcomed = true;
+        assert_eq!(c, fresh);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
     #[test]
     fn battery_choices_round_trip_and_respect_the_five_slot_limit() {
         let parse = |s: &str| Config::parse(&format!("[batteries]\n{s}")).batteries;
@@ -690,12 +748,13 @@ order = ["github", "apps"]
         assert_eq!(Config::default().general.size, Size::Normal);
         let mut c = Config::parse("[general]\nsize = 'veyqn'\n[bar]\nicon_size = 28.0");
         assert_eq!(c.general.size, Size::Veyqn);
-        assert_eq!(c.general.panel_size, Size::Normal, "a small bar must not shrink Alt+Tab");
+        assert_eq!((c.general.panel_size, c.general.alt_tab_size), (Size::Normal, Size::Normal), "a small bar must not shrink the rest");
         assert!(c.general.size.factor() < Size::Small.factor());
         assert_eq!(c.bar.icon_size, 28.0);
         for &size in Size::ALL {
             c.general.size = size;
             c.general.panel_size = size;
+            c.general.alt_tab_size = size;
             let saved = toml::to_string_pretty(&c).unwrap();
             assert_eq!(Config::parse(&saved), c);
         }
@@ -711,8 +770,9 @@ order = ["github", "apps"]
         assert!(!Config::parse("[bar]\nfloating_panels = false").bar.auto_close_panels);
         c.bar.floating_panels = false;
         c.bar.auto_close_panels = true;
-        assert!(!c.bar.order.contains(&Island::ShowDesktop));
-        c.bar.order.push(Island::ShowDesktop);
+        assert_eq!(c.bar.order.last(), Some(&Island::ShowDesktop));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.bar.order.pop();
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 

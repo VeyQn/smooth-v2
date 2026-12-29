@@ -89,11 +89,9 @@ impl App {
             Act::Admin(id) => self.launch(id, true, at.monitor),
             Act::NewWindow(id) => self.launch(id, false, at.monitor),
             Act::Pin(id) => {
-                let mut v = self.st.pins().to_vec();
-                if !v.contains(&id) {
-                    v.push(id);
-                }
-                self.set(|c| c.bar.pins = Some(v));
+                let v = self.st.pins().to_vec();
+                self.st.dock.reveal(&id);
+                self.set(|c| c.bar.pin(v, id));
             }
             Act::Unpin(id) => {
                 let mut v = self.st.pins().to_vec();
@@ -118,7 +116,11 @@ impl App {
                     jobs::uninstall(&self.link, a);
                 }
             }
-            Act::HideApp(id) => self.set(|c| c.bar.hidden_apps.push(id)),
+            Act::HideApp(id) => self.set(|c| {
+                if !c.bar.hidden_apps.contains(&id) {
+                    c.bar.hidden_apps.push(id);
+                }
+            }),
             Act::ChooseIcon(id) => {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
@@ -162,6 +164,12 @@ impl App {
                 wins::activate(h);
             }
             Act::ShowDesktop => self.show_desktop(),
+            Act::WindowButton(h, button, dismiss) => {
+                if dismiss {
+                    self.close(false);
+                }
+                desktop_bar_platform::thumbbar::click(h, button);
+            }
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.st.wins.retain(|x| x.hwnd != h);
@@ -459,6 +467,7 @@ impl App {
                     self.set(|c| old.apply(c));
                 }
             }
+            Act::ResetAll(step) => self.reset_all(step),
             Act::InstallUpdate => self.request_update(),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
