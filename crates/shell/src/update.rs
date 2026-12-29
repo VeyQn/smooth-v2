@@ -510,11 +510,11 @@ pub(crate) mod tests {
     fn example() -> Value {
         json!({
             "draft": false, "prerelease": false, "tag_name": "v1.10.0",
-            "html_url": "https://github.com/k1ri2o/smooth-v2/releases/tag/v1.10.0",
+            "html_url": "https://github.com/VeyQn/smooth-v2/releases/tag/v1.10.0",
             "assets": [{
                 "state": "uploaded", "name": "desktop-bar.exe", "id": 123, "size": 3, "digest": ABC,
-                "url": "https://api.github.com/repos/k1ri2o/smooth-v2/releases/assets/123",
-                "browser_download_url": "https://github.com/k1ri2o/smooth-v2/releases/download/v1.10.0/desktop-bar.exe"
+                "url": "https://api.github.com/repos/VeyQn/smooth-v2/releases/assets/123",
+                "browser_download_url": "https://github.com/VeyQn/smooth-v2/releases/download/v1.10.0/desktop-bar.exe"
             }]
         })
     }
@@ -532,8 +532,8 @@ pub(crate) mod tests {
         }
         for tag in ["1.10.0", "v01.10.0", "v1.10.0-rc.1", "v1.10.0+dev", "v1.10", "v1.10.0.0", "vv1.10.0", "v1.10.0 "] {
             j["tag_name"] = json!(tag);
-            j["html_url"] = json!(format!("https://github.com/k1ri2o/smooth-v2/releases/tag/{tag}"));
-            j["assets"][0]["browser_download_url"] = json!(format!("https://github.com/k1ri2o/smooth-v2/releases/download/{tag}/desktop-bar.exe"));
+            j["html_url"] = json!(format!("https://github.com/VeyQn/smooth-v2/releases/tag/{tag}"));
+            j["assets"][0]["browser_download_url"] = json!(format!("https://github.com/VeyQn/smooth-v2/releases/download/{tag}/desktop-bar.exe"));
             assert!(release(&j).is_none(), "{tag}");
         }
     }

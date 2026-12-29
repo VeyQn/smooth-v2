@@ -9,7 +9,7 @@ A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts w
 
 ## Updating a running copy
 
-From 0.11.2 onward, use **Settings → About → Update & restart** when a download is ready. Older versions can upgrade once using the [latest release](https://github.com/k1ri2o/smooth-v2/releases/latest).
+From 0.11.2 onward, use **Settings → About → Update & restart** when a download is ready. Older versions can upgrade once using the [latest release](https://github.com/VeyQn/smooth-v2/releases/latest).
 
 Pin any clipboard items you want to keep before restarting. Open a newer `desktop-bar.exe` on the default profile. The prompt shows both versions. Choose **Yes** to install for this Windows account and restart. **No** leaves a running copy alone. If the installed bar is closed, **No** runs the downloaded copy once and **Cancel** exits.
 
@@ -166,7 +166,7 @@ For a new Wi-Fi connection, Desktop Bar uses a temporary Windows profile and cle
 
 Choose **Settings → About → Check for updates** to check now. You can also check in **Settings → Privacy**. When a download is ready, **Update & restart** replaces the check button. Pin clipboard items you want to keep, then click once. Desktop Bar saves settings and restarts itself. A normal quit or changing the automatic download preference discards the pending download.
 
-Automatic downloads are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/k1ri2o/smooth-v2/releases/latest) about 15 seconds after launch and every four hours while up to date. A failed check retries after 15 minutes. Only publishing a stable `vX.Y.Z` release with a `desktop-bar.exe` asset offers an update to installed copies. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version. The previous file is kept until the replacement starts successfully. If the replacement fails to launch, the bar attempts to restore the original and lets you retry.
+Automatic downloads are on by default. Desktop Bar checks [this fork's latest stable release](https://github.com/VeyQn/smooth-v2/releases/latest) about 15 seconds after launch and every four hours while up to date. A failed check retries after 15 minutes. Only publishing a stable `vX.Y.Z` release with a `desktop-bar.exe` asset offers an update to installed copies. Desktop Bar checks the file size and SHA-256 digest against GitHub's release metadata and verifies the executable's product name and version. The previous file is kept until the replacement starts successfully. If the replacement fails to launch, the bar attempts to restore the original and lets you retry.
 
 GitHub receives a normal HTTPS request including your IP address. Desktop Bar sends no clipboard contents, search terms, settings or usage history. Links on the **About** page open the fork in your browser only when selected.
 

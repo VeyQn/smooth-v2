@@ -338,7 +338,7 @@ fn updates(l: &mut List) {
             l.button(&title, detail, tr("Check for updates"), Act::CheckUpdates);
         }
     }
-    l.toggle(tr("Download updates automatically"), tr("Only from github.com/k1ri2o/smooth-v2. You choose when to restart."), l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
+    l.toggle(tr("Download updates automatically"), tr("Only from github.com/VeyQn/smooth-v2. You choose when to restart."), l.ui.st.cfg.general.auto_update, |c| c.general.auto_update ^= true);
 }
 
 fn installation(l: &mut List) {
@@ -746,9 +746,9 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             l.section("GitHub");
-            l.button(tr("Releases"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2/releases".into()));
-            l.button(tr("Source code"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2".into()));
-            l.button(tr("Report an issue"), "", tr("Open"), Act::Url("https://github.com/k1ri2o/smooth-v2/issues".into()));
+            l.button(tr("Releases"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2/releases".into()));
+            l.button(tr("Source code"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2".into()));
+            l.button(tr("Report an issue"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2/issues".into()));
         }
     }
 }

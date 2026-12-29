@@ -1,5 +1,11 @@
 # Changes
 
+## 0.12.0
+
+Modified on 2026-12-29 from version 0.11.8 of [k1ri2o/smooth-v2](https://github.com/k1ri2o/smooth-v2).
+
+- Updates now come from [VeyQn/smooth-v2](https://github.com/VeyQn/smooth-v2/releases). The links in Settings open that repository too.
+
 ## 0.11.8
 
 Modified on 2026-12-28 from version 0.11.7.

@@ -366,7 +366,7 @@ The updater is the only built-in network client. With automatic downloads enable
 15 seconds after launch. The next check runs four hours after a current result or 15 minutes after
 a failed check. Manual checks use the same worker. Trial and test sessions skip both kinds of checks.
 
-Only accept stable releases from `k1ri2o/smooth-v2` with a newer `vX.Y.Z` tag, an exact `desktop-bar.exe`
+Only accept stable releases from `VeyQn/smooth-v2` with a newer `vX.Y.Z` tag, an exact `desktop-bar.exe`
 asset and a matching byte count and SHA-256 digest in GitHub's release metadata. This trusts the
 publisher's GitHub account. The checked download normally lives in a private, delete-on-close file.
 A read-only profile can keep the bytes in memory. Cancelling or quitting drops the file. Ignore duplicate

@@ -6,7 +6,7 @@ use windows::core::*;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Networking::WinHttp::*;
 
-pub const REPOSITORY: &str = "k1ri2o/smooth-v2";
+pub const REPOSITORY: &str = "VeyQn/smooth-v2";
 pub const MAX_ASSET_SIZE: usize = 40 << 20;
 const API: &str = "api.github.com";
 
