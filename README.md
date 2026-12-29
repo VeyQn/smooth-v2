@@ -1,5 +1,7 @@
 # Desktop Bar
 
+Based on [k1ri2o](https://github.com/k1ri2o)'s idea and their [Desktop Bar](https://github.com/k1ri2o/smooth-v2).
+
 A floating taskbar for Windows 10 and 11, written in Rust. Each monitor starts with a centered bar without a drop shadow. You can customize its layout independently. Pin apps, switch windows and open quick settings. Select the middle pill for music, timers, Stash and to-dos. Click the date and time for the calendar and notification history.
 
 <picture>
