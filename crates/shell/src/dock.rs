@@ -62,6 +62,11 @@ impl DockState {
         self.views.borrow_mut().entry(screen).or_default().view(items, slots, active)
     }
 
+    /// Every screen scrolls to an app that was just pinned.
+    pub fn reveal(&mut self, id: &str) {
+        self.views.get_mut().values_mut().for_each(|v| v.reveal(id));
+    }
+
     pub fn wheel(&mut self, screen: isize, count: usize, slots: usize, delta: i32) -> bool {
         self.views.get_mut().entry(screen).or_default().wheel(count, slots, delta)
     }
@@ -98,9 +103,13 @@ fn candidates(pins: &[Shortcut], installed: &[apps::App]) -> Vec<String> {
     out
 }
 
+/// Win and a number count what is on the bar, like on the Windows taskbar.
 pub fn numbered(st: &State, monitor: isize, index: usize, new: bool) -> Option<Act> {
-    let tasks = st.tasks_on(monitor);
-    let entries = st.cfg.dock.project(&tasks);
+    entry(st, &st.bar_tasks(monitor), index, new)
+}
+
+fn entry(st: &State, tasks: &[Task], index: usize, new: bool) -> Option<Act> {
+    let entries = st.cfg.dock.project(tasks);
     match entries.get(index)? {
         Item::Group(name, _) => Some(Page::Folder(name.to_string()).action()),
         Item::App(t) => Some(if new { Act::NewWindow(t.id.clone()) } else { Act::App(t.id.clone()) }),
@@ -202,7 +211,7 @@ impl App {
         let at = self.keyboard();
         match self.st.dock.page {
             Page::All if self.st.draft(Field::DockSearch).trim().is_empty() => {
-                if let Some(action) = numbered(&self.st, at.monitor, 0, false) {
+                if let Some(action) = entry(&self.st, &self.st.tasks_on(at.monitor), 0, false) {
                     self.act(action, at);
                 }
             }
@@ -253,7 +262,11 @@ impl App {
                                 pins.push(id.clone());
                             }
                         }
-                        self.set(|c| c.bar.pins = Some(pins));
+                        let shown = chosen.clone();
+                        self.set(|c| {
+                            c.bar.hidden_apps.retain(|id| !shown.contains(id));
+                            c.bar.pins = Some(pins);
+                        });
                         self.show_dock(Page::All, at);
                     }
                     _ => {}
@@ -282,6 +295,13 @@ mod tests {
     #[test]
     fn search_and_shortcuts_keep_all_members_reachable() {
         let mut st = example();
+        // Nothing runs, so nothing is on the bar until all apps are.
+        assert!(numbered(&st, 1, 0, false).is_none());
+        assert!(entry(&st, &st.tasks_on(1), 1, false).is_some());
+        assert_eq!(matches(&st, 1).len(), 3);
+        st.tasks[2].windows = vec![7];
+        assert!(matches!(numbered(&st, 1, 0, false), Some(Act::App(id)) if id == "Terminal"));
+        st.cfg.dock.all_apps = true;
         assert!(matches!(numbered(&st, 1, 0, false), Some(Act::Dock(Action::Show(Page::Folder(name)))) if name == "Work"));
         assert!(matches!(numbered(&st, 1, 1, false), Some(Act::App(id)) if id == "Terminal"));
         st.drafts.insert(Field::DockSearch, TextBox::new("fileS"));

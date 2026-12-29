@@ -53,6 +53,7 @@ pub mod g {
     pub const TIMER: char = '\u{E916}';
     pub const CLOCK: char = '\u{E823}';
     pub const CPU: char = '\u{E950}';
+    pub const GPU: char = '\u{E9D9}';
     pub const MEMORY: char = '\u{EEA0}';
     pub const DISK: char = '\u{EDA2}';
     pub const NETWORK: char = '\u{E968}';
@@ -423,15 +424,20 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
 // Leave the same transparent margin around every app, including unbadged
 // ones. A count changing must never move the icon or its magnification pivot.
 pub const ICON_PAD: f32 = 6.0;
+/// The same on whole pixels, or the picture would be squeezed and lie beside its place.
+pub fn icon_pad(k: f32) -> f32 {
+    (ICON_PAD * k - 0.01).ceil() / k
+}
 impl Sprite {
-    pub fn padding(&self) -> f32 {
+    pub fn padding(&self, k: f32) -> f32 {
         match self.draw {
             Drawn::Mark | Drawn::Dot(_) => 0.0,
-            _ => ICON_PAD,
+            _ => icon_pad(k),
         }
     }
-    pub fn paint(&self, p: &Painter, c: &Palette, r: Rect) {
-        let icon = r.inset(self.padding(), self.padding());
+    /// `k`: pixels on the screen in one unit.
+    pub fn paint(&self, p: &Painter, c: &Palette, r: Rect, k: f32) {
+        let icon = r.inset(self.padding(k), self.padding(k));
         draw_sprite(p, c, &self.draw, icon);
         draw_badge(p, c, self.badge, icon);
     }

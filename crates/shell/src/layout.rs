@@ -5,7 +5,7 @@ use crate::views::bar;
 use desktop_bar_compose::painter::Shared;
 use desktop_bar_core::arrange::{Plan, Zone};
 use desktop_bar_core::config::{Edge, Island, Size};
-use desktop_bar_core::layout::{fit_apps, Item, Placed};
+use desktop_bar_core::layout::{Item, Placed};
 use desktop_bar_core::{rect, Rect};
 
 #[cfg(test)]
@@ -127,7 +127,7 @@ impl Row {
         for (i, r) in &mut self.places {
             if *i == Island::Apps {
                 let slot = bar::dock_slot(st, ctx.monitor);
-                ctx.apps = fit_apps(bar::dock_count(st, ctx.monitor), slot, 10.0 + slot, r.w + 0.001);
+                ctx.apps = bar::dock_fit(bar::dock_count(st, ctx.monitor), bar::dock_more(st, ctx.monitor), slot, bar::dock_ends(st) + slot, r.w + 0.001);
             }
             if Some(*i) == self.expanded {
                 resize(r);
@@ -193,11 +193,12 @@ fn layout_row(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, (
         .collect();
     let apps = order.contains(&Island::Apps);
     let n = if apps { bar::dock_count(st, ctx.monitor) } else { 0 };
+    let more = apps && bar::dock_more(st, ctx.monitor);
     let slot = bar::dock_slot(st, ctx.monitor);
-    let pad = 10.0 + slot;
+    let pad = bar::dock_ends(st) + slot;
     let room_for_apps = |items: &[Item<Island>], gap: f32| budget - items.iter().filter(|p| p.kind != Island::Apps).map(|i| i.w).sum::<f32>() - items.len().saturating_sub(1) as f32 * gap;
-    let capacity = |room: f32| if apps { fit_apps(n, slot, pad, room + 0.001) } else { 0 };
-    let minimum = if apps { pad + if n == 0 { 0.0 } else { slot } } else { 0.0 };
+    let capacity = |room: f32| if apps { bar::dock_fit(n, more, slot, pad, room + 0.001) } else { 0 };
+    let minimum = if apps { pad + if n == 0 && !more { 0.0 } else { slot } } else { 0.0 };
     // Shrink the verbose widgets before taking away any buttons. Keep the
     // user's chosen widths in the plan so they return as soon as space allows.
     let far = |kind| order.iter().position(|&o| o == kind).unwrap_or(mid).abs_diff(mid);
@@ -226,7 +227,7 @@ fn layout_row(st: &State, sh: &Shared, ctx: &mut Ctx, request: Option<(Island, (
         items.retain(|p| p.kind != out);
     }
     if let Some(p) = items.iter_mut().find(|p| p.kind == Island::Apps) {
-        p.w = pad + slot * (ctx.apps + usize::from(ctx.apps < n)) as f32;
+        p.w = pad + slot * (ctx.apps + usize::from(more || ctx.apps < n)) as f32;
     }
     let total = |items: &[Item<Island>], gap: f32| items.iter().map(|p| p.w).sum::<f32>() + items.len().saturating_sub(1) as f32 * gap;
     // Fit the closed row first. Start's temporary layout is calculated
@@ -440,9 +441,34 @@ mod tests {
     }
 
     #[test]
+    fn only_running_apps_are_on_the_bar_and_the_rest_stay_one_click_away() {
+        let sh = shared();
+        for width in [1920.0, 700.0] {
+            let (mut ctx, mut st) = screen(width, 1080.0);
+            let (slot, pad) = (bar::dock_slot(&st, ctx.monitor), bar::dock_ends(&st) + bar::dock_slot(&st, ctx.monitor));
+            let apps = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).places.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.w;
+            for running in [0, 1, 3] {
+                st.tasks = (0..30).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: if i < running { vec![i + 1] } else { vec![] }, pinned: true }).collect();
+                // Start, what runs, and the button for the rest.
+                assert_eq!(apps(&st, &mut ctx), pad + slot * (running + 1) as f32, "{width} {running}");
+                assert_eq!(ctx.apps, running as usize);
+                assert_eq!(bar::size(&st, &sh, ctx, Island::Apps).0, pad + slot * (running + 1) as f32);
+            }
+            st.cfg.dock.all_apps = true;
+            apps(&st, &mut ctx);
+            assert!(ctx.apps > 3);
+            // Without anything left out there is no such button.
+            st.cfg.dock.all_apps = false;
+            st.tasks.truncate(3);
+            assert_eq!(apps(&st, &mut ctx), pad + slot * 3.0);
+        }
+    }
+
+    #[test]
     fn collapse_keeps_a_small_button_and_restores_it_without_changing_settings() {
         let sh = shared();
         let (mut ctx, mut st) = screen(970.0, 1080.0);
+        st.cfg.dock.all_apps = true;
         st.tasks = (0..23).map(|i| desktop_bar_core::tasks::Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
         let before = st.cfg.bar.clone();
         let cpu = |v: Vec<(Island, Rect)>| v.iter().find(|(i, _)| *i == Island::Cpu).unwrap().1.w;
@@ -509,7 +535,9 @@ mod tests {
         let sh = shared();
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {
             for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0)))] {
-                let (mut ctx, st) = screen(w, h);
+                let (mut ctx, mut st) = screen(w, h);
+                // Its corner is outside the centred row.
+                st.cfg.bar.set_island(Island::ShowDesktop, false);
                 let Row { places: v, expanded, .. } = islands(&st, &sh, &mut ctx, grown);
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
                 let (left, right) = (v[0].1.x, w - v.last().unwrap().1.right());
@@ -712,6 +740,7 @@ mod tests {
     fn the_button_for_the_desktop_goes_to_the_corner() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1536.4, 864.0);
+        st.cfg.bar.set_island(Island::ShowDesktop, false);
         let before = islands(&st, &sh, &mut ctx, None).places;
         st.cfg.bar.order.push(Island::ShowDesktop);
         let mut after = islands(&st, &sh, &mut ctx, None).places;
@@ -751,6 +780,8 @@ mod tests {
         let (mut ctx, mut st) = screen(540.0, 900.0);
         st.displays = vec![(0, "primary".into()), (1, "game".into())];
         st.tasks = (0..80).map(|i| desktop_bar_core::tasks::Task { id: format!("App {i}"), windows: vec![i], pinned: true }).collect();
+        assert!(islands(&st, &sh, &mut ctx, None).places.iter().any(|p| p.0 == ShowDesktop));
+        st.cfg.bar.set_island(ShowDesktop, false);
         assert!(!islands(&st, &sh, &mut ctx, None).places.iter().any(|p| p.0 == ShowDesktop));
         ctx.monitor = 1;
         for zone in [Zone::Left, Zone::Center, Zone::Right] {

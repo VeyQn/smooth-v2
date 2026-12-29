@@ -340,7 +340,7 @@ impl Page {
             }
         }
         self.paint_chrome(cx.st, cx.ctx, k, w, at)?;
-        self.parts(cx)?;
+        self.parts(cx, w)?;
         self.sprites(cx)?;
         match self.out.body {
             Some((area, total)) if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total || b.content != self.out.content) => {
@@ -377,7 +377,7 @@ impl Page {
         Ok(())
     }
 
-    fn parts(&mut self, cx: &Cx) -> Result<()> {
+    fn parts(&mut self, cx: &Cx, w: &What) -> Result<()> {
         let (k, pal, kids) = (cx.scale, &cx.st.pal, self.root.Children()?);
         let area = (self.size.w, self.size.h);
         match self.out.ring {
@@ -387,7 +387,9 @@ impl Page {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.follow(), Duration::ZERO)?;
+                // In Alt+Tab the frame is at the next window at once instead of sliding across the pictures.
+                let slide = cx.motion.follow().filter(|_| *w != What::Switcher);
+                self.ring.as_ref().unwrap().go(px(r, k), q * k, slide, Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -481,6 +483,8 @@ impl Page {
                     if live.sprite.draw != s.draw {
                         d.color(cx.gfx, *col)?;
                     }
+                    // Square ends in line with the square tile.
+                    let q = if cx.st.cfg.general.size == desktop_bar_core::config::Size::Veyqn { 0.0 } else { q };
                     d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
                 }
                 _ => {
@@ -497,7 +501,7 @@ impl Page {
                         let more = if s.magnify { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
                             let a = p.area();
-                            s.paint(p, &cx.st.pal, a)
+                            s.paint(p, &cx.st.pal, a, k)
                         })?;
                         l.stretch()?;
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
@@ -505,7 +509,7 @@ impl Page {
                     }
                     if fresh || live.sprite.r.w != s.r.w {
                         // The transparent margin leaves the icon's pivot in place.
-                        let pad = s.padding() * k;
+                        let pad = s.padding(k) * k;
                         let ground = pad + self.ground(cx, r.h - 2.0 * pad);
                         let pivot = Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 };
                         l.visual.SetCenterPoint(if s.draw == Drawn::Mark { Vector3 { Y: r.h / 2.0, ..pivot } } else { pivot })?;
@@ -588,16 +592,16 @@ impl Page {
 
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
-        let k = cx.scale;
+        let (k, motion) = (cx.scale, cx.motion.click());
         let frame = match p {
             Place::Chrome(_) => self.hover.as_ref(),
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
         };
         if let Some(f) = frame {
-            let (by, on) = if at.is_some() { (2.0 * k, cx.motion.feedback()) } else { (0.0, cx.motion.bounce()) };
+            let (by, on) = if at.is_some() && !motion.reduced { (2.0 * k, motion.feedback()) } else { (0.0, motion.bounce()) };
             f.squeeze(by, on)?;
         }
-        let time = cx.motion.bloom();
+        let time = motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
         let c = cx.st.pal.glow;
         let light = c.alpha((c.a * 3.2).min(0.5));
@@ -673,7 +677,8 @@ impl Page {
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
-        let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
+        let motion = cx.motion.hover();
+        let (time, spring) = (motion.content_in().mul_f32(0.6), motion.feedback());
         // Within a list the highlight slides, across the page it does not.
         let near = |f: &Frame, r: Rect| {
             spring.filter(|_| {

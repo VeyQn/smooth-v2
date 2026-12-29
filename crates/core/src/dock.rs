@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 #[serde(default)]
 pub struct Dock {
     pub compact: bool,
+    /// Also pins that are not running. Without it they wait behind the "more" button.
+    pub all_apps: bool,
     pub folders: Vec<Folder>,
 }
 
@@ -123,6 +125,8 @@ pub struct Viewport {
     capacity: usize,
     active: Option<(isize, usize)>,
     remainder: i32,
+    /// An app that was just pinned and has to come into view once.
+    reveal: Option<String>,
 }
 
 impl Viewport {
@@ -137,7 +141,15 @@ impl Viewport {
                 self.first = self.first.min(pos).max((pos + 1).saturating_sub(count)).min(items.len() - count);
             }
         }
+        if let Some(pos) = self.reveal.as_ref().and_then(|id| items.iter().position(|item| item.any(|t| t.id == *id))) {
+            self.reveal = None;
+            self.first = self.first.min(pos).max((pos + 1).saturating_sub(count)).min(items.len() - count);
+        }
         self.first..self.first + count
+    }
+
+    pub fn reveal(&mut self, id: &str) {
+        self.reveal = Some(id.to_owned());
     }
 
     pub fn wheel(&mut self, count: usize, slots: usize, delta: i32) -> bool {
@@ -177,6 +189,19 @@ mod tests {
         assert_eq!(v.view(&items, 8, 4), 0..8);
         assert_eq!(v.view(&items[..2], 8, 4), 0..2);
         assert!(v.view(&items, 0, 90).is_empty());
+    }
+
+    #[test]
+    fn a_new_pin_comes_into_view_once() {
+        let (dock, mut tasks) = (Dock::default(), tasks(30));
+        let mut v = Viewport::default();
+        assert_eq!(v.view(&dock.project(&tasks), 8, 1), 0..8);
+        tasks.push(Task { id: "new".into(), windows: vec![], pinned: true });
+        v.reveal("new");
+        let items = dock.project(&tasks);
+        assert_eq!(v.view(&items, 8, 1), 23..31);
+        assert!(v.wheel(31, 8, 120));
+        assert_eq!(v.view(&items, 8, 1), 22..30);
     }
 
     #[test]

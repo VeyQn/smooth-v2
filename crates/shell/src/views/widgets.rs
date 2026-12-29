@@ -2,12 +2,13 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use desktop_bar_core::config::{Count, Island, Seat};
+use desktop_bar_core::config::{Count, Island, Seat, Size};
 use desktop_bar_core::date::{Date, DAY};
 use desktop_bar_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use desktop_bar_core::usage::{seats, Plan, Window};
 use desktop_bar_core::{rect, Rect};
 use desktop_bar_platform::media::{Button, Cmd, Player};
+use desktop_bar_platform::stats::Top;
 use desktop_bar_platform::wins::Win;
 
 const PAD: f32 = 18.0;
@@ -15,13 +16,49 @@ const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
-const PREVIEW_PAD: f32 = 10.0;
-const PREVIEW_GAP: f32 = 6.0;
 
-fn preview_grid(ctx: Ctx, count: usize) -> (usize, usize) {
-    let room = ctx.w - 2.0 * (crate::layout::MARGIN + PREVIEW_PAD);
-    let mut cols = ((room / (PREVIEW.0 + PREVIEW_GAP)) as usize).clamp(1, 4).min(count.max(1));
-    if count.div_ceil(cols) as f32 * 90.0 > ctx.h - 90.0 - PREVIEW_PAD * 2.0 {
+/// Measures of the previews of an app's windows.
+#[derive(Clone, Copy)]
+struct Frame {
+    cell: (f32, f32),
+    pad: f32,
+    gap: f32,
+    /// The line with the name, and the edge around the picture.
+    head: f32,
+    edge: f32,
+    text: f32,
+    icon: f32,
+    /// The row of the program's own buttons.
+    keys: f32,
+    radius: f32,
+}
+const FRAME: Frame = Frame { cell: PREVIEW, pad: 10.0, gap: 6.0, head: 34.0, edge: 8.0, text: 12.0, icon: 17.0, keys: 38.0, radius: 15.0 };
+
+fn frame(st: &State) -> Frame {
+    if st.cfg.general.panel_size != Size::Veyqn {
+        return FRAME;
+    }
+    // As large as in Windows 10: a picture 200 wide in a panel of 216 by 150, 186 with buttons.
+    let k = 1.0 / Size::Veyqn.factor();
+    Frame { cell: (204.0 * k, 138.0 * k), pad: 4.0 * k, gap: 4.0 * k, head: 26.0 * k, edge: 2.0 * k, text: 12.0 * k, icon: 16.0 * k, keys: 36.0 * k, radius: 8.0 * k }
+}
+
+fn window_buttons(st: &State, h: isize) -> impl Iterator<Item = &desktop_bar_platform::thumbbar::Button> {
+    st.buttons.get(&h).into_iter().flatten().filter(|b| !b.hidden)
+}
+/// The height of the buttons under each preview: the same for all of an app.
+fn buttons_height(st: &State, list: &[&Win]) -> f32 {
+    if list.iter().any(|w| window_buttons(st, w.hwnd).next().is_some()) {
+        frame(st).keys
+    } else {
+        0.0
+    }
+}
+
+fn preview_grid(ctx: Ctx, count: usize, f: Frame) -> (usize, usize) {
+    let room = ctx.w - 2.0 * (crate::layout::MARGIN + f.pad);
+    let mut cols = ((room / (f.cell.0 + f.gap)) as usize).clamp(1, 4).min(count.max(1));
+    if count.div_ceil(cols) as f32 * 90.0 > ctx.h - 90.0 - f.pad * 2.0 {
         cols = ((room / 150.0) as usize).clamp(1, 6).min(count.max(1));
     }
     (cols, count.div_ceil(cols).max(1))
@@ -32,14 +69,17 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
-            let (cols, rows) = preview_grid(ctx, st.windows_on(id, ctx.monitor).len());
-            let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            let width = cols as f32 * (PREVIEW.0 + PREVIEW_GAP) + 2.0 * PREVIEW_PAD;
-            let height = rows as f32 * (PREVIEW.1 + PREVIEW_GAP) + 2.0 * PREVIEW_PAD + keys;
+            let (f, list) = (frame(st), st.windows_on(id, ctx.monitor));
+            let (cols, rows) = preview_grid(ctx, list.len(), f);
+            let own = buttons_height(st, &list);
+            let keys = if own == 0.0 && preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
+            let width = cols as f32 * (f.cell.0 + f.gap) + 2.0 * f.pad;
+            let height = rows as f32 * (f.cell.1 + own + f.gap) + 2.0 * f.pad + keys;
             (width.min(ctx.w - 2.0 * crate::layout::MARGIN), height.min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + if st.stats.gpu.as_ref().is_some_and(|g| g.mem_total > 0) { 68.0 } else { 0.0 } + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -72,7 +112,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
-                preview(ui, w, ui.p.area(), false, None);
+                preview(ui, w, ui.p.area(), false, None, FRAME);
             }
             return;
         }
@@ -85,21 +125,36 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
+            top(ui, a, Top::Memory);
         }
-        Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+        Island::Cpu | Island::Gpu => {
+            let card = st.stats.gpu.clone().filter(|_| i == Island::Gpu).unwrap_or_default();
+            let (v, history) = if i == Island::Cpu { (st.stats.cpu, &st.cpu) } else { (card.load, &st.gpu) };
+            title(ui, &mut a, if i == Island::Cpu { tr("Processor") } else { "GPU" }, &card.name);
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
             r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+            ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut h: Vec<f32> = history.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+            if card.mem_total > 0 {
+                let r = a.cut_top(56.0);
+                a.cut_top(12.0);
+                ui.card(r);
+                let mut q = r.inset(14.0, 10.0);
+                let mut t = q.cut_top(20.0);
+                let v = card.mem_used as f32 / card.mem_total as f32;
+                ui.right(&format!("{} / {}", bytes(card.mem_used), bytes(card.mem_total)), t.cut_right(150.0), 12.5, 400, c.dim);
+                ui.text(tr("Memory"), t, 13.0, 600, c.text);
+                let b = rect(q.x, q.bottom() - 8.0, q.w, 7.0);
+                ui.p.fill(b, 3.5, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+            }
+            top(ui, a, if i == Island::Cpu { Top::Cpu } else { Top::Gpu });
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -180,9 +235,14 @@ fn share(v: f32) -> String {
     let s = if p < 9.95 { format!("{p:.1}") } else { format!("{p:.0}") };
     desktop_bar_core::i18n::percent(if desktop_bar_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, by: Top) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    let (memory, name) = match by {
+        Top::Memory => (true, tr("Takes the most memory")),
+        Top::Cpu => (false, tr("Works the hardest")),
+        Top::Gpu => (false, tr("Uses the GPU most")),
+    };
+    ui.text(name, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
@@ -465,43 +525,73 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let list = st.windows_on(id, ui.ctx.monitor);
     let mut area = ui.p.area();
     let player = preview_player(st, id);
-    if let Some(p) = player {
+    let f = frame(st);
+    let own = buttons_height(st, &list);
+    // A player's own buttons say the same, so not twice.
+    if let Some(p) = player.filter(|_| own == 0.0) {
         let keys = area.cut_bottom(TRANSPORT).offset(0.0, -10.0);
         let cmd = |b| Cmd::Preview(p.key, b);
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let (cols, mut rows) = preview_grid(ui.ctx, list.len());
+    let (cols, mut rows) = preview_grid(ui.ctx, list.len(), f);
     let mut range = 0..list.len();
-    if (area.h - 2.0 * PREVIEW_PAD) / (rows as f32) < 76.0 && rows > 1 {
-        rows = (((area.h - 2.0 * PREVIEW_PAD - super::switcher::PAGER) / 88.) as usize).max(1);
+    if (area.h - 2.0 * f.pad) / (rows as f32) < 76.0 + own && rows > 1 {
+        rows = (((area.h - 2.0 * f.pad - super::switcher::PAGER) / (88. + own)) as usize).max(1);
         range = super::switcher::page(ui, &mut area, list.len(), cols * rows, st.preview_start);
     }
-    let step_x = ((area.w - 2.0 * PREVIEW_PAD) / cols as f32).min(PREVIEW.0 + PREVIEW_GAP);
-    let step_y = ((area.h - 2.0 * PREVIEW_PAD) / rows as f32).min(PREVIEW.1 + PREVIEW_GAP);
+    let step_x = ((area.w - 2.0 * f.pad) / cols as f32).min(f.cell.0 + f.gap);
+    let step_y = ((area.h - 2.0 * f.pad) / rows as f32).min(f.cell.1 + own + f.gap);
     for (n, w) in list[range].iter().enumerate() {
-        let x = PREVIEW_PAD + (n % cols) as f32 * step_x;
-        let y = PREVIEW_PAD + (n / cols) as f32 * step_y;
-        let r = rect(x, y, step_x, step_y).inset(PREVIEW_GAP / 2.0, PREVIEW_GAP / 2.0);
+        let x = f.pad + (n % cols) as f32 * step_x;
+        let y = f.pad + (n / cols) as f32 * step_y;
+        let mut r = rect(x, y, step_x, step_y).inset(f.gap / 2.0, f.gap / 2.0);
         let on = w.hwnd == st.active;
         if on {
-            ui.p.fill(r, 15.0, c.accent.alpha(0.18));
+            ui.p.fill(r, f.radius, c.accent.alpha(0.18));
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
-        preview(ui, w, r, true, player);
+        ui.spot(r, &w.title, f.radius, Act::Window(w.hwnd)).role = Role::Radio(on);
+        let keys = r.cut_bottom(own);
+        preview(ui, w, r, true, player, f);
+        window_keys(ui, w.hwnd, keys);
+    }
+}
+/// The buttons a program has for this window, with its own pictures.
+fn window_keys(ui: &mut Ui, window: isize, r: Rect) {
+    if r.h <= 0.0 {
+        return;
+    }
+    let (st, c, f) = (ui.st, ui.c, frame(ui.st));
+    let list: Vec<_> = window_buttons(st, window).collect();
+    let (side, gap) = (f.keys * 0.78, f.keys * 0.06);
+    let side = side.min((r.w - 2.0 * f.edge) / list.len().max(1) as f32 - gap);
+    let mut x = r.cx() - (list.len() as f32 * (side + gap) - gap) / 2.0;
+    for b in list {
+        let at = rect(x, r.cy() - side / 2.0, side, side);
+        x += side + gap;
+        let radius = side * 0.28;
+        if !b.inert {
+            ui.p.fill(at, radius, c.text.alpha(if b.disabled { 0.03 } else { 0.08 }));
+        }
+        if let Some(p) = st.icon(&crate::icons::button(window, Some(b.id))) {
+            ui.p.image_fit(&p, at.center(f.icon, f.icon), if b.disabled { 0.35 } else { 1.0 });
+        }
+        if !b.disabled && !b.inert {
+            ui.spot(at, &b.tip, radius, Act::WindowButton(window, b.id, b.dismiss)).tip = Some(b.tip.clone()).filter(|t| !t.is_empty());
+        }
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
-fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
-    let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>, f: Frame) {
+    let mut h = rect(r.x + f.edge + 2.0, r.y + f.head * 0.12, r.w - f.edge - 6.0, f.head * 0.82);
     if closes {
-        let x = h.cut_right(26.0);
-        ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
+        let x = h.cut_right(f.icon + 9.0);
+        ui.icon_button(x.center(f.icon + 7.0, f.icon + 7.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
-    ui.picture(&ui.st.window_icon(w.hwnd), h.cut_left(18.0).center(17.0, 17.0));
+    ui.picture(&ui.st.window_icon(w.hwnd), h.cut_left(f.icon + 1.0).center(f.icon, f.icon));
     h.cut_left(6.0);
-    ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    ui.text(&w.title, h, f.text, 400, ui.c.text);
+    let shot = rect(r.x + f.edge, r.y + f.head, r.w - 2.0 * f.edge, r.h - f.head - f.edge);
     if w.minimized {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h.min(shot.w) > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
@@ -639,7 +729,7 @@ mod tests {
         assert_eq!(size(&st, ctx, &what), (964.0, 196.0));
         ctx.w /= 1.5;
         ctx.h /= 1.5;
-        assert_eq!(preview_grid(ctx, 4), (3, 2));
+        assert_eq!(preview_grid(ctx, 4, FRAME), (3, 2));
         assert_eq!(size(&st, ctx, &what), (728.0, 372.0));
     }
 
@@ -654,5 +744,27 @@ mod tests {
         st.cfg.home.media = true;
         ctx.h = 300.0;
         assert_eq!(size(&st, ctx, &what).1, 210.0);
+    }
+
+    #[test]
+    fn the_smallest_preview_is_as_large_as_in_windows() {
+        let mut st = example();
+        st.cfg.home.media = false;
+        st.cfg.general.panel_size = Size::Veyqn;
+        let ctx = Ctx { w: 2400.0, h: 1350.0, monitor: 1, apps: 1 };
+        let real = |st: &State| {
+            let (w, h) = size(st, ctx, &What::Windows("Player".into()));
+            ((w * 0.8).round(), (h * 0.8).round())
+        };
+        assert_eq!(real(&st), (216.0, 150.0));
+        let button = |id, hidden| desktop_bar_platform::thumbbar::Button { id, hidden, ..Default::default() };
+        st.buttons.insert(1, vec![button(1, true)]);
+        assert_eq!(real(&st), (216.0, 150.0), "nothing to press");
+        st.buttons.insert(1, vec![button(1, true), button(2, false)]);
+        assert_eq!(real(&st), (216.0, 186.0));
+        // The program's own buttons take the place of those for its music.
+        st.cfg.home.media = true;
+        assert!(preview_player(&st, "Player").is_some());
+        assert_eq!(real(&st), (216.0, 186.0));
     }
 }

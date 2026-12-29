@@ -4,7 +4,7 @@ use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
 use crate::panel_leave::Event as LeaveEvent;
 use crate::state::*;
-use crate::surface::{Place, Poke};
+use crate::surface::{Cx, Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
@@ -504,7 +504,7 @@ impl App {
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             s.page.press(cx, place, at.map(|(x, y)| s.inside(x, y)))?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
-                Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
+                Some(key) => s.page.poke(&Cx { motion: cx.motion.click(), ..*cx }, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                 None => Ok(()),
             }
         });
@@ -515,10 +515,11 @@ impl App {
     }
     /// The glass gives way a little under the finger.
     fn squeeze(&mut self, n: usize, slot: Slot, down: bool) {
-        let on = if down { self.motion.feedback() } else { self.motion.bounce() };
+        let motion = self.motion.click();
+        let on = if down { motion.feedback() } else { motion.bounce() };
         let island = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(i)) if *i != Island::Apps);
         // Letting go always counts, whatever the island has become since.
-        if !down || island && !self.motion.reduced {
+        if !down || island && !motion.reduced {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.glass.press(down, on));
         }
     }

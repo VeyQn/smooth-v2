@@ -32,6 +32,7 @@ fn glyph(i: Island) -> char {
         Island::Batteries => g::BATTERY[7],
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
+        Island::Gpu => g::GPU,
         Island::Disk => g::DISK,
         Island::Network => g::NETWORK,
         Island::Ai => g::BOLT,
@@ -101,10 +102,10 @@ pub fn body(ui: &mut Ui) {
 
     let mut intro = a.cut_top(48.0);
     let confirm = st.editor.confirm;
-    let reset = if confirm { tr("Confirm reset") } else { tr("Reset") };
+    let reset = if confirm { tr("Confirm reset") } else { tr("Reset layout") };
     let w = ui.p.measure(reset, 13.0, 600).ceil() + 42.0;
     let button = intro.cut_right(w).center(w, 30.0);
-    ui.button(button, Some(g::REFRESH), reset, if confirm { Kind::Primary } else { Kind::Quiet }, action(Edit::Reset));
+    ui.button(button, Some(g::REFRESH), reset, if confirm { Kind::Primary } else { Kind::Normal }, action(Edit::Reset));
     if confirm {
         let w = ui.p.measure(tr("Cancel"), 13.0, 600).ceil() + 22.0;
         ui.button(intro.cut_right(w).center(w, 30.0), None, tr("Cancel"), Kind::Normal, action(Edit::Pick(chosen)));

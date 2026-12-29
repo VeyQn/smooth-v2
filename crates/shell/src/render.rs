@@ -51,6 +51,7 @@ pub fn run(args: &[String]) -> Result<()> {
             st.admin_key = crate::admin_key::Status::Active;
         }
         st.cfg.general.size = size;
+        st.cfg.general.panel_size = st.cfg.general.size;
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "game-notification" {
             let n = st.notes.first().ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
@@ -77,6 +78,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let staged = || {
                 let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
                 st.cfg.general.size = size;
+                st.cfg.general.panel_size = st.cfg.general.size;
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
                     let tint = desktop_bar_core::color::accent(&p.rgba());
                     st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
@@ -153,6 +155,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         let size = st.cfg.general.size;
         st.cfg = Config::default();
         st.cfg.general.size = size;
+        st.cfg.general.panel_size = st.cfg.general.size;
         st.accounts.clear();
         st.found = Default::default();
     }
@@ -324,6 +327,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let size = st.cfg.general.size;
             st.cfg = Config::default();
             st.cfg.general.size = size;
+            st.cfg.general.panel_size = st.cfg.general.size;
             st.cfg.bar.all_screens = true;
             st.displays = vec![(1, "DISPLAY1".into()), (2, "DISPLAY2".into())];
             match name {
@@ -364,6 +368,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
             st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+            What::Windows(id.into())
+        }
+        "call-preview" => {
+            let id = "MSEdge";
+            st.owner.insert(401, id.into());
+            st.wins.push(os::wins::Win { hwnd: 401, title: "#general-chat | Weekend plans".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor: 1 });
+            let keys =
+                [("Camera", "Microsoft.Windows.Explorer"), ("Mute", r"C:\Windows\System32\notepad.exe"), ("Deafen", r"C:\Windows\System32\mstsc.exe"), ("Leave", r"C:\Windows\System32\Taskmgr.exe")];
+            let keys = keys.iter().zip(0..).map(|((tip, icon), n)| {
+                let p = crate::icons::load(icon, None);
+                st.icons.borrow_mut().insert(crate::icons::button(401, Some(n)), p.map(|p| Bitmap::new(p.w, p.h, p.bgra.clone())));
+                os::thumbbar::Button { id: n, tip: tip.to_string(), disabled: n == 3, ..Default::default() }
+            });
+            let keys = keys.collect();
+            st.buttons.insert(401, keys);
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
@@ -649,7 +668,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| s.paint(p, &st.pal, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| s.paint(p, &st.pal, p.area(), scale))?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -691,7 +710,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         for s in &out.sprites {
-            s.paint(p, &st.pal, s.r);
+            s.paint(p, &st.pal, s.r, p.scale);
         }
         if let Some((r, c)) = out.wave {
             for (i, level) in [0.54, 0.88, 0.64, 0.96, 0.43, 0.63, 0.26].into_iter().enumerate() {
@@ -773,7 +792,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None).places;
                 for (i, r) in all {
-                    let r = r.offset(0.0, h - ctx.h);
+                    let r = if st.cfg.bar.edge == desktop_bar_core::config::Edge::Bottom { r.offset(0.0, h - ctx.h) } else { r };
                     let what = What::Island(i);
                     glass(p, st, r, views::radius(&what, r.h));
                     view(p, st, ctx, &what, r);
@@ -918,7 +937,16 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats = os::stats::Stats {
+        cpu: 0.41,
+        mem_used: 27 * GB,
+        mem_total: 32 * GB,
+        disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)],
+        down: 1.4e6,
+        up: 9.2e4,
+        gpu: Some(os::gpu::Gpu { name: "NVIDIA GeForce RTX 3060".into(), load: 0.37, mem_used: 7 * GB, mem_total: 12 * GB }),
+    };
+    st.gpu = (0..60).map(|i| 0.3 + 0.12 * (i as f32 * 0.22).sin()).collect();
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]

@@ -56,7 +56,7 @@ Quitting the bar or turning off **Windows key** stops the helper. Only the helpe
 
 ### Layout and apps
 
-**Bar size** changes only the bar. **Menus and Alt+Tab size** changes everything that opens beside it.
+**Bar size** changes only the bar. **Menu size** changes menus, panels and Settings, and **Alt+Tab size** only Alt+Tab.
 
 Choose **Settings → General → Bar size → Veyqn** to match the height of the small Windows 10 taskbar. At 100% scaling it uses 30 pixels, compared with 51 for Small. Default app icons are 16 pixels wide, spaced 37 pixels center to center. To reserve that space, turn on **Replace the taskbar**, set **Hide by itself** to **Never** and enable **Keep space for the bar**. If Windows already moved desktop shortcuts, you may need to move them back once.
 
@@ -68,7 +68,7 @@ New profiles use a top bar, floating panels, Normal size, dark live glass and re
 
 Right-click the bar and choose **Edit layout**. Drag Apps or another widget between Left, Center and Right. Choose Custom, Minimal, Productivity or macOS. Change spacing, choose a widget size, join compatible neighbors or hide widgets. **Auto-collapse** shrinks widgets when space is tight. **Lock layout** prevents accidental dragging. Use the display selector for a separate arrangement on each monitor. Export and import here share just one widget layout in a separate local JSON file.
 
-Scroll over Apps to reach more icons or search the overflow. Right-click a pin to start a folder. **Settings → Bar** offers compact icons and a review of Windows taskbar pins you can add. Start also finds local desktop and Start menu shortcuts, Epic installations and supported game links.
+The bar shows running apps. The button with three dots opens all of them, with a switch to **Show all apps on the bar**. Scroll over Apps to reach more icons or search the overflow. Right-click a pin to start a folder. **Settings → Bar** offers compact icons and a review of Windows taskbar pins you can add. Start also finds local desktop and Start menu shortcuts, Epic installations and supported game links.
 
 ### Recycle Bin
 
@@ -124,7 +124,7 @@ The button needs a visible pointer and a game that lets Windows show overlays. G
 
 With **Show in the pill** enabled, an incoming notification in a recognized fullscreen game appears by itself at the top center, including when the bar uses the bottom edge. It fades after your usual notification duration and never intercepts a click. Desktop Bar respects its Do Not Disturb mode, active focus timers and muted senders. It skips recognized verification codes. Other notifications can contain personal text, so turn on Do Not Disturb when streaming or sharing a screen.
 
-When enabled in **Edit layout**, **Show desktop** keeps its place even with long app lists. On Windows 10, if the same fullscreen game still covers the desktop after a click, Desktop Bar asks that game to minimize once. Use its app icon or Alt+Tab to return.
+**Show desktop** is on the bar by default and can be hidden in **Edit layout**. It keeps its place even with long app lists. On Windows 10, if the same fullscreen game still covers the desktop after a click, Desktop Bar asks that game to minimize once. Use its app icon or Alt+Tab to return.
 
 Desktop Bar hides for fullscreen games and videos. On Windows 11, it keeps the existing work area when a game already fills the display. If the game opens displaced or needs more room, the bar releases that edge. The bar returns when you switch back to a normal window. On Windows 11, switching away from a borderless fullscreen game leaves the game at the monitor origin behind the new window. Other displays keep their own bars. You can open Settings on the free display while a game is running. A game dialog or a change of focus on another screen leaves the fullscreen display clear. Regular maximized windows still respect **Keep space for the bar**.
 

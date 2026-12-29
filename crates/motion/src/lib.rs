@@ -147,9 +147,20 @@ pub struct Motion {
     pub speed: Speed,
     /// Windows' "Animation effects" is off: everything arrives at once.
     pub reduced: bool,
+    /// The same only for what answers the pointer, or a click.
+    pub still_hover: bool,
+    pub still_click: bool,
 }
 
 impl Motion {
+    /// For what happens under the pointer.
+    pub fn hover(self) -> Self {
+        Self { reduced: self.reduced || self.still_hover, ..self }
+    }
+    /// For what a click does to the thing clicked.
+    pub fn click(self) -> Self {
+        Self { reduced: self.reduced || self.still_click, ..self }
+    }
     fn k(&self) -> f32 {
         match self.speed {
             Speed::Relaxed => 0.72,
@@ -291,6 +302,15 @@ mod tests {
         assert!((x - x2).abs() < 1e-3 && (v - v2).abs() < 1e-2 && v > 0.0);
     }
 
+    #[test]
+    fn hover_and_click_are_stilled_apart_from_the_rest() {
+        let m = Motion { still_hover: true, ..Default::default() };
+        assert!(m.hover().feedback().is_none() && m.click().feedback().is_some() && m.panel().is_some());
+        let m = Motion { still_click: true, ..Default::default() };
+        assert!(m.click().hop().is_zero() && m.click().bloom().is_zero() && m.hover().follow().is_some() && !m.hop().is_zero());
+        let m = Motion { reduced: true, ..Default::default() };
+        assert!(m.hover().reduced && m.click().reduced);
+    }
     #[test]
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };

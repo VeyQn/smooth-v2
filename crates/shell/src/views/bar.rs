@@ -254,6 +254,7 @@ fn compact(ui: &mut Ui, i: Island) {
         Island::Disk => g::DISK,
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
+        Island::Gpu => g::GPU,
         Island::Network => g::NETWORK,
         Island::Ai => g::BOLT,
         Island::ScreenTime => g::CLOCK,
@@ -326,6 +327,7 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Gpu => s.gpu.as_ref().map_or("–".into(), |g| percent(g.load)),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
@@ -371,6 +373,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         }),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
+        Island::Gpu => Some(("GPU".into(), Act::Toggle(What::Widget(i)))),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
@@ -586,14 +589,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
         }
-        Island::Cpu => {
-            let v = st.stats.cpu;
-            f.icon(g::CPU, 15.0, c.dim);
-            f.gap(7.0);
-            f.sized(&percent(v), "100%", 13.0, 600, c.text);
+        Island::Cpu | Island::Gpu => {
+            let (v, history) = if i == Island::Cpu { (Some(st.stats.cpu), &st.cpu) } else { (st.stats.gpu.as_ref().map(|g| g.load), &st.gpu) };
+            if i == Island::Cpu {
+                f.icon(g::CPU, 15.0, c.dim);
+                f.gap(7.0);
+            } else {
+                // There is no symbol for it that everyone knows.
+                f.text("GPU", 11.5, 600, c.dim);
+                f.gap(6.0);
+            }
+            f.sized(&v.map_or("–".into(), percent), "100%", 13.0, 600, c.text);
+            let v = v.unwrap_or(0.0);
             f.gap(8.0);
             f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+                let mut h: Vec<f32> = history.iter().copied().collect();
                 while h.len() < 30 {
                     h.insert(0, 0.0);
                 }
@@ -705,13 +715,67 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
+/// Whether some apps are left off the bar for not running, so that it needs the button for more.
+pub fn dock_more(st: &State, monitor: isize) -> bool {
+    !st.cfg.dock.all_apps && st.tasks_on(monitor).iter().any(|t| t.windows.is_empty())
+}
+
+/// How many of `n` apps fit, with the button for more if there is something behind it.
+pub fn dock_fit(n: usize, more: bool, slot: f32, pad: f32, room: f32) -> usize {
+    if more {
+        n.min(((room - pad) / slot - 1.0).floor().max(0.0) as usize)
+    } else {
+        desktop_bar_core::layout::fit_apps(n, slot, pad, room)
+    }
+}
+
 pub fn dock_count(st: &State, monitor: isize) -> usize {
-    let tasks = st.tasks_on(monitor);
+    let tasks = st.bar_tasks(monitor);
     if st.cfg.dock.folders.is_empty() {
         tasks.len()
     } else {
         st.cfg.dock.project(&tasks).len()
     }
+}
+
+/// The room beside the buttons at both ends together. The square buttons of the small
+/// Windows taskbar need more of it, or their corners would leave the round end of the bar.
+pub fn dock_ends(st: &State) -> f32 {
+    if st.cfg.general.size == Size::Veyqn {
+        15.0
+    } else {
+        10.0
+    }
+}
+
+/// Where an app's button lies on whole pixels: the tile, the picture in the middle of it, and the
+/// line below, which is as wide as the tile for the app in use. `k`: pixels in one unit.
+struct AppButton {
+    tile: Rect,
+    icon: Rect,
+    line: Rect,
+}
+fn app_button(st: &State, r: Rect, slot: f32, icon: f32, on: bool, k: f32) -> AppButton {
+    let (x, y, bottom) = ((r.x * k).round(), (r.y * k).round(), (r.bottom() * k).round());
+    let side = (icon * k).round();
+    // The same width for every app, and even around the picture.
+    let even = |outer: f32| outer - (outer - side).rem_euclid(2.0);
+    let units = |x: f32, y: f32, w: f32, h: f32| rect(x / k, y / k, w / k, h / k);
+    let native = st.cfg.general.size == Size::Veyqn;
+    let w = even((slot * k + 0.01).floor() - if native { 1.0 } else { (4.0 * k).round() });
+    let x = if native { x } else { x + (((slot * k).round() - w) / 2.0).round() };
+    let edge = k.round().max(1.0);
+    let tile = units(x, y + edge, w, bottom - y - 2.0 * edge);
+    let picture = units(x + (w - side) / 2.0, y + ((bottom - y - side) / 2.0).round(), side, side);
+    let line = if native {
+        // As in Windows 10: flush with the tile, and a little shorter for the others.
+        let (short, h) = (if on { 0.0 } else { (5.0 * k).round() }, (2.5 * k).round().max(1.0));
+        units(x + short, bottom - edge - h, w - 2.0 * short, h)
+    } else {
+        let w = slot - if on { 10.0 } else { 16.0 };
+        rect(tile.cx() - w / 2.0, r.bottom() - 4.1, w, 2.6)
+    };
+    AppButton { tile, icon: picture, line }
 }
 
 pub fn dock_slot(st: &State, monitor: isize) -> f32 {
@@ -743,26 +807,28 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     let plan = st.cfg.bar.plan(st.display_key(ctx.monitor));
     let (slot, icon) = dock_metrics(st, plan.width(Island::Apps));
-    let tasks = st.tasks_on(ctx.monitor);
+    let native = st.cfg.general.size == Size::Veyqn;
+    let round = if native { 0.0 } else { 11.0 };
+    let tasks = st.bar_tasks(ctx.monitor);
     let items = st.cfg.dock.project(&tasks);
-    let overflow = ctx.apps < items.len();
+    let overflow = ctx.apps < items.len() || dock_more(st, ctx.monitor);
     // Layout can measure several trial placements. Only painting the final
     // one is allowed to move this screen's viewport.
     if f.ui.is_none() {
-        f.gap(10.0 + slot * (1 + items.len().min(ctx.apps) + usize::from(overflow)) as f32);
+        f.gap(dock_ends(st) + slot * (1 + items.len().min(ctx.apps) + usize::from(overflow)) as f32);
         return;
     }
     f.gap(5.0);
     f.add(slot, |ui, r| {
         let mark = if st.cfg.general.size == Size::Veyqn { icon / 0.78 } else { icon };
-        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark).offset(0.0, -1.0), draw: Drawn::Mark, badge: Badge::None, magnify: true });
+        ui.out.sprites.push(Sprite { key: START.into(), r: r.center(mark, mark), draw: Drawn::Mark, badge: Badge::None, magnify: true });
         let s = ui.spot(r, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
     // A previously empty dock may gain its first task during an open
     // panel. Keep Start usable without drawing a button outside the glass.
-    if f.ui.as_ref().is_some_and(|ui| ui.p.area().w + 0.01 < 10.0 + 2.0 * slot) {
+    if f.ui.as_ref().is_some_and(|ui| ui.p.area().w + 0.01 < dock_ends(st) + 2.0 * slot) {
         return;
     }
     let visible = st.dock.view(ctx.monitor, &items, ctx.apps, st.active);
@@ -780,7 +846,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     let name = st.app_name(&t.id);
                     let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
                     let label = badge.label(&name);
-                    let s = ui.spot(r, &format!("{label}{open}"), 11.0, Act::App(t.id.clone()));
+                    let s = ui.spot(r, &format!("{label}{open}"), round, Act::App(t.id.clone()));
                     s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
                     s.tip = Some(label);
                     if !plan.locked {
@@ -797,13 +863,19 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 Item::Group(name, members) => {
                     let key = format!("dock-folder:{name}");
                     let label = badge.label(name);
-                    let s = ui.spot(r, &label, 11.0, crate::dock::Page::Folder(name.to_string()).action());
+                    let s = ui.spot(r, &label, round, crate::dock::Page::Folder(name.to_string()).action());
                     s.alt = crate::dock::Page::Edit(Some(name.to_string())).action();
                     s.tip = Some(label);
                     s.pic = Some(key.clone());
                     (key, super::dock::folder_icon(st, members.iter().copied(), opacity), members.iter().map(|t| t.windows.len()).sum())
                 }
             };
+            let k = ui.p.scale;
+            let at = app_button(st, r, slot, icon, on, k);
+            if on {
+                // As high as the bar, and round enough for its ends.
+                ui.p.fill(at.tile, if native { 0.0 } else { 10.0 }, c.text.alpha(0.13));
+            }
             // Fade towards the next slot, leaving both the start mark and the
             // overflow button completely opaque and independently clickable.
             for (edge, x, start) in [(left, r.x, true), (right, r.right() - 9.0, false)] {
@@ -814,23 +886,18 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     ui.p.fill_gradient(rect(x, r.y + 5.0, 9.0, r.h - 10.0), 2.0, &stops, true);
                 }
             }
-            ui.out.sprites.push(Sprite { key: key.clone(), r: r.center(icon, icon).offset(0.0, -1.0).inset(-ICON_PAD, -ICON_PAD), draw, badge, magnify: true });
+            ui.out.sprites.push(Sprite { key: key.clone(), r: at.icon.inset(-icon_pad(k), -icon_pad(k)), draw, badge, magnify: true });
             if windows > 0 {
-                let w = if on {
-                    16.0
-                } else if windows > 1 {
-                    9.0
-                } else {
-                    4.0
-                };
-                let col = if alert {
-                    c.warn
-                } else if on {
-                    c.accent
-                } else {
-                    c.faint
-                };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), badge: Badge::None, magnify: false });
+                // As on the Windows taskbar: a line for every running app, a longer
+                // one for the app in use, and a second piece for more windows.
+                let col = if alert { c.warn } else { c.accent };
+                let (line, w) = (at.line, at.line.w);
+                let tail = if windows > 1 { (6.0 * k).round() / k } else { 0.0 };
+                let mut mark = |key: String, x: f32, w: f32, col: Color| ui.out.sprites.push(Sprite { key, r: rect(x, line.y, w, line.h), draw: Drawn::Dot(col), badge: Badge::None, magnify: false });
+                mark(format!("dot:{key}"), line.x, if tail > 0.0 { w - tail - if native { 1.0 / k } else { 2.0 } } else { w }, col);
+                if tail > 0.0 {
+                    mark(format!("more:{key}"), line.right() - tail, tail, col.alpha(0.6));
+                }
             }
         });
     }
@@ -839,12 +906,16 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let hidden = items[..visible.start].iter().chain(&items[visible.end..]);
             let alert = hidden.clone().any(|item| item.any(|t| st.alert(t)));
             let badge = hidden.fold(Badge::None, |b, item| b.combine(st.badge(item)));
+            // What is not running can still have something unread.
+            let all = st.tasks_on(ctx.monitor);
+            let resting = all.iter().filter(|t| !st.cfg.dock.all_apps && t.windows.is_empty());
+            let badge = resting.fold(badge, |b, t| b.combine(st.badge(&Item::App(t))));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             draw_badge(ui.p, &c, badge, r.center(20.0, 20.0));
             ui.spot(r, &badge.label(tr("More apps")), 11.0, crate::dock::Page::All.action()).tip = Some(badge.label(tr("Show all apps")));
         });
     }
-    f.gap(5.0);
+    f.gap(dock_ends(st) - 5.0);
 }
 
 /// What an agent is up to.
@@ -951,7 +1022,7 @@ fn pill(f: &mut Flow, st: &State) {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (lines(r).0, Some(lines(r).1)) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
+                if full > r.w && st.cfg.look.marquee && st.cfg.look.animations && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
                 } else {
                     ui.p.text(&t.title, title, style);
@@ -1138,6 +1209,38 @@ mod tests {
     }
 
     #[test]
+    fn app_buttons_line_up_like_the_windows_taskbar() {
+        use super::*;
+        let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.general.size = Size::Veyqn;
+        for width in [Width::Small, Width::Normal, Width::Large] {
+            let (slot, icon) = dock_metrics(&st, width);
+            for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let k = Size::Veyqn.factor() * dpi;
+                let h = crate::layout::band(&st).button;
+                let mut first = None;
+                for n in 0..12 {
+                    let r = rect(5.0 + slot * n as f32, 0.0, slot, h);
+                    let whole = |r: Rect| [r.x, r.y, r.right(), r.bottom()].iter().all(|v| (v * k - (v * k).round()).abs() < 0.01);
+                    let on = app_button(&st, r, slot, icon, true, k);
+                    let off = app_button(&st, r, slot, icon, false, k);
+                    assert!(whole(on.tile) && whole(on.icon) && whole(on.line) && whole(off.line), "{width:?} {dpi} {n}");
+                    assert!((on.line.x - on.tile.x).abs() < 0.01 && (on.line.w - on.tile.w).abs() < 0.01 && (on.line.bottom() - on.tile.bottom()).abs() < 0.01);
+                    for a in [on.icon, on.line, off.icon, off.line] {
+                        assert!((a.cx() - on.tile.cx()).abs() < 0.01, "{width:?} {dpi} {n}");
+                    }
+                    assert!(on.icon.bottom() <= on.line.y && off.line.w < on.line.w);
+                    assert!((on.tile.w - *first.get_or_insert(on.tile.w)).abs() < 0.01);
+                    if (width, dpi) == (Width::Normal, 1.0) {
+                        assert_eq!([on.tile.w, on.icon.w, on.line.w, off.line.w, on.line.h].map(|v| (v * k).round()), [36.0, 16.0, 36.0, 28.0, 2.0]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn merged_rings_keep_one_square_even_in_compact_groups() {
         use super::*;
         use desktop_bar_core::arrange::Zone;
@@ -1208,6 +1311,7 @@ mod tests {
         let look = desktop_bar_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         st.displays.push((2, "Second".into()));
+        st.cfg.dock.all_apps = true;
         st.tasks = (0..70).map(|i| Task { id: i.to_string(), windows: vec![], pinned: true }).collect();
         let pins: Vec<_> = st.tasks.iter().map(|t| t.id.clone()).collect();
         st.cfg.dock.save(None, "Work", pins[..11].to_vec(), &pins);

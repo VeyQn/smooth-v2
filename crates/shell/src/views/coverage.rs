@@ -40,6 +40,7 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
     st.display_info =
         vec![DisplayInfo { width: 1920, height: 1080, scale: 100, reserved: 58, state: "Space reserved" }, DisplayInfo { width: 2560, height: 1440, scale: 150, reserved: 0, state: "Fullscreen" }];
     st.style_undo = Some(desktop_bar_core::preset::BarStyle::capture(&st.cfg));
+    st.reset_undo = Some(Box::default());
     st.cfg.home.notifications = true;
     st.cfg.feeds.clipboard = true;
     st.stats.disks = vec![Default::default(); 6];
@@ -84,7 +85,9 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         .map(What::Menu),
     );
     pages.extend([Quick::Main, Quick::Wifi, Quick::Bluetooth, Quick::Sound, Quick::Microphone, Quick::Power, Quick::Tray].map(What::Quick));
-    pages.extend([Island::Memory, Island::Cpu, Island::Network, Island::Disk, Island::Apps, Island::ScreenTime, Island::Downloads, Island::Bin, Island::Batteries, Island::Ai].map(What::Widget));
+    pages.extend(
+        [Island::Memory, Island::Cpu, Island::Gpu, Island::Network, Island::Disk, Island::Apps, Island::ScreenTime, Island::Downloads, Island::Bin, Island::Batteries, Island::Ai].map(What::Widget),
+    );
     pages.extend(Page::ALL.map(What::Settings));
     pages.extend([What::Shot, What::Windows("example".into()), What::Switcher]);
     let mut issues = vec![];
@@ -110,6 +113,9 @@ fn scaled_desktops_keep_controls_reachable() -> windows::core::Result<()> {
         let scale = dpi * size.factor();
         let ctx = Ctx { apps: 5, monitor: 2, w: width / scale, h: height / scale };
         for edge in [Edge::Top, Edge::Bottom] {
+            // Both forms of each reset have to fit.
+            st.reset_confirm = edge == Edge::Top;
+            st.editor.confirm = edge == Edge::Top;
             st.cfg.bar.edge = edge;
             st.admin_key = if edge == Edge::Top { crate::admin_key::Status::Off } else { crate::admin_key::Status::Active };
             st.key_setup = if edge == Edge::Top { crate::key_task::Setup::Off } else { crate::key_task::Setup::Installed };

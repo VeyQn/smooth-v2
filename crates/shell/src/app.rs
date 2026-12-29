@@ -684,7 +684,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || self.visible && self.screens.iter().any(|s| s.side == Side::Here && self.st.order_on(s.m.id).iter().any(measured));
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -810,13 +810,16 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let disk_bar = self.visible && self.screens.iter().any(|s| s.side == Side::Here && self.st.order_on(s.m.id).contains(&Island::Disk));
+                let on_bar = |i: Island| self.visible && self.screens.iter().any(|s| s.side == Side::Here && self.st.order_on(s.m.id).contains(&i));
+                let disk_bar = on_bar(Island::Disk);
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
+                    gpu: widget == Some(Island::Gpu) || on_bar(Island::Gpu),
                     top: match widget {
-                        Some(Island::Memory) => Some(true),
-                        Some(Island::Cpu) => Some(false),
+                        Some(Island::Memory) => Some(os::stats::Top::Memory),
+                        Some(Island::Cpu) => Some(os::stats::Top::Cpu),
+                        Some(Island::Gpu) => Some(os::stats::Top::Gpu),
                         _ => None,
                     },
                 };
@@ -1167,8 +1170,15 @@ impl App {
     }
     /// Let the icon of an app feel something, wherever it can be seen.
     pub fn poke(&mut self, id: &str, p: Poke) {
+        self.poke_with(id, p, self.motion);
+    }
+    /// The same as the answer to a click on it.
+    pub fn poke_clicked(&mut self, id: &str, p: Poke) {
+        self.poke_with(id, p, self.motion.click());
+    }
+    fn poke_with(&mut self, id: &str, p: Poke, motion: Motion) {
         for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
-            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
+            let _ = s.with(&self.st, motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
     }
     /// The icon hops until the app has a new window, or it takes too long.
@@ -1188,12 +1198,12 @@ impl App {
             let on = *left > 0 && self.open_windows(id) <= *had;
             if on {
                 *left -= 1;
-                self.poke(id, Poke::Hop(LEAP));
+                self.poke_clicked(id, Poke::Hop(LEAP));
             }
             on
         });
         self.starting = list;
-        let time = self.motion.hop();
+        let time = self.motion.click().hop();
         if !self.starting.is_empty() && !time.is_zero() {
             self.after(Tick::Hop, time.as_millis() as u64 + 40);
         }
@@ -1342,6 +1352,13 @@ impl App {
             Msg::Stats(s, top) => {
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
+                match &s.gpu {
+                    Some(g) => st.gpu.push_back(g.load),
+                    None => st.gpu.clear(),
+                }
+                while st.gpu.len() > 60 {
+                    st.gpu.pop_front();
+                }
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
                 }
@@ -1528,7 +1545,9 @@ impl App {
                 MotionSpeed::Normal => Speed::Normal,
                 MotionSpeed::Snappy => Speed::Snappy,
             },
-            reduced: !sys.animations,
+            reduced: !sys.animations || !cfg.look.animations,
+            still_hover: !cfg.look.hover_animations,
+            still_click: !cfg.look.click_animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
     }
@@ -1593,9 +1612,9 @@ impl App {
         if self.st.uses(Island::Bin) {
             self.after(Tick::Bin, 1000);
         }
-        let px = if self.screens.iter().any(|s| s.scale.max(s.panel_scale()) > 1.55) { 96 } else { 64 };
+        let px = if self.screens.iter().any(|s| s.scale.max(s.panel_scale()).max(s.switch_scale()) > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
-            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+            self.st.icons.borrow_mut().retain(|k, _| crate::icons::given(k));
         }
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
@@ -2800,13 +2819,14 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
             // Keep scheduler queries off the critical path at sign-in.
             What::Welcome(_) => self.st.autostart = crate::install::autostart(),
             What::Settings(Page::About) => {
+                self.st.reset_confirm = false;
                 self.refresh_display_info();
                 self.st.install_query = self.st.install_query.wrapping_add(1);
                 let id = self.st.install_query;
@@ -3082,6 +3102,25 @@ impl App {
                 self.st.tray = v;
                 self.dirty |= topic::TRAY;
             }
+            tray::Event::Buttons(h, v) => {
+                let mut icons = self.st.icons.borrow_mut();
+                let gone = |h: isize| !util::exists(h);
+                let old: Vec<isize> = self.st.buttons.keys().copied().filter(|w| *w == h || gone(*w)).collect();
+                for w in old {
+                    let key = crate::icons::button(w, None);
+                    icons.retain(|k, _| !k.starts_with(&key));
+                    self.st.buttons.remove(&w);
+                }
+                for b in &v {
+                    let image = b.image.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone()));
+                    icons.insert(crate::icons::button(h, Some(b.id)), image);
+                }
+                drop(icons);
+                if !v.is_empty() {
+                    self.st.buttons.insert(h, v);
+                }
+                self.dirty |= topic::APPS;
+            }
             tray::Event::Balloon { .. } if !self.st.cfg.alerts.codes && !self.st.cfg.alerts.in_pill => (),
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
@@ -3188,6 +3227,29 @@ impl App {
 
     // Settings and files.
 
+    /// Put every setting back, after a second press. To-dos, events and pinned clipboard
+    /// items are files of their own and stay.
+    pub fn reset_all(&mut self, step: Reset) {
+        self.dirty |= topic::VIEW;
+        let asked = std::mem::take(&mut self.st.reset_confirm);
+        match step {
+            Reset::Ask => self.st.reset_confirm = true,
+            Reset::Confirm if asked => {
+                let old = self.st.cfg.clone();
+                self.set(Config::reset);
+                if self.st.cfg != old {
+                    self.st.reset_undo = Some(Box::new(old));
+                }
+            }
+            Reset::Undo => {
+                if let Some(old) = self.st.reset_undo.take() {
+                    self.set(|c| *c = *old);
+                }
+            }
+            Reset::Confirm | Reset::Cancel => {}
+        }
+    }
+
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
@@ -3203,6 +3265,7 @@ impl App {
         if self.st.style_undo.is_some() && desktop_bar_core::preset::BarStyle::capture(&was) != desktop_bar_core::preset::BarStyle::capture(&now) {
             self.st.style_undo = None;
         }
+        self.st.reset_undo = None;
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         if was.home.media != now.home.media {
@@ -3234,7 +3297,11 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        let rebuild = was.general.size != now.general.size || was.general.panel_size != now.general.panel_size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens;
+        let rebuild = was.general.size != now.general.size
+            || was.general.panel_size != now.general.panel_size
+            || was.general.alt_tab_size != now.general.alt_tab_size
+            || was.bar.edge != now.bar.edge
+            || was.bar.all_screens != now.bar.all_screens;
         let placement = was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide || was.general.replace_taskbar != now.general.replace_taskbar;
         if placement && !rebuild {
             self.hold_displays();

@@ -1,5 +1,77 @@
 # Changes
 
+## 0.12.11
+
+Modified on 2026-12-29 from version 0.12.10.
+
+- In the Veyqn size, app buttons line up as on the Windows 10 taskbar: the line is exactly as wide as the square tile of the app in use, and the icon is in the middle of both.
+- App icons lie on whole pixels, so they are sharper and no longer a little to the left.
+
+This is the first published version since 0.12.1. It also has everything from 0.12.2 to 0.12.10: a GPU widget, a program's own buttons under its preview, only running apps on the bar, joined widgets, switches for animations, and separate sizes for menus and Alt+Tab. The [list of changes](https://github.com/VeyQn/smooth-v2/blob/main/CHANGELOG.md) has the details.
+
+## 0.12.10
+
+Modified on 2026-12-29 from version 0.12.9.
+
+- **Show all apps on the bar** in the panel with all apps changes the bar at once, not only when the panel closes.
+
+## 0.12.9
+
+Modified on 2026-12-29 from version 0.12.8.
+
+- In Alt+Tab the frame around the chosen window no longer slides from one window to the next. It is there at once.
+
+## 0.12.8
+
+Modified on 2026-12-29 from version 0.12.7.
+
+- The bar shows only running apps. Pinned apps that are not running are behind the button with three dots. **Show all apps on the bar**, in that panel and in **Settings → Bar**, puts them all back on the bar.
+- **Win** and a number count the apps that are on the bar.
+
+## 0.12.7
+
+Modified on 2026-12-29 from version 0.12.6.
+
+- Fixed the buttons under a preview, such as camera, microphone and hang up in Discord. 0.12.6 turned away everything that another program sent.
+- **Settings → Appearance → Motion** has switches for all animations, hover animations, click animations and the Start icon turning while Start is open.
+- **Settings → Bar → Join widgets** puts neighbouring disk, memory, processor and GPU widgets on one background.
+
+## 0.12.6
+
+Modified on 2026-12-29 from version 0.12.5.
+
+- The buttons a program has under its preview on the Windows taskbar, such as camera, microphone and hang up in Discord, now appear under its preview here and do the same. Programs with several windows have them for each one.
+- With **Menu size** at Veyqn, the preview of an app is as large as in Windows 10.
+
+## 0.12.5
+
+Modified on 2026-12-29 from version 0.12.4.
+
+- New **GPU** widget: load and graph on the bar, and a panel with the card's name, its memory and the apps that use it most. It is part of the original layout; on an existing bar add it in **Edit layout**. Windows is asked only while the widget is on show.
+
+## 0.12.4
+
+Modified on 2026-12-29 from version 0.12.3.
+
+- **Show desktop** is part of the original layout, so **Reset layout** and **Reset all settings** keep it. It can still be hidden in **Edit layout**.
+- App icons no longer grow under the pointer. **Settings → Bar → Magnify icons** turns that back on.
+- App icons sit in the exact middle of the bar, and the app in use is highlighted over its full height.
+
+## 0.12.3
+
+Modified on 2026-12-29 from version 0.12.2.
+
+- **Pin to the bar** also shows an app that was hidden from the bar before, and a full bar scrolls to the new pin.
+- Running apps have a line along the bottom of the bar like on the Windows taskbar, with a second piece for more windows. The app in use has a longer line and a lighter background.
+
+## 0.12.2
+
+Modified on 2026-12-29 from version 0.12.1.
+
+- **Settings → General** has separate sizes for the bar, menus and Alt+Tab. **Menu size** also covers panels and Settings, and keeps the size chosen in 0.12.1. **Alt+Tab size** starts at Normal.
+- **Edit layout** has a clearer **Reset layout** button. It asks before it resets.
+- **Settings → About → Reset all settings** puts every setting back after a second press, with an undo until the next change or restart. Clipboard history is cleared; to-dos and pinned clipboard items stay. **Start with Windows** and the administrator shortcut are Windows settings and are left alone.
+
 ## 0.12.1
 
 Modified on 2026-12-29 from version 0.12.0.

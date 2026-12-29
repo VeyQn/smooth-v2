@@ -11,6 +11,8 @@ pub struct BarStyle {
     /// Left out when normal, so that versions without it can read the file.
     #[serde(default, skip_serializing_if = "is_normal")]
     panel_size: Size,
+    #[serde(default, skip_serializing_if = "is_normal")]
+    alt_tab_size: Size,
     edge: Edge,
     floating_panels: bool,
     #[serde(default)]
@@ -26,10 +28,25 @@ pub struct BarStyle {
     accent: String,
     style: MotionStyle,
     speed: MotionSpeed,
+    /// Left out when on, for the same reason.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    animations: bool,
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    hover_animations: bool,
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    click_animations: bool,
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    start_turn: bool,
     marquee: bool,
     album_colour: bool,
 }
 
+fn on() -> bool {
+    true
+}
+fn is_on(b: &bool) -> bool {
+    *b
+}
 fn is_normal(s: &Size) -> bool {
     *s == Size::Normal
 }
@@ -53,6 +70,7 @@ impl BarStyle {
             format: 1,
             size: c.general.size,
             panel_size: c.general.panel_size,
+            alt_tab_size: c.general.alt_tab_size,
             edge: b.edge,
             floating_panels: b.floating_panels,
             auto_close_panels: b.auto_close_panels,
@@ -67,6 +85,10 @@ impl BarStyle {
             accent,
             style: l.style,
             speed: l.speed,
+            animations: l.animations,
+            hover_animations: l.hover_animations,
+            click_animations: l.click_animations,
+            start_turn: l.start_turn,
             marquee: l.marquee,
             album_colour: l.album_colour,
         }
@@ -81,6 +103,7 @@ impl BarStyle {
     pub fn apply(self, c: &mut Config) {
         c.general.size = self.size;
         c.general.panel_size = self.panel_size;
+        c.general.alt_tab_size = self.alt_tab_size;
         let b = &mut c.bar;
         b.edge = self.edge;
         b.floating_panels = self.floating_panels;
@@ -97,6 +120,10 @@ impl BarStyle {
         l.accent = self.accent;
         l.style = self.style;
         l.speed = self.speed;
+        l.animations = self.animations;
+        l.hover_animations = self.hover_animations;
+        l.click_animations = self.click_animations;
+        l.start_turn = self.start_turn;
         l.marquee = self.marquee;
         l.album_colour = self.album_colour;
     }
@@ -120,7 +147,10 @@ mod tests {
         source.bar.auto_close_panels = true;
         source.general.size = Size::Veyqn;
         source.general.panel_size = Size::Large;
+        source.general.alt_tab_size = Size::Larger;
         source.look.glass = Glass::Solid;
+        source.look.hover_animations = false;
+        source.look.start_turn = false;
         source.look.accent = "#ff12ab".into();
         let p = BarStyle::capture(&source);
         let json = serde_json::to_string_pretty(&p).unwrap();

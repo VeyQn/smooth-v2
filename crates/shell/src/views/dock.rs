@@ -14,6 +14,8 @@ use std::rc::Rc;
 const PAD: f32 = 12.0;
 const ROW: f32 = 44.0;
 const TILE: f32 = 84.0;
+/// The switch below all apps.
+const SWITCH: f32 = 46.0;
 
 pub fn folder_icon<'a>(st: &State, tasks: impl Iterator<Item = &'a Task>, opacity: f32) -> Drawn {
     let icons = tasks.take(4).filter_map(|t| st.icon(st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id))).collect();
@@ -65,7 +67,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
             cols = cols.min(count.max(3));
             108.0 + grid(ctx, count).1.clamp(TILE, TILE * 4.0)
         }
-        Page::All => 108.0 + grid(ctx, st.tasks_on(ctx.monitor).len()).1.clamp(TILE * 2.0, TILE * 4.0),
+        Page::All => 108.0 + SWITCH + grid(ctx, st.tasks_on(ctx.monitor).len()).1.clamp(TILE * 2.0, TILE * 4.0),
     };
     ((cols as f32 * TILE + PAD * 2.0).min((ctx.w - 24.0).max(1.0)), height.min((ctx.h - 90.0).max(1.0)))
 }
@@ -154,6 +156,16 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((a, available as f32 * ROW));
         }
     } else {
+        // On a very low screen the apps need the room; Settings has it too.
+        if *page == Page::All && a.h >= SWITCH + TILE {
+            let r = a.cut_bottom(SWITCH - 6.0);
+            a.cut_bottom(6.0);
+            let label = tr("Show all apps on the bar");
+            let on = st.cfg.dock.all_apps;
+            ui.p.fill(r, 14.0, c.card);
+            ui.text(label, rect(r.x + 14.0, r.y, r.w - 78.0, r.h), 13.0, 400, c.text);
+            ui.toggle(r, 12.0, 14.0, on, label, Act::Set(Rc::new(|c| c.dock.all_apps ^= true)));
+        }
         let tasks = dock::matches(st, ui.ctx.monitor);
         let (_, h) = grid(ui.ctx, tiles(st, &tasks).len());
         if h == 0.0 {

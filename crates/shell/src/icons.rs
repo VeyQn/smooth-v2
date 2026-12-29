@@ -9,6 +9,15 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::time::Instant;
 
+/// Pictures that programs handed over. Nobody could load them again.
+pub fn given(key: &str) -> bool {
+    key.starts_with("tray:") || key.starts_with("button:")
+}
+/// The picture of a button under a window's preview; without one, how all of that window begin.
+pub fn button(window: isize, id: Option<u32>) -> String {
+    format!("button:{window}:{}", id.map_or(String::new(), |i| i.to_string()))
+}
+
 /// Pixels of an app icon; depends on how fine the screens are.
 pub static SIZE: AtomicI32 = AtomicI32::new(64);
 
@@ -45,7 +54,7 @@ fn prune_images(icons: &mut Images, panel: Option<&What>, previous: Option<Insta
     let mut bytes = 0;
     icons.retain(|k, image| {
         // Tray images are supplied by Windows events, not by the image loader.
-        if k.starts_with("tray:") {
+        if given(k) {
             return true;
         }
         if let Some(path) = k.strip_prefix(BIG) {
@@ -130,7 +139,7 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix("wall:") {
         return image::load(p, 280).ok();
     }
-    if key.starts_with("tray:") || key.is_empty() {
+    if given(key) || key.is_empty() {
         return None;
     }
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();

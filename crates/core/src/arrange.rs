@@ -104,6 +104,21 @@ impl Plan {
             self.joined.remove(&i);
         }
     }
+    /// The widgets with a reading, each with its neighbour before it, if that has one too.
+    fn stat_pairs(&self) -> Vec<Island> {
+        let stat = |i| matches!(i, Island::Disk | Island::Memory | Island::Cpu | Island::Gpu);
+        self.order.windows(2).filter(|p| stat(p[0]) && stat(p[1]) && self.can_join(p[1])).map(|p| p[1]).collect()
+    }
+    /// Whether all neighbouring readings lie on one background; `None` without neighbours.
+    pub fn stats_joined(&self) -> Option<bool> {
+        let pairs = self.stat_pairs();
+        (!pairs.is_empty()).then(|| pairs.iter().all(|&i| self.joined(i)))
+    }
+    pub fn join_stats(&mut self, join: bool) {
+        for i in self.stat_pairs() {
+            self.set_joined(i, join);
+        }
+    }
     /// A consecutive group shares one glass surface. Each member remains a separate action.
     pub fn group(&self, lead: Island) -> &[Island] {
         let Some(at) = self.order.iter().position(|i| *i == lead) else { return &[] };
@@ -261,6 +276,12 @@ impl Bar {
             self.set_island(i, show);
         }
     }
+    pub fn join_stats_on(&mut self, key: &str, join: bool) {
+        let key = if self.has_override(key) { key } else { "" };
+        let mut plan = self.plan(key);
+        plan.join_stats(join);
+        self.save_plan(key, plan);
+    }
     pub(crate) fn opted_out(&self, i: Island) -> bool {
         self.layouts.base.hidden.contains(&i)
     }
@@ -344,6 +365,7 @@ mod tests {
     #[test]
     fn grouping_is_explicit_and_moving_a_member_does_not_retarget_it() {
         let mut p = Bar::default().plan("");
+        p.show(ShowDesktop, false);
         assert!(!p.joined(Bin));
         p.set_joined(Bin, true);
         p.set_joined(Apps, true);
@@ -360,6 +382,34 @@ mod tests {
         p.show(Downloads, false);
         assert!(!p.joined(Bin));
         assert!(p.order.contains(&Bin));
+    }
+    #[test]
+    fn readings_join_with_one_switch_and_leave_other_groups_alone() {
+        let mut c = Config::default();
+        c.bar.order = vec![Disk, Memory, Gpu, Cpu, Apps, Pill, Status, Downloads, Bin];
+        let mut p = c.bar.plan("");
+        p.set_joined(Bin, true);
+        c.bar.save_plan("", p);
+        assert_eq!(c.bar.plan("").stats_joined(), Some(false));
+        c.bar.join_stats_on("A", true);
+        assert!(!c.bar.has_override("A"));
+        let saved = Config::parse(&toml::to_string(&c).unwrap());
+        let mut p = saved.bar.plan("A");
+        assert_eq!((p.stats_joined(), p.group(Disk)), (Some(true), &[Disk, Memory, Gpu, Cpu][..]));
+        // Something else between them, and a display of its own.
+        p.place(Bin, Center, 2);
+        assert_eq!((p.group(Disk), p.group(Gpu)), (&[Disk, Memory][..], &[Gpu, Cpu][..]));
+        c.bar.save_plan("B", p);
+        c.bar.join_stats_on("B", false);
+        assert_eq!(c.bar.plan("B").stats_joined(), Some(false));
+        assert_eq!(c.bar.plan("").stats_joined(), Some(true));
+        c.bar.join_stats_on("", false);
+        assert_eq!(c.bar.plan("").stats_joined(), Some(false));
+        assert!(c.bar.plan("").joined(Bin));
+        for i in [Disk, Memory, Gpu] {
+            c.bar.set_island_on("", i, false);
+        }
+        assert_eq!(c.bar.plan("").stats_joined(), None);
     }
     #[test]
     fn monitor_overrides_survive_restart_and_presets_restore_custom() {

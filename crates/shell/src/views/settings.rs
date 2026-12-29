@@ -223,6 +223,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Batteries => tr("Device batteries"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => "GPU",
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
@@ -397,9 +398,14 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.general.size, general.size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
             );
             l.pick(
-                tr("Menus and Alt+Tab size"),
+                tr("Menu size"),
                 "",
                 picks!(cfg.general.panel_size, general.panel_size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            );
+            l.pick(
+                tr("Alt+Tab size"),
+                "",
+                picks!(cfg.general.alt_tab_size, general.alt_tab_size; "Veyqn" => Size::Veyqn, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
             );
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
@@ -424,6 +430,12 @@ fn rows(l: &mut List, p: Page) {
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
+            l.toggle(tr("Animations"), "", cfg.look.animations, |c| c.look.animations ^= true);
+            if cfg.look.animations {
+                l.toggle(tr("Hover animations"), "", cfg.look.hover_animations, |c| c.look.hover_animations ^= true);
+                l.toggle(tr("Click animations"), "", cfg.look.click_animations, |c| c.look.click_animations ^= true);
+                l.toggle(tr("Turn the Start icon while Start is open"), "", cfg.look.start_turn, |c| c.look.start_turn ^= true);
+            }
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
@@ -479,10 +491,15 @@ fn rows(l: &mut List, p: Page) {
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Github)) {
                 island_toggle(l, i, island_name(i));
             }
+            let key = st.display_key(monitor).to_owned();
+            if let Some(on) = cfg.bar.plan(&key).stats_joined() {
+                l.switch(tr("Join widgets"), tr("Neighbouring disk, memory, processor and GPU widgets share one background"), on, Act::Set(Rc::new(move |c| c.bar.join_stats_on(&key, !on))));
+            }
             if st.order_on(monitor).contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
+            l.toggle(tr("Show all apps on the bar"), tr("Otherwise only running apps; the rest are under More apps"), cfg.dock.all_apps, |c| c.dock.all_apps ^= true);
             l.toggle(tr("Compact dock"), tr("Smaller icons and closer spacing"), cfg.dock.compact, |c| c.dock.compact ^= true);
             l.button(tr("App folders"), tr("Group pinned apps into folders"), tr("Open"), crate::dock::Page::All.action());
             l.button(tr("Windows taskbar pins"), tr("Review and add pins without changing Windows"), tr("Choose"), crate::dock::Page::Import.action());
@@ -750,6 +767,17 @@ fn rows(l: &mut List, p: Page) {
             l.section(desktop_bar_core::APP);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+            l.section(tr("Reset"));
+            let title = tr("Reset all settings");
+            let detail = tr("Everything goes back to how it was at first, and clipboard history is cleared. To-dos and pinned clipboard items stay.");
+            if st.reset_confirm {
+                l.choose(title, detail, &[(tr("Cancel").into(), false, Act::ResetAll(Reset::Cancel)), (tr("Confirm reset").into(), true, Act::ResetAll(Reset::Confirm))]);
+            } else {
+                l.button(title, detail, tr("Reset"), Act::ResetAll(Reset::Ask));
+            }
+            if st.reset_undo.is_some() {
+                l.button(tr("Previous settings"), "", tr("Undo"), Act::ResetAll(Reset::Undo));
+            }
             l.section("GitHub");
             l.button(tr("Releases"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2/releases".into()));
             l.button(tr("Source code"), "", tr("Open"), Act::Url("https://github.com/VeyQn/smooth-v2".into()));
